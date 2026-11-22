@@ -421,25 +421,14 @@ func TestFilesystemEffectsAreSeatedFirst(t *testing.T) {
 	}
 	// casMarkerCursor writes the sweep cursor INSIDE the final .gc exclusive hold,
 	// where a panic-capable seat would strand .gc (ADR-003, 2026-11-19). It is a
-	// post-seat helper: every non-test call sits inside SweepDeadLocksIfDue, whose
-	// first statement is the seat.
-	for name, f := range files {
-		for _, d := range f.Decls {
-			fn, ok := d.(*ast.FuncDecl)
-			if !ok || fn.Body == nil || fn.Name.Name == "SweepDeadLocksIfDue" {
-				continue
-			}
-			ast.Inspect(fn, func(n ast.Node) bool {
-				if call, ok := n.(*ast.CallExpr); ok {
-					if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "casMarkerCursor" {
-						t.Errorf("%s (%s): %q calls casMarkerCursor; it is a post-seat helper reachable only through SweepDeadLocksIfDue",
-							fset.Position(call.Pos()), name, fn.Name.Name)
-					}
-				}
-				return true
-			})
-		}
-	}
+	// post-seat helper, and its real caller is a CLOSURE: SweepDeadLocksIfDue hands
+	// sweepDeadLocks a func literal stored in SweepOptions.commitCursor. So the proof
+	// is by REFERENCE, not by call: any mention of casMarkerCursor anywhere in the
+	// package's non-test code (a call, a func-value assignment, a method value, a
+	// package-level literal) other than its own declaration must sit inside a func
+	// literal assigned to a .commitCursor field inside SweepDeadLocksIfDue.
+	assertCASReferencedOnlyViaCommitCursorClosure(t, fset, files)
+	assertCommitCursorRunsOnlyInsideTheHold(t, fset, files)
 	if sd := funcs["SweepDeadLocksIfDue"]; sd == nil || len(sd.Body.List) == 0 || !isGuardCall(sd.Body.List[0]) {
 		t.Error("SweepDeadLocksIfDue's first statement is not surface.GuardTestPathWrite: casMarkerCursor is no longer behind the seat")
 	}
@@ -523,5 +512,126 @@ func TestAmbientGuard_ASymlinkAliasOfTheAmbientRootIsRefused(t *testing.T) {
 	}
 	if exists(filepath.Join(amb, ".vp-locks")) {
 		t.Error(".vp-locks was created in the ambient vault through its alias")
+	}
+}
+
+// walkWithStack visits every node of f with the chain of its ancestors.
+func walkWithStack(f *ast.File, visit func(n ast.Node, stack []ast.Node)) {
+	var stack []ast.Node
+	ast.Inspect(f, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		visit(n, stack)
+		stack = append(stack, n)
+		return true
+	})
+}
+
+// assertCASReferencedOnlyViaCommitCursorClosure fails on any reference to
+// casMarkerCursor that is not (inside SweepDeadLocksIfDue) within a func literal
+// assigned to a .commitCursor field. It walks every declaration of every non-test
+// file, including package-level var initialisers and nested literals.
+func assertCASReferencedOnlyViaCommitCursorClosure(t *testing.T, fset *token.FileSet, files map[string]*ast.File) {
+	t.Helper()
+	found := 0
+	for name, f := range files {
+		walkWithStack(f, func(n ast.Node, stack []ast.Node) {
+			id, ok := n.(*ast.Ident)
+			if !ok || id.Name != "casMarkerCursor" {
+				return
+			}
+			if len(stack) > 0 {
+				if fd, ok := stack[len(stack)-1].(*ast.FuncDecl); ok && fd.Name == id {
+					return // its own declaration
+				}
+			}
+			found++
+			inIfDue, inCommitLit := false, false
+			for i, anc := range stack {
+				switch a := anc.(type) {
+				case *ast.FuncDecl:
+					inIfDue = a.Name.Name == "SweepDeadLocksIfDue"
+				case *ast.FuncLit:
+					if i > 0 {
+						if as, ok := stack[i-1].(*ast.AssignStmt); ok && len(as.Lhs) == 1 {
+							if sel, ok := as.Lhs[0].(*ast.SelectorExpr); ok && sel.Sel.Name == "commitCursor" {
+								inCommitLit = true
+							}
+						}
+					}
+				}
+			}
+			if !inIfDue || !inCommitLit {
+				t.Errorf("%s (%s): casMarkerCursor is referenced outside the commitCursor closure in SweepDeadLocksIfDue; it is a post-seat helper (no tripwire seat, runs under .gc) reachable only through that closure",
+					fset.Position(id.Pos()), name)
+			}
+		})
+	}
+	if found == 0 {
+		t.Error("anti-vacuity: no reference to casMarkerCursor found (the walk no longer sees SweepDeadLocksIfDue's closure)")
+	}
+}
+
+// assertCommitCursorRunsOnlyInsideTheHold pins, by source order inside
+// sweepDeadLocks, that commitCursor is invoked exactly once, after the hold-start
+// event and before every non-deferred gcRelease() call, and nowhere else in the
+// package. A cursor written after .gc is released can be rolled back by a delayed
+// earlier pass (ADR-003 2026-11-22).
+func assertCommitCursorRunsOnlyInsideTheHold(t *testing.T, fset *token.FileSet, files map[string]*ast.File) {
+	t.Helper()
+	var holdStart, commit []token.Pos
+	var release []token.Pos
+	for name, f := range files {
+		walkWithStack(f, func(n ast.Node, stack []ast.Node) {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return
+			}
+			var enclosing string
+			deferred := false
+			for _, anc := range stack {
+				switch a := anc.(type) {
+				case *ast.FuncDecl:
+					enclosing = a.Name.Name
+				case *ast.DeferStmt:
+					deferred = true
+				}
+			}
+			switch fun := call.Fun.(type) {
+			case *ast.SelectorExpr:
+				if fun.Sel.Name == "commitCursor" {
+					if enclosing != "sweepDeadLocks" {
+						t.Errorf("%s (%s): commitCursor is invoked in %q; only sweepDeadLocks may invoke it, inside the hold",
+							fset.Position(call.Pos()), name, enclosing)
+						return
+					}
+					commit = append(commit, call.Pos())
+				}
+				if fun.Sel.Name == "emit" && enclosing == "sweepDeadLocks" && len(call.Args) > 0 {
+					if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Value == `"hold-start"` {
+						holdStart = append(holdStart, call.Pos())
+					}
+				}
+			case *ast.Ident:
+				if fun.Name == "gcRelease" && enclosing == "sweepDeadLocks" && !deferred {
+					release = append(release, call.Pos())
+				}
+			}
+		})
+	}
+	if len(commit) != 1 || len(holdStart) != 1 || len(release) < 1 {
+		t.Fatalf("sweepDeadLocks shape changed: %d commitCursor calls, %d hold-start events, %d non-deferred gcRelease calls (want 1, 1, >=1)",
+			len(commit), len(holdStart), len(release))
+	}
+	if !(holdStart[0] < commit[0]) {
+		t.Error("commitCursor is invoked before the hold-start event: it must run inside the exclusive hold")
+	}
+	for _, r := range release {
+		if !(commit[0] < r) {
+			t.Errorf("%s: a non-deferred gcRelease() precedes commitCursor: the cursor would be written after .gc is released",
+				fset.Position(r))
+		}
 	}
 }
