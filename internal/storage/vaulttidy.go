@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/suykerbuyk/vibe-palace/internal/departedpath"
+	"github.com/suykerbuyk/vibe-palace/internal/surface"
+	"github.com/suykerbuyk/vibe-palace/internal/vaultlock"
 )
 
 // TidyResult reports the outcome of a TidyVault sweep.
@@ -700,19 +702,28 @@ func TidyVault(vaultPath string, push bool) (*TidyResult, error) {
 }
 
 // tidyLockSweepImpl runs the bounded automatic lock-sidecar sweep after a tidy.
-// A var so a test can substitute it. It swallows every error and every panic
-// except the test tripwire's (a swallowed tripwire would make the hermetic
-// protection vacuous).
-var tidyLockSweepImpl = func(vaultPath string) {
+// A var so a test can substitute it.
+var tidyLockSweepImpl = sweepLocksAfterTidy
+
+// tidyAutoGCImpl is the sweep itself, a var so a test can make the seat's
+// recover path run against a panicking implementation.
+var tidyAutoGCImpl = func(vaultPath string) (vaultlock.SweepReport, bool, error) {
+	return NewVault(vaultPath).AutoGCLocks(AutoProfileTidy)
+}
+
+// sweepLocksAfterTidy is the seat: it swallows every error and every panic except
+// the test tripwire's (a swallowed tripwire would make the hermetic protection
+// vacuous). The tripwire test is the one shared surface.IsTripwirePanic.
+func sweepLocksAfterTidy(vaultPath string) {
 	defer func() {
 		if r := recover(); r != nil {
-			if s, ok := r.(string); ok && strings.HasPrefix(s, "vp: refusing") {
+			if surface.IsTripwirePanic(r) {
 				panic(r)
 			}
 			slog.Debug("tidy: lock sweep panicked (non-fatal)", "recover", r)
 		}
 	}()
-	rep, ran, err := NewVault(vaultPath).AutoGCLocks(AutoProfileTidy)
+	rep, ran, err := tidyAutoGCImpl(vaultPath)
 	if err != nil {
 		slog.Debug("tidy: lock sweep failed (non-fatal)", "err", err)
 		return

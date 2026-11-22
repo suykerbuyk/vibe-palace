@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -37,22 +36,47 @@ func TestSweepLocksBestEffort_NeverFailsTheHook(t *testing.T) {
 	sweepLocksBestEffort("/does/not/matter") // must recover, not propagate
 }
 
+// tripwireValues is the table both seats are tested against: every panic value
+// shape that must be re-raised, and the shapes that must be swallowed.
+func tripwireValues() (reraise, swallow map[string]any) {
+	msg := "vp: refusing a write to the CONFIGURED vault under test"
+	reraise = map[string]any{
+		"string":        msg,
+		"error":         fmt.Errorf("%s", msg),
+		"wrapped error": fmt.Errorf("sweep: %w", fmt.Errorf("%s", msg)),
+	}
+	swallow = map[string]any{
+		"plain string": "sweep kaboom",
+		"plain error":  fmt.Errorf("sweep kaboom"),
+		"int":          42,
+	}
+	return
+}
+
 // TestSweepLocksBestEffort_TripwirePanicNotSwallowed: the under-test tripwire must
-// stay loud, or the hermetic protection is vacuous for this path.
+// stay loud whatever shape its panic value takes, or the hermetic protection is
+// vacuous for this path; every other value is swallowed.
 func TestSweepLocksBestEffort_TripwirePanicNotSwallowed(t *testing.T) {
 	orig := lockSweepImpl
 	defer func() { lockSweepImpl = orig }()
-	lockSweepImpl = func(string) (vaultlock.SweepReport, bool, error) {
-		panic("vp: refusing a write to the CONFIGURED vault under test")
+	reraise, swallow := tripwireValues()
+	for name, v := range reraise {
+		t.Run("reraise/"+name, func(t *testing.T) {
+			lockSweepImpl = func(string) (vaultlock.SweepReport, bool, error) { panic(v) }
+			defer func() {
+				if r := recover(); r == nil {
+					t.Fatal("tripwire panic was swallowed")
+				}
+			}()
+			sweepLocksBestEffort("/does/not/matter")
+		})
 	}
-	defer func() {
-		r := recover()
-		if s, _ := r.(string); !strings.HasPrefix(s, "vp: refusing") {
-			t.Fatalf("tripwire panic was swallowed or altered: %v", r)
-		}
-	}()
-	sweepLocksBestEffort("/does/not/matter")
-	t.Fatal("tripwire panic did not propagate")
+	for name, v := range swallow {
+		t.Run("swallow/"+name, func(t *testing.T) {
+			lockSweepImpl = func(string) (vaultlock.SweepReport, bool, error) { panic(v) }
+			sweepLocksBestEffort("/does/not/matter") // must return normally
+		})
+	}
 }
 
 // TestHookStopHitsOnlyTheMarker: with the real implementation, the first call

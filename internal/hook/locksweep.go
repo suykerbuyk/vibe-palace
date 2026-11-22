@@ -5,9 +5,9 @@ package hook
 
 import (
 	"log/slog"
-	"strings"
 
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
+	"github.com/suykerbuyk/vibe-palace/internal/surface"
 	"github.com/suykerbuyk/vibe-palace/internal/vaultlock"
 )
 
@@ -29,7 +29,7 @@ var lockSweepImpl = func(vaultRoot string) (vaultlock.SweepReport, bool, error) 
 func sweepLocksBestEffort(vaultRoot string) {
 	defer func() {
 		if r := recover(); r != nil {
-			if isTripwirePanic(r) {
+			if surface.IsTripwirePanic(r) {
 				panic(r)
 			}
 			slog.Debug("hook: lock sweep panicked (non-fatal)", "recover", r)
@@ -43,9 +43,4 @@ func sweepLocksBestEffort(vaultRoot string) {
 	if ran {
 		slog.Debug("hook: lock sweep", "removed", len(rep.Removed()), "quiescent", rep.Quiescent, "partial", rep.Partial)
 	}
-}
-
-func isTripwirePanic(r any) bool {
-	s, ok := r.(string)
-	return ok && strings.HasPrefix(s, "vp: refusing")
 }

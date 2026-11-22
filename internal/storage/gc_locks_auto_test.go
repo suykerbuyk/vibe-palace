@@ -98,3 +98,44 @@ func TestVaultAutoGCLocksNoLockDirIsNotRan(t *testing.T) {
 		t.Fatalf("ran=%v err=%v; want a quiet no-op", ran, err)
 	}
 }
+
+// TestSweepLocksAfterTidy_TripwireTable: the tidy seat re-raises the under-test
+// tripwire in every panic value shape and swallows everything else.
+func TestSweepLocksAfterTidy_TripwireTable(t *testing.T) {
+	orig := tidyAutoGCImpl
+	defer func() { tidyAutoGCImpl = orig }()
+	msg := "vp: refusing a write to the CONFIGURED vault under test"
+	reraise := map[string]any{
+		"string":        msg,
+		"error":         fmt.Errorf("%s", msg),
+		"wrapped error": fmt.Errorf("sweep: %w", fmt.Errorf("%s", msg)),
+	}
+	swallow := map[string]any{
+		"plain string": "sweep kaboom",
+		"plain error":  fmt.Errorf("sweep kaboom"),
+		"int":          42,
+	}
+	for name, v := range reraise {
+		t.Run("reraise/"+name, func(t *testing.T) {
+			tidyAutoGCImpl = func(string) (vaultlock.SweepReport, bool, error) { panic(v) }
+			defer func() {
+				if r := recover(); r == nil {
+					t.Fatal("tripwire panic was swallowed by the tidy seat")
+				}
+			}()
+			sweepLocksAfterTidy("/does/not/matter")
+		})
+	}
+	for name, v := range swallow {
+		t.Run("swallow/"+name, func(t *testing.T) {
+			tidyAutoGCImpl = func(string) (vaultlock.SweepReport, bool, error) { panic(v) }
+			sweepLocksAfterTidy("/does/not/matter")
+		})
+	}
+	t.Run("error is swallowed", func(t *testing.T) {
+		tidyAutoGCImpl = func(string) (vaultlock.SweepReport, bool, error) {
+			return vaultlock.SweepReport{}, true, fmt.Errorf("boom")
+		}
+		sweepLocksAfterTidy("/does/not/matter")
+	})
+}

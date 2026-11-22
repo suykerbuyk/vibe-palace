@@ -4,6 +4,7 @@
 package surface
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -344,4 +345,27 @@ func pathHasPrefix(p, dir string) bool {
 		return false
 	}
 	return rel == "." || (!strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel))
+}
+
+// tripwirePrefix opens every refusal message the tripwire seats panic with.
+const tripwirePrefix = "vp: refusing"
+
+// IsTripwirePanic reports whether a recovered panic value is one of this
+// package's under-test refusals. A best-effort seat that recovers everything
+// else MUST re-raise these, or the hermetic protection goes vacuous on its path.
+// The seats panic with a string today; an error value (or an error wrapping one)
+// carrying the same message is matched too, so a future change of panic shape, or
+// a wrapped re-panic, cannot slip past a seat. One helper for every seat.
+func IsTripwirePanic(r any) bool {
+	switch v := r.(type) {
+	case string:
+		return strings.HasPrefix(v, tripwirePrefix)
+	case error:
+		for err := v; err != nil; err = errors.Unwrap(err) {
+			if strings.HasPrefix(err.Error(), tripwirePrefix) {
+				return true
+			}
+		}
+	}
+	return false
 }

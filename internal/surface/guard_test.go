@@ -383,3 +383,25 @@ func TestGuardTestPathWrite(t *testing.T) {
 	mustNotPanic(t, "a path elsewhere", func() { GuardTestPathWrite(filepath.Join(t.TempDir(), "a")) })
 	mustNotPanic(t, "an empty path", func() { GuardTestPathWrite("") })
 }
+
+func TestIsTripwirePanic(t *testing.T) {
+	msg := "vp: refusing a write to the CONFIGURED vault under test"
+	for _, c := range []struct {
+		name string
+		v    any
+		want bool
+	}{
+		{"string", msg, true},
+		{"error", fmt.Errorf("%s", msg), true},
+		{"error wrapping the tripwire", fmt.Errorf("outer: %w", fmt.Errorf("%s", msg)), true},
+		{"unrelated string", "sweep kaboom", false},
+		{"unrelated error", fmt.Errorf("sweep kaboom"), false},
+		{"error that only mentions the prefix", fmt.Errorf("saw %q in a log", msg), false},
+		{"int", 42, false},
+		{"nil", nil, false},
+	} {
+		if got := IsTripwirePanic(c.v); got != c.want {
+			t.Errorf("%s: IsTripwirePanic = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
