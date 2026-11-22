@@ -122,14 +122,14 @@ func assertProbeAndUnlinkInsideHolds(t *testing.T, ev []string) {
 	}
 }
 
-// liveTrace returns a trace function that records into log AND, at every probe and
-// unlink, checks the REAL lock state: .gc must actually be held exclusive at that
+// liveTrace returns a trace function that records into log AND, at every probe,
+// unlink and cursor commit/skip, checks the REAL lock state: .gc must actually be held exclusive at that
 // instant (a fresh shared try on it must fail). The recorded events alone only
 // show where the code claims its hold starts and ends.
 func liveTrace(t *testing.T, root string, log *traceLog) func(ev, name string) {
 	return func(ev, name string) {
 		log.add(ev, name)
-		if (ev == "probe" || ev == "unlink") && gcSharedAvailable(t, root) {
+		if (ev == "probe" || ev == "unlink" || strings.HasPrefix(ev, "cursor-")) && gcSharedAvailable(t, root) {
 			t.Errorf("%s %s ran while .gc was NOT held exclusive", ev, name)
 		}
 	}
@@ -396,7 +396,7 @@ func TestCursorCompareAndSetNoRegression(t *testing.T) {
 	log := &traceLog{}
 
 	inBatch, release := make(chan struct{}), make(chan struct{})
-	p1 := autoOpts(SweepOptions{MaxPerPass: 10, BatchSize: 5, trace: log.add})
+	p1 := autoOpts(SweepOptions{MaxPerPass: 10, BatchSize: 5, trace: liveTrace(t, root, log)})
 	p1.afterBatch = func() {
 		close(inBatch)
 		<-release
@@ -412,7 +412,7 @@ func TestCursorCompareAndSetNoRegression(t *testing.T) {
 	}()
 	<-inBatch // P1 has read cursor "", run batch 1, and released .gc
 
-	rep2, _, err := SweepDeadLocksIfDue(root, autoOpts(SweepOptions{MaxPerPass: 20, BatchSize: 5, trace: log.add}))
+	rep2, _, err := SweepDeadLocksIfDue(root, autoOpts(SweepOptions{MaxPerPass: 20, BatchSize: 5, trace: liveTrace(t, root, log)}))
 	if err != nil || rep2.NextCursor == "" {
 		t.Fatalf("P2: err=%v next=%q", err, rep2.NextCursor)
 	}
@@ -975,4 +975,90 @@ func TestAutoSweep20kHookPreset(t *testing.T) {
 	}
 	t.Logf("hook preset, %d old sidecars: %d passes, total %v, slowest pass %v, max single .gc hold %v, left %d",
 		n, passes, total, worst, maxHold, len(lockFiles(t, root)))
+}
+
+// TestSweepPanicInsideHoldDoesNotStrandGC: a panic between hold-start and the
+// explicit release must not leave .gc exclusive for the life of a process whose
+// seat recovers and carries on (both seats do; `vp mcp` is long-lived).
+func TestSweepPanicInsideHoldDoesNotStrandGC(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 3; i++ {
+		mkSidecar(t, root, nameN(i), oldAge)
+	}
+	panicked := false
+	func() {
+		defer func() { panicked = recover() != nil }() // the seat: recover and continue
+		_, _ = sweepDeadLocks(root, SweepOptions{
+			MinAge: minAge20, AcquireTimeout: shortGCTimeout,
+			trace: func(ev, _ string) {
+				if ev == "probe" {
+					panic("boom inside the hold")
+				}
+			},
+		})
+	}()
+	if !panicked {
+		t.Fatal("the seam never panicked: the test proves nothing")
+	}
+	done := make(chan error, 1)
+	go func() {
+		rel, err := Acquire(root, filepath.Join(root, "after.md"))
+		if err == nil {
+			_ = rel()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Acquire after the recovered panic: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a panic inside the hold stranded .gc exclusive: a following Acquire blocked")
+	}
+	if !gcSharedAvailable(t, root) {
+		t.Fatal(".gc still held exclusive after the recovered panic")
+	}
+}
+
+// TestSweepLaterBatchAcquireErrorKeepsReport: a real filesystem error taking .gc
+// on a LATER batch must return what earlier batches already removed, flagged
+// Partial with a resume cursor, alongside the error.
+func TestSweepLaterBatchAcquireErrorKeepsReport(t *testing.T) {
+	root := t.TempDir()
+	for i := 0; i < 6; i++ {
+		mkSidecar(t, root, nameN(i), oldAge)
+	}
+	gc := filepath.Join(lockDirOf(root), gcCoordName)
+	rep, err := sweepDeadLocks(root, SweepOptions{
+		MinAge: minAge20, AcquireTimeout: shortGCTimeout, BatchSize: 2,
+		afterBatch: func() {
+			// Replace the coordination FILE with a directory: opening it O_RDWR now
+			// fails with a real error (not the busy case).
+			_ = os.Remove(gc)
+			if err := os.Mkdir(gc, 0o755); err != nil {
+				t.Errorf("mkdir .gc: %v", err)
+			}
+		},
+	})
+	if err == nil {
+		t.Fatal("want the acquire error from batch 2, got nil")
+	}
+	if !rep.Partial || rep.NextCursor != nameN(1) {
+		t.Fatalf("Partial=%v NextCursor=%q; want true and %q (last name of batch 1)", rep.Partial, rep.NextCursor, nameN(1))
+	}
+	got := removedSet(rep)
+	if len(got) != 2 || !got[nameN(0)] || !got[nameN(1)] {
+		t.Fatalf("report lost batch 1's removals: removed=%v", rep.Removed())
+	}
+	// Batch 0 failing is unchanged: an empty report with the error.
+	root2 := t.TempDir()
+	mkSidecar(t, root2, nameN(1), oldAge)
+	if err := os.Mkdir(filepath.Join(lockDirOf(root2), gcCoordName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rep2, err2 := sweepDeadLocks(root2, SweepOptions{MinAge: minAge20, AcquireTimeout: shortGCTimeout, BatchSize: 1})
+	if err2 == nil || rep2.Partial || len(rep2.Entries) != 0 {
+		t.Fatalf("batch-0 error: err=%v partial=%v entries=%v; want an error and an empty report", err2, rep2.Partial, rep2.Entries)
+	}
 }

@@ -255,7 +255,16 @@ func sweepDeadLocks(vaultRoot string, o SweepOptions) (SweepReport, error) {
 		}
 		gcRelease, got, aerr := acquireGCExclusiveBounded(vaultRoot, acquireTimeout)
 		if aerr != nil {
-			return SweepReport{}, aerr
+			if batchNo == 0 {
+				return SweepReport{}, aerr
+			}
+			// A real filesystem error on a LATER batch: earlier batches already
+			// unlinked and released .gc, so report what was done rather than
+			// telling the caller nothing was removed. No cursor is persisted.
+			rep.Partial = true
+			rep.NextCursor = lastName(order, i)
+			sortEntries(rep.Entries)
+			return rep, aerr
 		}
 		if !got {
 			if batchNo == 0 {
@@ -269,49 +278,62 @@ func sweepDeadLocks(vaultRoot string, o SweepOptions) (SweepReport, error) {
 			break
 		}
 
-		o.emit("hold-start", "")
-		holdStart := o.clock()
-		for n := 0; i < len(order) && n < batch; n++ {
-			name := order[i]
-			i++
-			rep.Examined++
-			if closeFn, remove := o.probeOne(lockDir, name, &rep); remove {
-				// Close the fd BEFORE unlinking (Windows share-mode safety), then remove.
-				_ = closeFn()
-				o.emit("unlink", name)
-				if rmErr := os.Remove(filepath.Join(lockDir, name)); rmErr != nil {
-					if !errors.Is(rmErr, fs.ErrNotExist) {
-						rep.Entries = append(rep.Entries, SweepEntry{Name: name, Verdict: "kept-error", Reason: rmErr.Error()})
+		last := func() (last bool) {
+			// The release is deferred so a panic inside the hold (a nil test seam,
+			// a future edit) cannot strand .gc exclusive for the life of a process
+			// whose seat recovers and carries on. releaser is idempotent, so the
+			// explicit release below — the normal, ordered path — and this deferred
+			// one do not conflict.
+			defer func() { _ = gcRelease() }()
+			o.emit("hold-start", "")
+			holdStart := o.clock()
+			for n := 0; i < len(order) && n < batch; n++ {
+				name := order[i]
+				i++
+				rep.Examined++
+				if closeFn, remove := o.probeOne(lockDir, name, &rep); remove {
+					// Close the fd BEFORE unlinking (Windows share-mode safety), then remove.
+					_ = closeFn()
+					o.emit("unlink", name)
+					if rmErr := os.Remove(filepath.Join(lockDir, name)); rmErr != nil {
+						if !errors.Is(rmErr, fs.ErrNotExist) {
+							rep.Entries = append(rep.Entries, SweepEntry{Name: name, Verdict: "kept-error", Reason: rmErr.Error()})
+						}
+					} else {
+						rep.Entries = append(rep.Entries, SweepEntry{Name: name, Verdict: "removed", Reason: "unheld"})
 					}
-				} else {
-					rep.Entries = append(rep.Entries, SweepEntry{Name: name, Verdict: "removed", Reason: "unheld"})
+				}
+				if o.HoldMax > 0 && o.clock().Sub(holdStart) >= o.HoldMax {
+					break // this hold has had its share; the rest waits for the next batch
 				}
 			}
-			if o.HoldMax > 0 && o.clock().Sub(holdStart) >= o.HoldMax {
-				break // this hold has had its share; the rest waits for the next batch
+			done := i >= len(order)
+			expired := !deadline.IsZero() && !o.clock().Add(gcAcquirePoll).Before(deadline)
+			last = done || expired
+			if last {
+				if !done || truncated {
+					rep.Partial = true
+					rep.NextCursor = lastName(order, i)
+				}
+				if o.commitCursor != nil {
+					o.commitCursor(cursor, rep.NextCursor)
+				}
 			}
-		}
-		done := i >= len(order)
-		expired := !deadline.IsZero() && !o.clock().Add(gcAcquirePoll).Before(deadline)
-		last := done || expired
-		if last {
-			if !done || truncated {
-				rep.Partial = true
-				rep.NextCursor = lastName(order, i)
-			}
-			if o.commitCursor != nil {
-				o.commitCursor(cursor, rep.NextCursor)
-			}
-		}
-		o.emit("hold-end", "")
-		_ = gcRelease()
+			o.emit("hold-end", "")
+			_ = gcRelease()
+			return last
+		}()
 		if last {
 			break
 		}
 	}
 
-	sort.Slice(rep.Entries, func(a, b int) bool { return rep.Entries[a].Name < rep.Entries[b].Name })
+	sortEntries(rep.Entries)
 	return rep, nil
+}
+
+func sortEntries(e []SweepEntry) {
+	sort.Slice(e, func(a, b int) bool { return e[a].Name < e[b].Name })
 }
 
 // probeOne ages and probes one sidecar. It runs INSIDE the .gc exclusive hold.
