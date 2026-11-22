@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -691,7 +692,34 @@ func TidyVault(vaultPath string, push bool) (*TidyResult, error) {
 	if err := RefuseIfGitDisabled(vaultPath, "tidy"); err != nil {
 		return nil, err
 	}
-	return tidyVaultCore(vaultPath, push)
+	res, err := tidyVaultCore(vaultPath, push)
+	// Housekeeping after the commit/push, so it never overlaps the repo-root lock.
+	// Best effort and silent: a busy vault or a sweep error never changes tidy's result.
+	tidyLockSweepImpl(vaultPath)
+	return res, err
+}
+
+// tidyLockSweepImpl runs the bounded automatic lock-sidecar sweep after a tidy.
+// A var so a test can substitute it. It swallows every error and every panic
+// except the test tripwire's (a swallowed tripwire would make the hermetic
+// protection vacuous).
+var tidyLockSweepImpl = func(vaultPath string) {
+	defer func() {
+		if r := recover(); r != nil {
+			if s, ok := r.(string); ok && strings.HasPrefix(s, "vp: refusing") {
+				panic(r)
+			}
+			slog.Debug("tidy: lock sweep panicked (non-fatal)", "recover", r)
+		}
+	}()
+	rep, ran, err := NewVault(vaultPath).AutoGCLocks(AutoProfileTidy)
+	if err != nil {
+		slog.Debug("tidy: lock sweep failed (non-fatal)", "err", err)
+		return
+	}
+	if ran {
+		slog.Debug("tidy: lock sweep", "removed", len(rep.Removed()), "quiescent", rep.Quiescent, "partial", rep.Partial)
+	}
 }
 
 // tidyVaultCore is TidyVault after its git_enabled gate, for storage-internal

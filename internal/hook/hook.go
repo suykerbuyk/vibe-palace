@@ -314,6 +314,12 @@ func Run(ctx context.Context, payload Payload, opts RunOptions) (*Result, error)
 	// definition, so its own claim is never a sweep target.
 	sweepClaimsBestEffort(claimDir, payload.SessionID)
 
+	// 3b2. Opportunistic lock-sidecar sweep (ADR-003 amendment 2026-11-22). Stop
+	// fires once per assistant turn, so this is rate-limited by a marker (one
+	// os.Stat on the common path) and bounded; sweepLocksBestEffort swallows every
+	// error and panic except the test tripwire, so it can never fail the hook.
+	sweepLocksBestEffort(opts.VaultRoot)
+
 	// 4. Archive transcript at the "preserve now" events — SessionEnd (the
 	// complete transcript) and PreCompact (before compaction discards history) —
 	// but NOT on Stop. Stop fires once per assistant turn, and archive's dedup
