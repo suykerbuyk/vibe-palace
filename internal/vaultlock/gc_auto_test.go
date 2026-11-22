@@ -122,6 +122,19 @@ func assertProbeAndUnlinkInsideHolds(t *testing.T, ev []string) {
 	}
 }
 
+// liveTrace returns a trace function that records into log AND, at every probe and
+// unlink, checks the REAL lock state: .gc must actually be held exclusive at that
+// instant (a fresh shared try on it must fail). The recorded events alone only
+// show where the code claims its hold starts and ends.
+func liveTrace(t *testing.T, root string, log *traceLog) func(ev, name string) {
+	return func(ev, name string) {
+		log.add(ev, name)
+		if (ev == "probe" || ev == "unlink") && gcSharedAvailable(t, root) {
+			t.Errorf("%s %s ran while .gc was NOT held exclusive", ev, name)
+		}
+	}
+}
+
 func removedSet(rep SweepReport) map[string]bool {
 	m := map[string]bool{}
 	for _, n := range rep.Removed() {
@@ -667,7 +680,7 @@ func TestSweepInterleavesWithAcquirerAcrossBatchBoundary(t *testing.T) {
 		log := &traceLog{}
 		var acquired = make(chan func() error, 1)
 		var parkedFI os.FileInfo
-		opts := SweepOptions{MinAge: minAge20, AcquireTimeout: 150 * time.Millisecond, BatchSize: 1, trace: log.add}
+		opts := SweepOptions{MinAge: minAge20, AcquireTimeout: 150 * time.Millisecond, BatchSize: 1, trace: liveTrace(t, root, log)}
 		first := true
 		opts.afterBatch = func() {
 			if !first {
