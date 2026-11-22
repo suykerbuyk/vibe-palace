@@ -1068,3 +1068,99 @@ append primitive, but only after `vaultlock.Acquire` had created
 - Not covered: other raw directory creation in the vault (`internal/archive`'s
   `MkdirAll` of the transcripts directory, absorb's backup directory), filed as a
   follow-on.
+
+## Amendment 2026-11-22 — vp sweeps its own lock sidecars (bounded, rate-limited, cursor-rotating)
+
+The 2026-10-27 amendment gave the sidecars a safe collector but left it reachable
+only from the manual `vp vault gc`. `.vp-locks/` grew to 174,905 files in one vault
+before an operator ran it. The housekeeping now runs by itself. Nothing about the
+safety argument changes; only *when*, *how much per pass*, and *how long each hold
+lasts*.
+
+### Decision
+
+- **One core, bounded.** `vaultlock.sweepDeadLocks` stays the only sweep. It now
+  takes `SweepOptions` (zero value = the manual `vp vault gc` behaviour: one hold,
+  no age filter, two-second poll): `MinAge`, `BatchSize`, `MaxPerPass`, `HoldMax`,
+  `Timeout`, `AcquireTimeout`, `Cursor`. `SweepReport` gains `Examined`,
+  `NextCursor`, `Partial`; `Quiescent` keeps its meaning (at least one `.gc`
+  exclusive hold was obtained). `vp vault gc` and its JSON v1 are unchanged.
+- **Age is a cost filter, never the proof.** A sidecar younger than
+  `DefaultSweepMinAge` (20 h) is skipped without a probe. mtime is creation time
+  and flock never touches it, so a 20-hour-old sidecar can be held right now; the
+  non-blocking probe under `.gc` exclusive remains the only safety proof.
+- **`.gc` is released between batches.** Each batch takes `.gc` exclusive by the
+  existing bounded non-blocking poll, ages/probes/unlinks inside that one hold, and
+  releases it; a 20 ms pause (`gcAcquirePoll`) follows so writers woken by the
+  release can take `.gc` shared before the next non-blocking try can barge. A
+  writer's worst stall per pass is one hold, capped by `HoldMax` (25 ms hook, 40 ms
+  tidy) plus one item's overrun. A pass that cannot take `.gc` for its first batch
+  returns `Quiescent=false` and removes nothing; one that loses it later stops with
+  `Partial=true` and keeps what it removed. Neither is an error.
+- **A rotating cursor guarantees forward progress.** Candidate names are put in
+  circle order after `Cursor` and cut to `MaxPerPass`, young and held entries
+  counting, so an entry is examined within `ceil(N/MaxPerPass)` passes however many
+  young or held entries sit ahead of it. The cursor is a *hint*, never a
+  correctness input: a stale or garbled one costs a re-examination, and the probe
+  under `.gc` is untouched.
+- **Rate limit and cursor live in one marker, `.vp-locks/.gc-swept`.** Its mtime is
+  the last claim; its body is `cursor=<name>`. It does not end in `.lock` (never
+  enumerated) and is not `.gc`. `.vp-locks/` is gitignored in every vault
+  (`CanonicalGitignorePatterns`), skipped by the tidy classifier and listed in
+  `departure.MachineLocalDirNames`, so the marker creates no sync dirt. The claim is
+  best-effort coalescing, not mutual exclusion: concurrent callers can each start a
+  pass, they serialize on `.gc`, and the loser reports busy/partial. The cursor is
+  persisted by compare-and-set inside the **final** exclusive hold (re-read the
+  marker, write only if it still equals the cursor the pass started from), so
+  cursor writers are serialized by `.gc` itself and a delayed earlier pass cannot
+  roll it back. A pass that ended having lost `.gc` writes no cursor; it still
+  back-dates the marker mtime (`BusyRetry` / `MoreRetry`) so a retry is soon.
+- **Two seats, both in shared layers.** `internal/hook` step 3b2 (after
+  `sweepClaimsBestEffort`; the Claude hook is registered for SessionEnd, Stop and
+  PreCompact — there is no SessionStart — so it fires every assistant turn and the
+  common path is one `os.Stat` of the marker) and `storage.TidyVault` after the
+  commit/push (apply path only; covers `vp vault tidy` and the MCP `vault_tidy`
+  tool). Each vault is swept by the sessions of its own projects and by the tidy
+  run against it. Codex-only hosts are not covered by the hook seat (Codex SessionEnd
+  has a 3 s ceiling and SessionStart no vault resolution); they get tidy.
+- **Best-effort, non-fatal.** Busy, partial, every error and every panic are
+  swallowed at debug level and never fail a hook or a tidy, with one exception: the
+  under-test tripwire panic (`surface.GuardTestPathWrite`) is re-raised, because
+  swallowing it would make the hermetic protection vacuous. The hook's ~250 ms is a
+  SOFT budget under a local-filesystem assumption, checked between operations; one
+  slow syscall can overshoot it, and enumeration (names only, no lock) is not
+  interruptible. A pass over a 175k-entry directory is estimated at 100–170 ms
+  (measure with `VP_LOCKGC_MEASURE=1`); steady state is under a millisecond.
+
+### Why the split stays closed
+
+Unchanged and re-pinned. Every `probe` and `unlink` happens inside a `.gc`
+exclusive hold; `TestSweepInterleavesWithAcquirerAcrossBatchBoundary` parks an
+acquirer between its sidecar open and its flock (through the test-only
+`testHookAfterSidecarOpen` seam in `openLockFile`, a nil-checked package variable
+assigned only from `_test.go`) across a forced batch boundary, and shows the batch
+cannot take `.gc` while it is parked, no inode is removed or recreated, and the
+trace never shows a probe or unlink outside a hold.
+
+### Seats
+
+`SweepDeadLocksIfDue` and `touchMarker`/`backdateMarker` are seated first with
+`surface.GuardTestPathWrite`. The cursor compare-and-set (`casMarkerCursor`) runs
+inside the final `.gc` hold and **deliberately has no seat**: a panic-capable seat
+after a lock is held would strand `.gc` (the 2026-11-19 rule). It is a private
+post-seat helper reachable only from `SweepDeadLocksIfDue`, whose first statement is
+seated; `TestFilesystemEffectsAreSeatedFirst` re-proves both facts on every run.
+
+### Version skew
+
+The automatic path raises exposure to any still-running `vp` older than the
+2026-10-27 amendment, which never took `.gc` shared. All hosts are v11.2.0 and the
+oldest live `vp mcp` seen was from Nov 21, so none exists today; stated, not
+assumed. No MCP surface version bump: no tool name, parameter or output changed.
+
+### Out of scope
+
+Bulk operations that mint one sidecar per file (the real generator of the 174,905)
+should hold one coarse lock or sweep at end of run; a `vp check` row for
+`.vp-locks` population; named-path and model-cache lock directories (the scope
+limit above still holds and must not inherit this amendment's quiescence argument).
