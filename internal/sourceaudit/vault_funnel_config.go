@@ -129,7 +129,7 @@ var blessedSinkFuncs = map[string]bool{
 	// (TryAcquireFile, AcquireFileWithTimeout) are NOT blessed: they are the enumerated
 	// edges in funnelAllowedEdges.
 	"vaultlock.Acquire": true, "vaultlock.TryAcquire": true, "vaultlock.AcquireHeld": true, "vaultlock.AcquirePair": true,
-	"vaultlock.AcquireWithTimeout": true, "vaultlock.SweepDeadLocks": true, "vaultlock.acquireByKey": true,
+	"vaultlock.AcquireWithTimeout": true, "vaultlock.SweepDeadLocks": true, "vaultlock.SweepDeadLocksIfDue": true, "vaultlock.acquireByKey": true,
 	"vaultlock.acquireSecondLeg": true, "vaultlock.openLockFile": true, "vaultlock.openLockFileNoGC": true,
 	"vaultlock.acquireGCShared": true, "vaultlock.acquireGCExclusiveBounded": true, "vaultlock.sweepDeadLocks": true,
 }

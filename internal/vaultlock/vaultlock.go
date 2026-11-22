@@ -446,8 +446,20 @@ func openLockFile(vaultRoot, key string) (f *os.File, gcRelease func() error, er
 		_ = gcRelease()
 		return nil, nil, err
 	}
+	// Test-only seam: the sidecar is open, .gc is held SHARED, the caller's flock
+	// has not been taken yet — the exact open→flock window the GC protocol guards.
+	// Nil in production (only package tests assign it): one nil-check, no change to
+	// lock order, error paths or return values.
+	if h := testHookAfterSidecarOpen; h != nil {
+		h(key, f)
+	}
 	return f, gcRelease, nil
 }
+
+// testHookAfterSidecarOpen, when non-nil, runs inside openLockFile after the
+// sidecar is opened and before it returns to the flock. It is assigned only from
+// _test.go and must neither panic nor take vaultlock locks (it runs with .gc held).
+var testHookAfterSidecarOpen func(key string, f *os.File)
 
 // lockDirPath is the lock directory a vaultRoot's sidecars live in, or "" when
 // vaultRoot is empty or not absolute (the callers refuse those with an error, and

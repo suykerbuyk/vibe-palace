@@ -61,6 +61,14 @@ type SweepReport struct {
 	Quiescent bool
 	DryRun    bool
 	Entries   []SweepEntry
+	// Examined counts the sidecars looked at (young, held and probed alike).
+	Examined int
+	// NextCursor is the last name examined when the pass stopped before covering
+	// the whole directory, "" when the whole circle was covered.
+	NextCursor string
+	// Partial is true when the pass ended early: MaxPerPass, the soft Timeout, or
+	// a later batch could not take .gc.
+	Partial bool
 }
 
 // Removed returns the names of sidecars this run actually unlinked (empty on a
@@ -106,6 +114,55 @@ func flockTryExclusiveFile(path string) (ok bool, closeFn func() error, err erro
 	}, nil
 }
 
+// SweepOptions bounds and shapes a sweep. The zero value is the manual
+// `vp vault gc` behaviour: ONE .gc exclusive hold over every sidecar, no age
+// filter, the production two-second poll.
+type SweepOptions struct {
+	DryRun         bool
+	AcquireTimeout time.Duration // per-batch bound on the .gc exclusive poll; 0 => gcAcquireTimeout
+	MinAge         time.Duration // cost pre-filter on sidecar mtime; 0 => no filter. Never the safety proof.
+	BatchSize      int           // sidecars examined per .gc hold; 0 => everything in ONE hold
+	MaxPerPass     int           // sidecars examined across the whole pass (young, held and probed all count); 0 => unlimited
+	Cursor         string        // resume point: the last name the previous pass examined ("" = start); an invalid value is read as ""
+	HoldMax        time.Duration // wall cap on ONE .gc hold; 0 => none
+	Timeout        time.Duration // SOFT wall budget for the whole pass (local filesystem; checked between operations, so it can overshoot); 0 => none
+
+	// Unexported test seams. Only package tests assign them; nil in production.
+	now          func() time.Time
+	afterBatch   func()                   // after .gc is released, before the next batch's acquire
+	trace        func(ev, name string)    // hold-start | probe | unlink | hold-end | cursor-commit | cursor-skip
+	commitCursor func(start, next string) // set only by SweepDeadLocksIfDue; runs inside the final exclusive hold
+}
+
+func (o SweepOptions) clock() time.Time {
+	if o.now != nil {
+		return o.now()
+	}
+	return time.Now()
+}
+
+func (o SweepOptions) emit(ev, name string) {
+	if o.trace != nil {
+		o.trace(ev, name)
+	}
+}
+
+// validSidecarName reports whether name has the shape of a hashed sidecar
+// (64 lowercase hex characters plus ".lock"). It sanitises a persisted cursor.
+func validSidecarName(name string) bool {
+	const ext = ".lock"
+	if len(name) != 64+len(ext) || name[64:] != ext {
+		return false
+	}
+	for i := 0; i < 64; i++ {
+		c := name[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // SweepDeadLocks removes provably-unheld sidecar litter from <vaultRoot>/.vp-locks.
 //
 // It acquires the .gc coordination lock EXCLUSIVE via a bounded non-blocking poll;
@@ -126,13 +183,19 @@ func flockTryExclusiveFile(path string) (ok bool, closeFn func() error, err erro
 // network-holding lock. A swept, unheld root sidecar is recreated by the next
 // committer cleanly.
 func SweepDeadLocks(vaultRoot string, dryRun bool) (SweepReport, error) {
-	return sweepDeadLocks(vaultRoot, dryRun, gcAcquireTimeout)
+	return sweepDeadLocks(vaultRoot, SweepOptions{DryRun: dryRun})
 }
 
-// sweepDeadLocks is SweepDeadLocks with a caller-chosen bound on the .gc
-// exclusive poll. Split out so tests can drive the abort path with a short
-// timeout instead of waiting the production two seconds.
-func sweepDeadLocks(vaultRoot string, dryRun bool, acquireTimeout time.Duration) (SweepReport, error) {
+// sweepDeadLocks is the single sweep core. See SweepOptions for the bounds.
+//
+// Enumeration is read-only and takes no .gc. The candidate names are put in
+// circle order after the cursor (names > Cursor ascending, then the rest) and cut
+// to MaxPerPass, so successive bounded passes rotate through the directory and an
+// entry is examined within ceil(N/MaxPerPass) passes no matter how many young or
+// held entries sit ahead of it. Each batch then takes .gc exclusive by the bounded
+// non-blocking poll and, INSIDE that hold, ages, probes and unlinks; the hold is
+// released between batches.
+func sweepDeadLocks(vaultRoot string, o SweepOptions) (SweepReport, error) {
 	surface.GuardTestPathWrite(lockDirPath(vaultRoot)) // first statement: this sweep UNLINKS sidecars
 	if vaultRoot == "" {
 		return SweepReport{}, fmt.Errorf("vaultlock: vaultRoot must not be empty")
@@ -144,74 +207,194 @@ func sweepDeadLocks(vaultRoot string, dryRun bool, acquireTimeout time.Duration)
 	if _, err := os.Stat(lockDir); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			// No lock dir yet ⇒ nothing to sweep; vacuously quiescent.
-			return SweepReport{Quiescent: true, DryRun: dryRun}, nil
+			return SweepReport{Quiescent: true, DryRun: o.DryRun}, nil
 		}
 		return SweepReport{}, fmt.Errorf("vaultlock: stat lock dir: %w", err)
 	}
+	acquireTimeout := o.AcquireTimeout
+	if acquireTimeout <= 0 {
+		acquireTimeout = gcAcquireTimeout
+	}
 
-	gcRelease, got, err := acquireGCExclusiveBounded(vaultRoot, acquireTimeout)
+	names, err := enumerateSidecars(lockDir)
 	if err != nil {
 		return SweepReport{}, err
 	}
-	if !got {
-		// The vault is active (a .gc shared holder exists at every poll). Abort,
-		// remove nothing. No-op under any doubt.
-		return SweepReport{Quiescent: false, DryRun: dryRun}, nil
+	cursor := o.Cursor
+	if !validSidecarName(cursor) {
+		cursor = ""
 	}
-	defer gcRelease()
-
-	entries, err := os.ReadDir(lockDir)
-	if err != nil {
-		return SweepReport{}, fmt.Errorf("vaultlock: read lock dir: %w", err)
+	order := circleOrder(names, cursor)
+	truncated := false
+	if o.MaxPerPass > 0 && len(order) > o.MaxPerPass {
+		order = order[:o.MaxPerPass]
+		truncated = true
+	}
+	batch := o.BatchSize
+	if batch <= 0 {
+		batch = len(order)
+		if batch == 0 {
+			batch = 1
+		}
 	}
 
-	rep := SweepReport{Quiescent: true, DryRun: dryRun}
-	for _, e := range entries {
-		if e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if name == gcCoordName {
-			continue // never sweep the coordination lock itself
-		}
-		if filepath.Ext(name) != ".lock" {
-			continue // only hashed sidecars are swept
-		}
-		path := filepath.Join(lockDir, name)
+	start := o.clock()
+	var deadline time.Time
+	if o.Timeout > 0 {
+		deadline = start.Add(o.Timeout)
+	}
 
-		ok, closeFn, tryErr := flockTryExclusiveFile(path)
-		if tryErr != nil {
-			if errors.Is(tryErr, fs.ErrNotExist) {
-				continue // vanished between ReadDir and open — nothing to do
+	rep := SweepReport{Quiescent: true, DryRun: o.DryRun}
+	i := 0
+	for batchNo := 0; ; batchNo++ {
+		if batchNo > 0 {
+			if o.afterBatch != nil {
+				o.afterBatch()
 			}
-			rep.Entries = append(rep.Entries, SweepEntry{Name: name, Verdict: "kept-error", Reason: tryErr.Error()})
-			continue
+			time.Sleep(gcAcquirePoll) // let writers woken by the release take .gc shared
 		}
-		if !ok {
-			rep.Entries = append(rep.Entries, SweepEntry{Name: name, Verdict: "kept-held", Reason: "held by a live writer"})
-			continue
+		gcRelease, got, aerr := acquireGCExclusiveBounded(vaultRoot, acquireTimeout)
+		if aerr != nil {
+			return SweepReport{}, aerr
 		}
-
-		if dryRun {
-			_ = closeFn()
-			rep.Entries = append(rep.Entries, SweepEntry{Name: name, Verdict: "would-remove", Reason: "unheld"})
-			continue
-		}
-
-		// Close the fd BEFORE unlinking (Windows share-mode safety), then remove.
-		_ = closeFn()
-		if rmErr := os.Remove(path); rmErr != nil {
-			if errors.Is(rmErr, fs.ErrNotExist) {
-				continue
+		if !got {
+			if batchNo == 0 {
+				// The vault is active (a .gc shared holder at every poll). Abort,
+				// remove nothing. No-op under any doubt.
+				return SweepReport{Quiescent: false, DryRun: o.DryRun}, nil
 			}
-			rep.Entries = append(rep.Entries, SweepEntry{Name: name, Verdict: "kept-error", Reason: rmErr.Error()})
-			continue
+			// Lost .gc mid-pass: keep what was removed, persist NO cursor.
+			rep.Partial = true
+			rep.NextCursor = lastName(order, i)
+			break
 		}
-		rep.Entries = append(rep.Entries, SweepEntry{Name: name, Verdict: "removed", Reason: "unheld"})
+
+		o.emit("hold-start", "")
+		holdStart := o.clock()
+		for n := 0; i < len(order) && n < batch; n++ {
+			name := order[i]
+			i++
+			rep.Examined++
+			if closeFn, remove := o.probeOne(lockDir, name, &rep); remove {
+				// Close the fd BEFORE unlinking (Windows share-mode safety), then remove.
+				_ = closeFn()
+				o.emit("unlink", name)
+				if rmErr := os.Remove(filepath.Join(lockDir, name)); rmErr != nil {
+					if !errors.Is(rmErr, fs.ErrNotExist) {
+						rep.Entries = append(rep.Entries, SweepEntry{Name: name, Verdict: "kept-error", Reason: rmErr.Error()})
+					}
+				} else {
+					rep.Entries = append(rep.Entries, SweepEntry{Name: name, Verdict: "removed", Reason: "unheld"})
+				}
+			}
+			if o.HoldMax > 0 && o.clock().Sub(holdStart) >= o.HoldMax {
+				break // this hold has had its share; the rest waits for the next batch
+			}
+		}
+		done := i >= len(order)
+		expired := !deadline.IsZero() && !o.clock().Add(gcAcquirePoll).Before(deadline)
+		last := done || expired
+		if last {
+			if !done || truncated {
+				rep.Partial = true
+				rep.NextCursor = lastName(order, i)
+			}
+			if o.commitCursor != nil {
+				o.commitCursor(cursor, rep.NextCursor)
+			}
+		}
+		o.emit("hold-end", "")
+		_ = gcRelease()
+		if last {
+			break
+		}
 	}
 
-	sort.Slice(rep.Entries, func(i, j int) bool { return rep.Entries[i].Name < rep.Entries[j].Name })
+	sort.Slice(rep.Entries, func(a, b int) bool { return rep.Entries[a].Name < rep.Entries[b].Name })
 	return rep, nil
+}
+
+// probeOne ages and probes one sidecar. It runs INSIDE the .gc exclusive hold.
+// It appends at most one entry to rep for every verdict except an actual removal,
+// and for that case it returns remove=true with the still-open, exclusively
+// flocked closeFn: the caller closes it and unlinks, both inside the same hold.
+func (o SweepOptions) probeOne(lockDir, name string, rep *SweepReport) (closeFn func() error, remove bool) {
+	path := filepath.Join(lockDir, name)
+	if o.MinAge > 0 {
+		fi, err := os.Lstat(path)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, false
+			}
+			rep.Entries = append(rep.Entries, SweepEntry{Name: name, Verdict: "kept-error", Reason: err.Error()})
+			return nil, false
+		}
+		if o.clock().Sub(fi.ModTime()) < o.MinAge {
+			return nil, false // young: skipped, counted in Examined only
+		}
+	}
+
+	o.emit("probe", name)
+	ok, closeFn, tryErr := flockTryExclusiveFile(path)
+	if tryErr != nil {
+		if errors.Is(tryErr, fs.ErrNotExist) {
+			return nil, false // vanished between enumeration and open — nothing to do
+		}
+		rep.Entries = append(rep.Entries, SweepEntry{Name: name, Verdict: "kept-error", Reason: tryErr.Error()})
+		return nil, false
+	}
+	if !ok {
+		rep.Entries = append(rep.Entries, SweepEntry{Name: name, Verdict: "kept-held", Reason: "held by a live writer"})
+		return nil, false
+	}
+	if o.DryRun {
+		_ = closeFn()
+		rep.Entries = append(rep.Entries, SweepEntry{Name: name, Verdict: "would-remove", Reason: "unheld"})
+		return nil, false
+	}
+	return closeFn, true
+}
+
+// enumerateSidecars lists the hashed *.lock sidecar names (never .gc, never a
+// directory-shaped entry) without holding .gc: it is read-only and the probe
+// under .gc is the only safety proof.
+func enumerateSidecars(lockDir string) ([]string, error) {
+	d, err := os.Open(lockDir)
+	if err != nil {
+		return nil, fmt.Errorf("vaultlock: read lock dir: %w", err)
+	}
+	defer d.Close()
+	all, err := d.Readdirnames(-1)
+	if err != nil {
+		return nil, fmt.Errorf("vaultlock: read lock dir: %w", err)
+	}
+	out := all[:0]
+	for _, n := range all {
+		if n == gcCoordName || filepath.Ext(n) != ".lock" {
+			continue
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+// circleOrder returns names sorted ascending and rotated to start just after
+// cursor: names > cursor first, then the rest.
+func circleOrder(names []string, cursor string) []string {
+	sort.Strings(names)
+	k := sort.Search(len(names), func(i int) bool { return names[i] > cursor })
+	out := make([]string, 0, len(names))
+	out = append(out, names[k:]...)
+	out = append(out, names[:k]...)
+	return out
+}
+
+// lastName is the last name examined once i names have been consumed ("" if none).
+func lastName(order []string, i int) string {
+	if i <= 0 || i > len(order) {
+		return ""
+	}
+	return order[i-1]
 }
 
 // acquireGCExclusiveBounded takes the .vp-locks/.gc coordination lock EXCLUSIVE

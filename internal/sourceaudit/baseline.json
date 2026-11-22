@@ -525,6 +525,10 @@
       "reason": "TEST-ONLY BY DESIGN: a fixture writes the two scaffold markers with os.WriteFile, deliberately not through atomicfile: a fixture is not a project-creating writer and must not hold the creating-project option (task untracked-project-stamps-from-writers-that-never-commit)."
     },
     {
+      "id": "vault-write-outside-funnel vaultlock.SweepDeadLocksIfDue",
+      "reason": "STRUCTURALLY EXEMPT — the automatic lock-sidecar sweep's rate-limit marker. SweepDeadLocksIfDue (via touchMarker, backdateMarker and casMarkerCursor; ADR-003 2026-11-22 amendment) writes ONE tiny host-local marker file, <vault>/.vp-locks/.gc-swept, holding the sweep's resume cursor and carrying the last-swept time in its mtime. It is not vault content: .vp-locks/ is gitignored in every vault (CanonicalGitignorePatterns), skipped by the tidy classifier, listed in departure.MachineLocalDirNames, and regenerated or discarded at will (a missing, torn or garbled marker just restarts the sweep circle). It cannot route through atomicfile/vaultfs, which take the very per-path locks this directory exists to hold, and it must not raise the surface version floor. The cursor compare-and-set runs inside the sweep's own .gc exclusive hold and so deliberately carries no tripwire seat (a panic-capable seat after a lock is held would strand .gc, ADR-003 2026-11-19); the entry point's first statement is seated. Exempt with rationale, not deferred work."
+    },
+    {
       "id": "vault-write-outside-funnel vaultlock.acquireGCExclusiveBounded",
       "reason": "STRUCTURALLY EXEMPT, the lock primitive: the bounded exclusive twin of vaultlock.acquireGCShared; same .gc flock file, same first-statement seat (surface.GuardTestPathWrite(lockDirPath(vaultRoot)))."
     },

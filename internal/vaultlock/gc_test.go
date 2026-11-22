@@ -127,7 +127,7 @@ func TestSweepDeadLocksRemovesUnheldAndDryRun(t *testing.T) {
 	}
 
 	// Dry run: reports would-remove, removes nothing.
-	rep, err := sweepDeadLocks(root, true, shortGCTimeout)
+	rep, err := sweepDeadLocks(root, SweepOptions{DryRun: true, AcquireTimeout: shortGCTimeout})
 	if err != nil {
 		t.Fatalf("dry-run sweep: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestSweepDeadLocksRemovesUnheldAndDryRun(t *testing.T) {
 	}
 
 	// Apply: removes both.
-	rep, err = sweepDeadLocks(root, false, shortGCTimeout)
+	rep, err = sweepDeadLocks(root, SweepOptions{DryRun: false, AcquireTimeout: shortGCTimeout})
 	if err != nil {
 		t.Fatalf("apply sweep: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestSweepDeadLocksSkipsHeld(t *testing.T) {
 	// A dead sidecar.
 	dead := seedDeadSidecar(t, root, filepath.Join(root, "dead.md"))
 
-	rep, err := sweepDeadLocks(root, false, shortGCTimeout)
+	rep, err := sweepDeadLocks(root, SweepOptions{DryRun: false, AcquireTimeout: shortGCTimeout})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestSweepDeadLocksAbortsWhileGCShared(t *testing.T) {
 		t.Fatalf("acquireGCShared: %v", err)
 	}
 
-	rep, err := sweepDeadLocks(root, false, shortGCTimeout)
+	rep, err := sweepDeadLocks(root, SweepOptions{DryRun: false, AcquireTimeout: shortGCTimeout})
 	if err != nil {
 		t.Fatalf("sweep: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestSweepDeadLocksAbortsWhileGCShared(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Acquire outer: %v", err)
 	}
-	rep, err = sweepDeadLocks(root, false, shortGCTimeout)
+	rep, err = sweepDeadLocks(root, SweepOptions{DryRun: false, AcquireTimeout: shortGCTimeout})
 	if err != nil {
 		t.Fatalf("nested sweep: %v", err)
 	}
@@ -238,7 +238,7 @@ func TestSweepDeadLocksAbortsWhileGCShared(t *testing.T) {
 	if err := gcShared(); err != nil {
 		t.Fatalf("release gc shared: %v", err)
 	}
-	rep, err = sweepDeadLocks(root, false, shortGCTimeout)
+	rep, err = sweepDeadLocks(root, SweepOptions{DryRun: false, AcquireTimeout: shortGCTimeout})
 	if err != nil {
 		t.Fatalf("post-release sweep: %v", err)
 	}
@@ -276,7 +276,7 @@ func TestSweepDeadLocksSplitRevert(t *testing.T) {
 		defer wf.Close()
 
 		// GC runs: it must ABORT (shared holder present) and remove nothing.
-		rep, err := sweepDeadLocks(root, false, shortGCTimeout)
+		rep, err := sweepDeadLocks(root, SweepOptions{DryRun: false, AcquireTimeout: shortGCTimeout})
 		if err != nil {
 			t.Fatalf("sweep: %v", err)
 		}
@@ -328,7 +328,7 @@ func TestSweepDeadLocksSplitRevert(t *testing.T) {
 
 		// GC runs with nothing holding .gc shared: it acquires .gc exclusive and
 		// unlinks the (currently unheld) sidecar.
-		rep, err := sweepDeadLocks(root, false, shortGCTimeout)
+		rep, err := sweepDeadLocks(root, SweepOptions{DryRun: false, AcquireTimeout: shortGCTimeout})
 		if err != nil {
 			t.Fatalf("sweep: %v", err)
 		}

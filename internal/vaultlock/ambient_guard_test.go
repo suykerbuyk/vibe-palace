@@ -384,8 +384,8 @@ func TestFilesystemEffectsAreSeatedFirst(t *testing.T) {
 							fset.Position(c.Pos()), sel.Sel.Name, fn.Name.Name)
 					}
 				}
-			case fn.Name.Name == "openLockFileNoGC":
-				// proven below
+			case fn.Name.Name == "openLockFileNoGC", fn.Name.Name == "casMarkerCursor":
+				// post-seat helpers, proven below
 			default:
 				t.Errorf("%s: %q calls os.%s but its first statement is not surface.GuardTestPathWrite: a lock or vault mutation must be refused before its first effect",
 					fset.Position(fn.Pos()), fn.Name.Name, calls[0].Fun.(*ast.SelectorExpr).Sel.Name)
@@ -394,7 +394,7 @@ func TestFilesystemEffectsAreSeatedFirst(t *testing.T) {
 	}
 
 	// Anti-vacuity: the seats the design names must all have been found.
-	for _, want := range []string{"acquireGCShared", "acquireGCExclusiveBounded", "sweepDeadLocks", "TryAcquireFile", "AcquireFileWithTimeout"} {
+	for _, want := range []string{"acquireGCShared", "acquireGCExclusiveBounded", "sweepDeadLocks", "TryAcquireFile", "AcquireFileWithTimeout", "touchMarker", "backdateMarker"} {
 		if !seated[want] {
 			t.Errorf("%s is not seated (or the walk no longer sees it)", want)
 		}
@@ -418,6 +418,30 @@ func TestFilesystemEffectsAreSeatedFirst(t *testing.T) {
 				return true
 			})
 		}
+	}
+	// casMarkerCursor writes the sweep cursor INSIDE the final .gc exclusive hold,
+	// where a panic-capable seat would strand .gc (ADR-003, 2026-11-19). It is a
+	// post-seat helper: every non-test call sits inside SweepDeadLocksIfDue, whose
+	// first statement is the seat.
+	for name, f := range files {
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil || fn.Name.Name == "SweepDeadLocksIfDue" {
+				continue
+			}
+			ast.Inspect(fn, func(n ast.Node) bool {
+				if call, ok := n.(*ast.CallExpr); ok {
+					if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "casMarkerCursor" {
+						t.Errorf("%s (%s): %q calls casMarkerCursor; it is a post-seat helper reachable only through SweepDeadLocksIfDue",
+							fset.Position(call.Pos()), name, fn.Name.Name)
+					}
+				}
+				return true
+			})
+		}
+	}
+	if sd := funcs["SweepDeadLocksIfDue"]; sd == nil || len(sd.Body.List) == 0 || !isGuardCall(sd.Body.List[0]) {
+		t.Error("SweepDeadLocksIfDue's first statement is not surface.GuardTestPathWrite: casMarkerCursor is no longer behind the seat")
 	}
 	olf := funcs["openLockFile"]
 	if olf == nil || len(olf.Body.List) == 0 {
