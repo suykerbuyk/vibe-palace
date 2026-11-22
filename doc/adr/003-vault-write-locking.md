@@ -1139,8 +1139,20 @@ exclusive hold; `TestSweepInterleavesWithAcquirerAcrossBatchBoundary` parks an
 acquirer between its sidecar open and its flock (through the test-only
 `testHookAfterSidecarOpen` seam in `openLockFile`, a nil-checked package variable
 assigned only from `_test.go`) across a forced batch boundary, and shows the batch
-cannot take `.gc` while it is parked, no inode is removed or recreated, and the
-trace never shows a probe or unlink outside a hold.
+cannot take `.gc` while it is parked and no inode is removed or recreated. Its
+trace helper (`liveTrace`) also checks the REAL `.gc` state at every emitted
+`probe`, `unlink`, `cursor-commit` and `cursor-skip` event (a fresh shared try on
+`.gc` must fail), so a sweep that acts outside an exclusive hold fails the test.
+That check sees only events the code emits: it would not notice an unlink that
+emits nothing. That the single `os.Remove` and the cursor write sit inside the hold
+is pinned by source order (`TestFilesystemEffectsAreSeatedFirst` asserts that
+`commitCursor` is invoked once, after the hold-start event and before every
+non-deferred `gcRelease()`), not by the trace. The per-batch release is also
+deferred, so a panic inside a hold (which both seats recover and carry on from)
+cannot strand `.gc` exclusive for the life of the process; the explicit release on
+the normal path and the deferred one are idempotent. A real filesystem error taking
+`.gc` on a later batch returns the report of what earlier batches removed, flagged
+`Partial` with a cursor, alongside the error.
 
 ### Seats
 
@@ -1148,8 +1160,15 @@ trace never shows a probe or unlink outside a hold.
 `surface.GuardTestPathWrite`. The cursor compare-and-set (`casMarkerCursor`) runs
 inside the final `.gc` hold and **deliberately has no seat**: a panic-capable seat
 after a lock is held would strand `.gc` (the 2026-11-19 rule). It is a private
-post-seat helper reachable only from `SweepDeadLocksIfDue`, whose first statement is
-seated; `TestFilesystemEffectsAreSeatedFirst` re-proves both facts on every run.
+post-seat helper whose only caller is a closure: `SweepDeadLocksIfDue` stores a
+func literal in `SweepOptions.commitCursor` and `sweepDeadLocks` invokes it. The
+proof is therefore by reference, not by call: `TestFilesystemEffectsAreSeatedFirst`
+fails on ANY mention of `casMarkerCursor` in the package's non-test code (a call, a
+func-value assignment, a package-level literal) other than inside a literal
+assigned to `.commitCursor` within `SweepDeadLocksIfDue`, whose first statement is
+the seat. The sourceaudit baseline is keyed by function, so a NEW raw write added
+inside `sweepDeadLocks` would stay hidden behind its existing entry; the tests above
+pin the seat and the hold order, and a change to those functions needs a human read.
 
 ### Version skew
 
