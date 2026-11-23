@@ -37,6 +37,10 @@ type repairFixture struct {
 	zst, manifest, name    string
 	source                 []byte
 	mtime                  time.Time
+	// captured is the instant the seed archive was created at. Create names its
+	// files by the calendar day of ITS Now, so a test that calls Create against
+	// this fixture's manifest must pass this instant, not a fresh time.Now().
+	captured time.Time
 }
 
 func newRepairFixture(t *testing.T, age time.Duration) *repairFixture {
@@ -47,10 +51,17 @@ func newRepairFixture(t *testing.T, age time.Duration) *repairFixture {
 
 func newRepairFixtureIn(t *testing.T, root string, age time.Duration) *repairFixture {
 	t.Helper()
+	return newRepairFixtureAt(t, root, age, time.Now().Add(-90*time.Minute))
+}
+
+// newRepairFixtureAt is newRepairFixtureIn with the seed archive's capture
+// instant chosen by the caller, so a test can put it on either side of a local
+// midnight.
+func newRepairFixtureAt(t *testing.T, root string, age time.Duration, captured time.Time) *repairFixture {
+	t.Helper()
 	const project, session = "p", "sess-repair-1"
 	testutil.InitProject(t, root, project)
 	src := []byte(sampleInlineJSONL)
-	captured := time.Now().Add(-90 * time.Minute)
 	res, err := Create(CreateOptions{
 		Adapter: InlineAdapterName, SessionID: session, SourceContent: src,
 		VaultRoot: root, ProjectSlug: project, Now: captured, VPVersion: "test",
@@ -66,7 +77,7 @@ func newRepairFixtureIn(t *testing.T, root string, age time.Duration) *repairFix
 		t.Fatal(err)
 	}
 	return &repairFixture{root: root, project: project, session: session, zst: res.ArchivePath,
-		manifest: res.ManifestPath, name: strings.TrimSuffix(filepath.Base(res.ArchivePath), zstSuffix), source: src, mtime: mt}
+		manifest: res.ManifestPath, name: strings.TrimSuffix(filepath.Base(res.ArchivePath), zstSuffix), source: src, mtime: mt, captured: captured}
 }
 
 func (f *repairFixture) opts() RepairOptions {
@@ -327,8 +338,28 @@ func TestRepairManifestNeverOverwritesAManifestThatAppearsBeforeTheLock(t *testi
 // derives equals the one Create builds; (ii) holding it on Create's path makes
 // repair refuse without waiting; (iii) holding it inside repair makes Create's
 // non-blocking posture refuse.
+//
+// It runs twice: once at the ordinary capture time, and once with the seed
+// archive captured 30 minutes before the most recent local midnight. Create files
+// by the calendar day of its Now, so the second case puts the seed on a different
+// calendar day from "now" at ANY time of day — the case a bare time.Now() in (iii)
+// only hit in the 90 minutes after local midnight (CI red on 031fe2d, 01:08 UTC).
 func TestRepairManifestUsesTheSameLockKeyAsCreate(t *testing.T) {
-	f := newRepairFixture(t, time.Hour)
+	now := time.Now()
+	y, mo, d := now.In(time.Local).Date()
+	midnight := time.Date(y, mo, d, 0, 0, 0, 0, time.Local)
+	for name, captured := range map[string]time.Time{
+		"ordinary capture time":              now.Add(-90 * time.Minute),
+		"captured before the local midnight": midnight.Add(-30 * time.Minute),
+	} {
+		t.Run(name, func(t *testing.T) {
+			checkRepairUsesCreatesLockKey(t, newRepairFixtureAt(t, t.TempDir(), time.Hour, captured))
+		})
+	}
+}
+
+func checkRepairUsesCreatesLockKey(t *testing.T, f *repairFixture) {
+	t.Helper()
 
 	_, mp := manifestPathFor(f.root, f.project, f.name)
 	if mp != f.manifest {
@@ -355,11 +386,22 @@ func TestRepairManifestUsesTheSameLockKeyAsCreate(t *testing.T) {
 	}
 
 	// (iii) repair holds the same key while it signs: Create's non-blocking posture refuses.
+	//
+	// Create must be handed the SEED's instant: the calendar day is part of the
+	// name, so another instant is another file and another lock key, and Create
+	// would then succeed without ever contending. Assert the path it will build
+	// is the manifest repair holds, so a divergence says so instead of surfacing
+	// as "Create returned <nil>".
+	createsAt := filepath.Join(f.root, "Projects", f.project, "transcripts",
+		storage.CalendarDay(f.captured)+"-"+f.session+".manifest.json")
+	if createsAt != f.manifest {
+		t.Fatalf("Create(Now: f.captured) would build %s, not the manifest repair holds, %s", createsAt, f.manifest)
+	}
 	var createErr error
 	signManifest = func(string, SignOptions) error {
 		_, createErr = Create(CreateOptions{
 			Adapter: InlineAdapterName, SessionID: f.session, SourceContent: f.source,
-			VaultRoot: f.root, ProjectSlug: f.project, Now: time.Now(), LockPosture: LockNonBlocking,
+			VaultRoot: f.root, ProjectSlug: f.project, Now: f.captured, LockPosture: LockNonBlocking,
 		})
 		return nil
 	}
