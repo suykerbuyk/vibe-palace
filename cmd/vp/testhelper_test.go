@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/suykerbuyk/vibe-palace/internal/embedder"
+	"github.com/suykerbuyk/vibe-palace/internal/ingest"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
 )
 
@@ -241,4 +243,54 @@ func setHostGlobalTranscripts(t *testing.T, vaultDir string, on bool) {
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// productionIngestFreeSpace is ingestFreeSpace as the package initialised it,
+// captured by TestMain before it installs plentyFreeSpace.
+var productionIngestFreeSpace ingest.FreeSpaceReader
+
+// plentyFreeSpace is the free-space reader TestMain installs for every test:
+// far above any reserve, independent of the host (the same figures as
+// internal/ingest's plentyFree).
+type plentyFreeSpace struct{}
+
+func (plentyFreeSpace) Free(string) (ingest.FreeSpace, error) {
+	return ingest.FreeSpace{Bytes: 100 << 30, Inodes: 100_000_000, HasInodes: true}, nil
+}
+
+// countingFreeSpace reports a fixed figure and counts its reads, so a test can
+// prove a site consulted the seam at all, whatever the host has free.
+type countingFreeSpace struct {
+	mu    sync.Mutex
+	free  ingest.FreeSpace
+	calls int
+}
+
+func (r *countingFreeSpace) Free(string) (ingest.FreeSpace, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls++
+	return r.free, nil
+}
+
+func (r *countingFreeSpace) Calls() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+// freeSpaceSeamEnv is set by stubIngestFreeSpace only so that t.Setenv panics
+// in a t.Parallel test, which therefore cannot race another on the
+// ingestFreeSpace package variable (the embedderSeamEnv trick). Production
+// never reads it.
+const freeSpaceSeamEnv = "VP_TEST_FREESPACE_SEAM"
+
+// stubIngestFreeSpace replaces ingestFreeSpace with r for the rest of the test.
+func stubIngestFreeSpace(t *testing.T, r ingest.FreeSpaceReader) {
+	t.Helper()
+	// Setenv FIRST: under t.Parallel it panics before the variable is touched.
+	t.Setenv(freeSpaceSeamEnv, "stub")
+	prev := ingestFreeSpace
+	t.Cleanup(func() { ingestFreeSpace = prev })
+	ingestFreeSpace = r
 }

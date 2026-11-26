@@ -119,6 +119,16 @@ type indexRebuildArgs struct {
 	dropTranscripts bool
 }
 
+// ingestFreeSpace is the free-space reader the two index-run sites hand the
+// disk/inode watchdog: `vp index rebuild` (including --dry-run) and
+// `vp drain archives`. nil, its production value, means ingest's platform
+// statfs reader; production never replaces it. It is a var so cmd/vp's
+// TestMain can install a "plenty" reader: tests that are not about the
+// watchdog must not read the host's free space (a /tmp tmpfs below the
+// 500k-inode reserve refused every rebuild). TestMain captures this initial
+// value and a test pins it to nil.
+var ingestFreeSpace ingest.FreeSpaceReader
+
 // runIndexRebuild is the testable body of `vp index rebuild`. It resolves the
 // vault from --vault-root when given (the detached MCP launch sets it, since a
 // detached child's cwd is not the vault) and otherwise from the working
@@ -195,6 +205,7 @@ func runIndexRebuild(ctx context.Context, a indexRebuildArgs, out, errOut io.Wri
 		NoEmbed:         a.noEmbed,
 		Transcripts:     a.transcripts,
 		DropTranscripts: a.dropTranscripts,
+		FreeSpace:       ingestFreeSpace,
 	}
 
 	if a.dryRun {

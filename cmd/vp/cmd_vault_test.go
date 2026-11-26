@@ -18,7 +18,18 @@ import (
 
 // TestMain runs this package hermetically: XDG_CONFIG_HOME points at the
 // checked-in host-config fixture, never the developer's real host config.
-func TestMain(m *testing.M) { os.Exit(testutil.RunHermetic(m)) }
+//
+// Host free space is the same kind of leak: the index-run watchdog reads it,
+// and a host below the reserve refused every rebuild test. So the free-space
+// seam gets a "plenty" reader for the whole binary, written once before
+// m.Run (race-free). The production value is captured first and pinned to nil
+// by TestTheProductionFreeSpaceReaderIsThePlatformDefault; the watchdog wiring
+// itself is pinned through stubIngestFreeSpace in watchdog_wiring_test.go.
+func TestMain(m *testing.M) {
+	productionIngestFreeSpace = ingestFreeSpace
+	ingestFreeSpace = plentyFreeSpace{}
+	os.Exit(testutil.RunHermetic(m))
+}
 
 // TestVaultRemoteCommandsRefuseZeroRemotes pins the empty-remote refusal at the
 // three CLI call sites. It replaces TestGitRemotes/TestGitRemotesNoRemotes,

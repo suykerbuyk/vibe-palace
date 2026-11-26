@@ -113,7 +113,8 @@ func runDrainArchives(ctx context.Context, vaultRoot, project, first string, err
 		Cooldown: indexstore.DefaultRunCooldown,
 		// The disk/inode watchdog as the during-run check, so a background
 		// run cannot fill the filesystem that holds palace/.local/ either.
-		Checkpoint: ingest.ReserveCheckpoint(nil, v.VaultLocalDir(), ingest.Reserve{}),
+		// ingestFreeSpace is nil in production: the platform statfs reader.
+		Checkpoint: ingest.ReserveCheckpoint(ingestFreeSpace, v.VaultLocalDir(), ingest.Reserve{}),
 	})
 	if err != nil {
 		slog.Warn("vp drain archives: the run stopped", "project", project, "error", err)
