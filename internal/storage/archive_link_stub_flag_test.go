@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/suykerbuyk/vibe-palace/internal/testutil"
 )
 
 // 🔴 THE STRUCTURAL HALF OF THE CALL-SITE AGREEMENT INVARIANT.
@@ -47,14 +49,17 @@ func TestArchiveLinkResultCarriesNoStubFlag(t *testing.T) {
 
 	// find, never git ls-files: a file that is present but untracked is exactly
 	// the one a sweep must not miss, and ls-files reports clean by omission.
+	// Directories are pruned by cmd/go's own rule (testutil.GoIgnoredDir), not a
+	// hand-list: code under a "." or "_" dir or testdata can never be compiled
+	// into vp, and the hand-list read an operator scratch copy of the whole tree
+	// (.chair-scratch). The root itself is never pruned.
 	var hits []string
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			switch d.Name() {
-			case ".git", ".wt", ".cache", "third_party", "node_modules":
+			if path != root && testutil.GoIgnoredDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil

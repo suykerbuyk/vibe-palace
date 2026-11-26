@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/suykerbuyk/vibe-palace/internal/testutil"
 )
 
 // 🔴 THE STRUCTURAL HALF OF THE BACK-LINK INVARIANT — AND IT IS KEYED ON THE
@@ -103,13 +105,18 @@ func TestBackLinkWriterCensus(t *testing.T) {
 
 	// find, never git ls-files: a writer added in an untracked file is exactly
 	// the one a census must not miss, and ls-files reports clean by omission.
+	// Directories are pruned by cmd/go's own rule (testutil.GoIgnoredDir: a
+	// "." or "_" prefix, or testdata), not a hand-list: code there can never be
+	// compiled into vp, and the hand-list let an operator scratch copy of the
+	// whole tree (.chair-scratch) report every writer a second time. An
+	// untracked ORDINARY directory is still read. The root itself is never
+	// pruned.
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, werr error) error {
 		if werr != nil {
 			return werr
 		}
 		if d.IsDir() {
-			switch d.Name() {
-			case ".git", ".wt", ".cache", "third_party", "node_modules", "testdata":
+			if path != root && testutil.GoIgnoredDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
