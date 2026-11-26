@@ -13,6 +13,7 @@ import (
 
 	"github.com/suykerbuyk/vibe-palace/internal/archive"
 	"github.com/suykerbuyk/vibe-palace/internal/hook"
+	"github.com/suykerbuyk/vibe-palace/internal/ingest"
 	"github.com/suykerbuyk/vibe-palace/internal/search"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
 	"github.com/suykerbuyk/vibe-palace/internal/testinfra"
@@ -132,7 +133,14 @@ func TestIntegrationHostParityFootprint(t *testing.T) {
 	var grokFP, claudeFP structuralFootprint
 
 	t.Run("grok_mcp_post_defaults", func(t *testing.T) {
-		h := newHarness(t, false) // mock embedder — no ONNX; short-mode safe
+		// This host OPTS IN to the transcript tier ([index] transcripts =
+		// true), so the inline archive the capture writes can be ingested and
+		// its transcript searched below. Without the opt-in (the default since
+		// f0edf72) the archive is never ingested or loaded, and the only hit
+		// for the marker query would be the session note — which does not
+		// contain the marker. The opt-in reaches both the engine (built from
+		// h.Config) and ingest.Deps.Config below.
+		h := newHarness(t, false, func(c *storage.Config) { c.IndexTranscripts = true }) // mock embedder — no ONNX; short-mode safe
 		h.seedProject(t, "parity-grok")
 		h.registerAllTools(t)
 
@@ -261,14 +269,38 @@ func TestIntegrationHostParityFootprint(t *testing.T) {
 		}
 		assertSharedMatrix(t, h.Vault, grokFP, 50)
 
-		// MCP path indexes inline — search must find transcript content.
+		// The inline archive makes the transcript searchable once ingested.
+		// Capture itself indexes nothing (ADR-014 decision 7); ingest the
+		// archive in-process exactly as the detached `vp drain archives` the
+		// capture spawned would, then build the index explicitly (the lazy
+		// path refuses a build during the cooldown ingest.Run just armed).
+		if _, err := ingest.Run(context.Background(),
+			ingest.Deps{Vault: h.Vault, Engine: h.Engine, Embedder: h.Embedder, GraphHealer: ingest.NewEngineHealer(h.Engine), Config: h.Config},
+			ingest.RunOptions{VaultRoot: h.Vault.Root, Project: "parity-grok", Explicit: true}); err != nil {
+			t.Fatalf("ingest the inline archive: %v", err)
+		}
+		if _, err := h.Engine.RebuildExplicit(context.Background(), "parity-grok"); err != nil {
+			t.Fatalf("rebuild index before search: %v", err)
+		}
 		hits, err := h.Engine.Search(context.Background(), "PARITY_ARCHIVE_MARKER_42",
 			search.SearchFilters{Project: "parity-grok"})
 		if err != nil {
 			t.Fatalf("search: %v", err)
 		}
-		if len(hits) == 0 {
-			t.Fatal("search found nothing for transcript marker — MCP path should index inline")
+		// The hit that proves the claim is a transcript chunk of THIS archive
+		// (source_type session, owned by the minted session_key) carrying the
+		// seeded marker. Any other hit — the session note's summary always
+		// matches something — proves nothing about the transcript.
+		sawMarker := false
+		for _, hit := range hits {
+			if hit.SourceType == "session" && hit.SourceRef == res.SessionKey &&
+				strings.Contains(hit.Content, "PARITY_ARCHIVE_MARKER_42") {
+				sawMarker = true
+			}
+		}
+		if !sawMarker {
+			t.Fatalf("no transcript chunk of session_key %s carries PARITY_ARCHIVE_MARKER_42 after ingest: %+v",
+				res.SessionKey, hits)
 		}
 
 		// Optional composed memory step (not a capture effect). Use the

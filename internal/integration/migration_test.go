@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/suykerbuyk/vibe-palace/internal/indexstore"
+	"github.com/suykerbuyk/vibe-palace/internal/ingest"
 	"github.com/suykerbuyk/vibe-palace/internal/kgread"
 	"github.com/suykerbuyk/vibe-palace/internal/migrate"
 	"github.com/suykerbuyk/vibe-palace/internal/search"
@@ -23,7 +24,13 @@ import (
 // nothing derived: no drawers, no tracked KG, nothing searchable until the
 // host-local pending-archive ingester indexes the archives.
 func TestIntegrationVibeVaultImportWritesArchives(t *testing.T) {
-	h := newHarness(t, true) // real ONNX embedder for meaningful search
+	// This host OPTS IN to the transcript tier ([index] transcripts = true).
+	// Without the opt-in (the default since f0edf72) the archives are never
+	// ingested or loaded, so "no transcript chunk before ingest" would hold
+	// trivially and could not tell "not yet ingested" from "tier excluded".
+	// The opt-in reaches both the engine (built from h.Config) and
+	// ingest.Deps.Config below.
+	h := newHarness(t, true, func(c *storage.Config) { c.IndexTranscripts = true }) // real ONNX embedder for meaningful search
 
 	// Create a VibeVault-style project with session files.
 	sessDir := filepath.Join(h.Vault.Root, "Projects", "test-project", "sessions")
@@ -130,6 +137,33 @@ and internal/auth/jwt.go wraps the RS256 signing.
 		if r.SourceType == "session" {
 			t.Errorf("an archive's transcript was served before any ingest: %s", truncate(r.Content, 80))
 		}
+	}
+
+	// Once the pending-archive ingester runs (in-process here, as `vp drain
+	// archives` would) and the index is built explicitly, the archive's
+	// transcript IS served: a transcript chunk owned by the session's id.
+	// This is what makes the absence above mean "not yet ingested".
+	if _, err := ingest.Run(context.Background(),
+		ingest.Deps{Vault: h.Vault, Engine: h.Engine, Embedder: h.Embedder, GraphHealer: ingest.NewEngineHealer(h.Engine), Config: h.Config},
+		ingest.RunOptions{VaultRoot: h.Vault.Root, Project: "test-project", Explicit: true}); err != nil {
+		t.Fatalf("ingest the imported archives: %v", err)
+	}
+	if _, err := h.Engine.RebuildExplicit(context.Background(), "test-project"); err != nil {
+		t.Fatalf("rebuild index before search: %v", err)
+	}
+	results, err = h.Engine.Search(context.Background(), "database migration PostgreSQL rollback",
+		search.SearchFilters{Project: "test-project", IncludeRaw: true})
+	if err != nil {
+		t.Fatalf("Search after ingest: %v", err)
+	}
+	sawTranscript := false
+	for _, r := range results {
+		if r.SourceType == "session" && r.SourceRef == "2026-04-01-01" {
+			sawTranscript = true
+		}
+	}
+	if !sawTranscript {
+		t.Errorf("no transcript chunk of session 2026-04-01-01 after ingest: %+v", results)
 	}
 }
 
