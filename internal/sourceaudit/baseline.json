@@ -341,6 +341,10 @@
       "reason": "TEST-ONLY BY DESIGN, cross-package so it cannot live in a _test.go — same shape as testutil.ProjectCacheDir above. Relocated verbatim from internal/integration/helpers_test.go's unexported newHarness by task test-infra-relocate-harness-to-testinfra-package. Takes *testing.T, so by design its only caller is a test file: internal/integration/helpers_test.go's newHarness forwarding shim (its own non-test caller — NewHarnessWithEmbedder — is a call OUT of this function, not in, so it does not clear this finding). Accepted. ADR-006 verdict: DECLARE + ENFORCE (doc/adr/006-derive-dont-ask.md, 'Decision: the line')."
     },
     {
+      "id": "uninvoked testinfra.PlentyFreeSpace.Free",
+      "reason": "INTERFACE DISPATCH, IN TREE: implements ingest.FreeSpaceReader, which internal/ingest's watchdog calls as reader.Free(path). The name Free is declared in two packages (ingest's platformFreeSpace and this), so the call is import-scoped and ingest's own call does not reach a testinfra declaration. RegisterAllTools hands PlentyFreeSpace{} to tools.RegisterAll via tools.WithFreeSpace, so a vp_refresh_index dry run driven through the harness reads a fixed, host-independent free-space figure instead of the host's statfs. Cross-package test infra, so it cannot live in a _test.go. Task refresh-index-dry-run-reads-host-free-space-in-tests."
+    },
+    {
       "id": "uninvoked testinfra.RetainOnFailure",
       "reason": "TEST-ONLY BY DESIGN, cross-package so it cannot live in a _test.go — same shape as testutil.ProjectCacheDir above. Added by task test-infra-e2e-migration-to-go-runcli as the retain-tmpdir-on-failure primitive the retired test/e2e/**'s bash orchestrators each hand-rolled via a `mktemp -d` + EXIT trap. Takes *testing.T, so by design its only callers are test files: internal/integration/e2e_init_test.go, e2e_githook_test.go, e2e_walkthrough_test.go, and e2e_workflows_test.go. Accepted. ADR-006 verdict: DECLARE + ENFORCE (doc/adr/006-derive-dont-ask.md, 'Decision: the line')."
     },

@@ -951,7 +951,11 @@ var refreshIndexSchema = json.RawMessage(`{
 	"required": ["project"]
 }`)
 
-func RefreshIndexTool(engine *search.Engine, vault *storage.Vault, launch detachlaunch.LaunchFunc) mcp.Tool {
+// RefreshIndexTool builds vp_refresh_index. opts are RegisterAll's options; only WithFreeSpace is read here (RegisterAll
+// passes it through). Variadic so a caller with no free-space seam to inject
+// — production, and most tests — names none.
+func RefreshIndexTool(engine *search.Engine, vault *storage.Vault, launch detachlaunch.LaunchFunc, opts ...RegisterOption) mcp.Tool {
+	freeSpace := resolveRegisterOptions(opts...).freeSpace
 	return mcp.Tool{
 		Name: "vp_refresh_index",
 		Description: "Start an explicit, resumable rebuild of a project's host-local search " +
@@ -971,7 +975,7 @@ func RefreshIndexTool(engine *search.Engine, vault *storage.Vault, launch detach
 			"— the pending archives, the baseline set, the disk/inode estimate and the " +
 			"reserve — writing nothing and taking no lock. max_archives caps the spawned run.",
 		Schema:  refreshIndexSchema,
-		Handler: refreshIndexHandler(engine, vault, launch),
+		Handler: refreshIndexHandler(engine, vault, launch, freeSpace),
 		// Mutating because, on the start path, it launches a process that writes
 		// this host's local index under palace/.local/ (the chunk store, the
 		// local KG, the ledger and the embed cache). The dry-run path writes
@@ -980,7 +984,9 @@ func RefreshIndexTool(engine *search.Engine, vault *storage.Vault, launch detach
 	}
 }
 
-func refreshIndexHandler(engine *search.Engine, vault *storage.Vault, launch detachlaunch.LaunchFunc) mcp.HandlerFunc {
+// freeSpace is the dry run's free-space reader; nil means ingest's platform
+// reader (see WithFreeSpace).
+func refreshIndexHandler(engine *search.Engine, vault *storage.Vault, launch detachlaunch.LaunchFunc, freeSpace ingest.FreeSpaceReader) mcp.HandlerFunc {
 	return func(ctx context.Context, params json.RawMessage) (any, error) {
 		engine := engineFromCtx(ctx, engine)
 		vault := vaultFromCtx(ctx, vault)
@@ -1014,7 +1020,10 @@ func refreshIndexHandler(engine *search.Engine, vault *storage.Vault, launch det
 				yes := true
 				t = &yes
 			}
-			rep, err := ingest.DryRun(deps, ingest.RebuildOptions{Project: p.Project, MaxArchives: p.MaxArchives, Transcripts: t})
+			rep, err := ingest.DryRun(deps, ingest.RebuildOptions{
+				Project: p.Project, MaxArchives: p.MaxArchives, Transcripts: t,
+				FreeSpace: freeSpace,
+			})
 			if err != nil {
 				return nil, fmt.Errorf("refresh index %q: dry run: %w", p.Project, err)
 			}

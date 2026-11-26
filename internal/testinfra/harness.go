@@ -209,7 +209,8 @@ func (h *TestHarness) RecordedLaunches() []RecordedLaunch {
 // RegisterAllTools registers all MCP tools on the harness server.
 func (h *TestHarness) RegisterAllTools(t *testing.T) {
 	t.Helper()
-	tools.RegisterAll(h.Server.Registry(), h.Resolver, h.Vault, h.Engine, tools.WithConfig(h.Config), tools.WithLaunch(h.Launch))
+	tools.RegisterAll(h.Server.Registry(), h.Resolver, h.Vault, h.Engine, tools.WithConfig(h.Config), tools.WithLaunch(h.Launch),
+		tools.WithFreeSpace(PlentyFreeSpace{})) // a dry run never reads the host's free space
 	// U2: install a BUILT [project_vaults] routing snapshot so project-keyed
 	// mutating tools are not fail-closed on the zero/unbuilt snapshot the
 	// dispatch gate would otherwise refuse. In the hermetic env these tests run

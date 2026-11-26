@@ -6,6 +6,7 @@ package tools
 import (
 	vpctx "github.com/suykerbuyk/vibe-palace/internal/context"
 	"github.com/suykerbuyk/vibe-palace/internal/detachlaunch"
+	"github.com/suykerbuyk/vibe-palace/internal/ingest"
 	"github.com/suykerbuyk/vibe-palace/internal/mcp"
 	"github.com/suykerbuyk/vibe-palace/internal/search"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
@@ -26,6 +27,7 @@ type registerOptions struct {
 	cfg                    storage.Config
 	requireExplicitProject bool
 	launch                 detachlaunch.LaunchFunc
+	freeSpace              ingest.FreeSpaceReader
 }
 
 // RegisterOption configures RegisterAll. The zero set of options preserves the
@@ -56,6 +58,29 @@ func WithLaunch(launch detachlaunch.LaunchFunc) RegisterOption {
 	return func(o *registerOptions) { o.launch = launch }
 }
 
+// WithFreeSpace supplies the free-space reader vp_refresh_index's dry_run hands
+// the disk/inode watchdog. nil — the zero value, and what production passes by
+// never naming this option — means ingest's platform statfs reader, so
+// production is unchanged. It exists so a test (this package's, and the
+// in-process integration harness in internal/testinfra) can report a fixed
+// figure instead of the host's: a /tmp below the 500k-inode reserve made every
+// dry run in a test report a refusal. Pinned nil-by-default by
+// TestTheProductionFreeSpaceReaderIsThePlatformDefault.
+func WithFreeSpace(r ingest.FreeSpaceReader) RegisterOption {
+	return func(o *registerOptions) { o.freeSpace = r }
+}
+
+// resolveRegisterOptions applies opts to a zero registerOptions. It applies no
+// defaults: RegisterAll defaults launch itself, and freeSpace stays nil (the
+// platform reader) unless a caller names WithFreeSpace.
+func resolveRegisterOptions(opts ...RegisterOption) registerOptions {
+	var o registerOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return o
+}
+
 // StdioOnlyToolNames are the tools RegisterAll registers on the stdio
 // transport only (never on `vp mcp serve`, which passes
 // WithRequireExplicitProject), because they write the host the process runs
@@ -65,10 +90,7 @@ var StdioOnlyToolNames = []string{"vp_config_bind", "vp_vault_project_delete"}
 // RegisterAll registers all tools with the MCP registry.
 // If engine is nil, search tools and capture tools are not registered.
 func RegisterAll(reg *mcp.Registry, resolver *vpctx.Resolver, vault *storage.Vault, engine *search.Engine, opts ...RegisterOption) {
-	var o registerOptions
-	for _, opt := range opts {
-		opt(&o)
-	}
+	o := resolveRegisterOptions(opts...)
 	if o.launch == nil {
 		o.launch = detachlaunch.Launch
 	}
@@ -170,6 +192,6 @@ func RegisterAll(reg *mcp.Registry, resolver *vpctx.Resolver, vault *storage.Vau
 		reg.MustRegister(GetSessionDetailTool(vault))
 		reg.MustRegister(GetProjectContextTool(vault, resolver))
 		reg.MustRegister(GetEffectivenessTool(vault))
-		reg.MustRegister(RefreshIndexTool(engine, vault, o.launch))
+		reg.MustRegister(RefreshIndexTool(engine, vault, o.launch, WithFreeSpace(o.freeSpace)))
 	}
 }

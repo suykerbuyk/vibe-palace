@@ -191,17 +191,7 @@ func TestRefreshIndexDryRunIsInProcess(t *testing.T) {
 	const project = "dry-proj"
 	vault, eng := archivedProjectFixture(t, project, `{"type":"user","text":"y"}`+"\n")
 	rec := &recLauncher{}
-	tool := RefreshIndexTool(eng, vault, rec.launch)
-	params, _ := json.Marshal(refreshIndexParams{Project: project, DryRun: true})
-
-	res, err := tool.Handler(context.Background(), params)
-	if err != nil {
-		t.Fatalf("dry run: %v", err)
-	}
-	m, ok := res.(map[string]any)
-	if !ok || m["dry_run"] != true {
-		t.Fatalf("result = %v, want a dry-run report", res)
-	}
+	dryRunTool(t, eng, vault, rec, project) // asserts dry_run == true
 	if rec.count() != 0 {
 		t.Fatalf("dry run launched %d rebuilds, want 0", rec.count())
 	}
