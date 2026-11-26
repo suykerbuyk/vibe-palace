@@ -13,6 +13,7 @@ import (
 
 	"github.com/suykerbuyk/vibe-palace/internal/ingest"
 	"github.com/suykerbuyk/vibe-palace/internal/search"
+	"github.com/suykerbuyk/vibe-palace/internal/storage"
 	"github.com/suykerbuyk/vibe-palace/internal/testinfra"
 )
 
@@ -23,7 +24,15 @@ import (
 // transcript searchable. A capture with NO archive leaves the project's chunk
 // store absent.
 func TestIntegrationSessionCaptureToSearch(t *testing.T) {
-	h := newHarness(t, true) // real ONNX
+	// This host OPTS IN to the transcript tier ([index] transcripts = true).
+	// Since f0edf72 the tier is excluded by default — archives are captured but
+	// never ingested or loaded — so a default harness would only ever return
+	// the session-note and decision chunks. The opt-in reaches BOTH halves of
+	// the run the way a real opted-in host's resolved config does: the engine
+	// built from h.Config, and ingest.Deps.Config below. Neither half is given
+	// a flag, so both resolve through storage.ResolveTranscripts' config
+	// fallback, exactly as an unflagged `vp drain archives` on such a host.
+	h := newHarness(t, true, func(c *storage.Config) { c.IndexTranscripts = true }) // real ONNX
 	h.registerAllTools(t)
 	h.seedProject(t, "test-proj")
 	h.seedProject(t, "note-only-proj")
@@ -92,7 +101,7 @@ fully applies or it has no effect.`
 	// archives` the capture spawned would. Explicit so the freshly-created
 	// archive is ingested regardless of this fresh host's baseline set.
 	if _, err := ingest.Run(context.Background(),
-		ingest.Deps{Vault: h.Vault, Engine: h.Engine, Embedder: h.Embedder, GraphHealer: ingest.NewEngineHealer(h.Engine)},
+		ingest.Deps{Vault: h.Vault, Engine: h.Engine, Embedder: h.Embedder, GraphHealer: ingest.NewEngineHealer(h.Engine), Config: h.Config},
 		ingest.RunOptions{VaultRoot: h.Vault.Root, Project: "test-proj", Explicit: true}); err != nil {
 		t.Fatalf("ingest the inline archive: %v", err)
 	}
