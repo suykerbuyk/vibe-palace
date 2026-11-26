@@ -5,6 +5,7 @@ package ingest
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -134,5 +135,147 @@ func TestByteReserveStillFiresWithoutInodeAccounting(t *testing.T) {
 	}
 	if err := w.check(); err != nil {
 		t.Fatalf("check on a filesystem with no inode accounting and ample bytes: %v", err)
+	}
+}
+
+// legacyStartRefuses is startCheck's refuse/allow predicate as it stood before
+// the message fix, kept verbatim so the table below proves the fix changed only
+// WHICH message a refusal carries, never whether a run is refused.
+func legacyStartRefuses(fs FreeSpace, r Reserve, est Estimate) bool {
+	if fs.Bytes < r.Bytes || est.Bytes > fs.Bytes-r.Bytes {
+		return true
+	}
+	return fs.HasInodes && (fs.Inodes < r.Inodes || est.Inodes > fs.Inodes-r.Inodes)
+}
+
+// TestStartCheckRefusalStatesTrueCause: {bytes, inodes} × {free already below
+// the floor, free above the floor but the estimate crosses it, clear}. Below
+// the floor the refusal must say so in check's wording -- not claim that an
+// estimate (often 0) "exceeds free minus the reserve", arithmetic that is false
+// once free < reserve. The estimate wording is kept for the case it describes.
+func TestStartCheckRefusalStatesTrueCause(t *testing.T) {
+	const (
+		gib    = uint64(1) << 30
+		plenty = 100 * gib
+		total  = uint64(21_012_480) // a real f_files: inode accounting on
+	)
+	reserve := Reserve{Bytes: 4 * gib, Inodes: 500_000}
+
+	cases := []struct {
+		name    string
+		r       statfsFree
+		est     Estimate
+		wantMsg string // "" means the start check must pass
+		notMsg  string
+	}{
+		{
+			name: "bytes below floor", r: statfsFree{bytes: 1 * gib, files: total, ffree: 100_000_000},
+			est:     Estimate{},
+			wantMsg: "1073741824 free bytes is below the 4294967296-byte reserve", notMsg: "estimate",
+		},
+		{
+			name: "bytes above floor, estimate crosses", r: statfsFree{bytes: 5 * gib, files: total, ffree: 100_000_000},
+			est:     Estimate{Bytes: 2 * gib},
+			wantMsg: "estimate of 2147483648 bytes exceeds free 5368709120 minus the 4294967296-byte reserve",
+		},
+		{
+			name: "bytes clear", r: statfsFree{bytes: plenty, files: total, ffree: 100_000_000},
+			est: Estimate{Bytes: 1 << 20},
+		},
+		{
+			// The reported host: 451105 free inodes, a zero estimate.
+			name: "inodes below floor", r: statfsFree{bytes: plenty, files: total, ffree: 451_105},
+			est:     Estimate{},
+			wantMsg: "451105 free inodes is below the 500000-inode reserve", notMsg: "estimate",
+		},
+		{
+			name: "inodes above floor, estimate crosses", r: statfsFree{bytes: plenty, files: total, ffree: 600_000},
+			est:     Estimate{Inodes: 200_000},
+			wantMsg: "estimate of 200000 inodes exceeds free 600000 minus the 500000-inode reserve",
+		},
+		{
+			name: "inodes clear", r: statfsFree{bytes: plenty, files: total, ffree: 1_000_000},
+			est: Estimate{Inodes: 100_000},
+		},
+		// Boundaries. free == reserve is NOT below the floor, so an estimate
+		// of 0 is allowed and 1 is refused by the estimate arithmetic.
+		{
+			name: "bytes at floor, est 0", r: statfsFree{bytes: 4 * gib, files: total, ffree: 100_000_000},
+			est: Estimate{},
+		},
+		{
+			name: "bytes at floor, est 1", r: statfsFree{bytes: 4 * gib, files: total, ffree: 100_000_000},
+			est:     Estimate{Bytes: 1},
+			wantMsg: "estimate of 1 bytes exceeds free 4294967296 minus the 4294967296-byte reserve",
+		},
+		{
+			name: "bytes est == free-reserve", r: statfsFree{bytes: 5 * gib, files: total, ffree: 100_000_000},
+			est: Estimate{Bytes: 1 * gib},
+		},
+		{
+			name: "bytes est == free-reserve+1", r: statfsFree{bytes: 5 * gib, files: total, ffree: 100_000_000},
+			est:     Estimate{Bytes: 1*gib + 1},
+			wantMsg: "estimate of 1073741825 bytes exceeds free 5368709120 minus the 4294967296-byte reserve",
+		},
+		{
+			name: "inodes at floor, est 0", r: statfsFree{bytes: plenty, files: total, ffree: 500_000},
+			est: Estimate{},
+		},
+		{
+			name: "inodes at floor, est 1", r: statfsFree{bytes: plenty, files: total, ffree: 500_000},
+			est:     Estimate{Inodes: 1},
+			wantMsg: "estimate of 1 inodes exceeds free 500000 minus the 500000-inode reserve",
+		},
+		{
+			name: "inodes est == free-reserve", r: statfsFree{bytes: plenty, files: total, ffree: 600_000},
+			est: Estimate{Inodes: 100_000},
+		},
+		{
+			name: "inodes est == free-reserve+1", r: statfsFree{bytes: plenty, files: total, ffree: 600_000},
+			est:     Estimate{Inodes: 100_001},
+			wantMsg: "estimate of 100001 inodes exceeds free 600000 minus the 500000-inode reserve",
+		},
+		{
+			// Both units below the floor: bytes is tested first, as before.
+			name: "bytes and inodes both below floor", r: statfsFree{bytes: 1 * gib, files: total, ffree: 400_000},
+			est:     Estimate{},
+			wantMsg: "1073741824 free bytes is below the 4294967296-byte reserve", notMsg: "inode",
+		},
+		{
+			// HasInodes false: the inode branch is skipped exactly as before.
+			name: "inodes unaccounted", r: statfsFree{bytes: plenty, files: 0, ffree: 0},
+			est: Estimate{Inodes: 6_535_000},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWatchdog(tc.r, t.TempDir(), reserve)
+			err := w.startCheck(tc.est)
+
+			fs, ferr := tc.r.Free("")
+			if ferr != nil {
+				t.Fatalf("reader: %v", ferr)
+			}
+			if legacy := legacyStartRefuses(fs, reserve, tc.est); (err != nil) != legacy {
+				t.Fatalf("refuse=%v, legacy decision refuse=%v: the fix must not change the decision (err %v)",
+					err != nil, legacy, err)
+			}
+			if tc.wantMsg == "" {
+				if err != nil {
+					t.Fatalf("startCheck refused a clear case: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrReserve) {
+				t.Fatalf("err = %v, want ErrReserve", err)
+			}
+			if !strings.Contains(err.Error(), tc.wantMsg) {
+				t.Errorf("err = %q, want it to contain %q", err, tc.wantMsg)
+			}
+			if tc.notMsg != "" && strings.Contains(err.Error(), tc.notMsg) {
+				t.Errorf("err = %q names %q: it must report only the first cause (the floor, bytes before inodes)", err, tc.notMsg)
+			}
+		})
 	}
 }

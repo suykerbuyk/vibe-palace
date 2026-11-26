@@ -175,11 +175,28 @@ func (w *watchdog) check() error {
 	if err != nil {
 		return err
 	}
-	if fs.Bytes < w.reserve.Bytes {
-		return fmt.Errorf("%w: %d free bytes is below the %d-byte reserve", ErrReserve, fs.Bytes, w.reserve.Bytes)
+	if err := w.reserve.bytesFloor(fs); err != nil {
+		return err
 	}
-	if fs.HasInodes && fs.Inodes < w.reserve.Inodes {
-		return fmt.Errorf("%w: %d free inodes is below the %d-inode reserve", ErrReserve, fs.Inodes, w.reserve.Inodes)
+	return w.reserve.inodesFloor(fs)
+}
+
+// bytesFloor refuses when free bytes are already below the reserve. It is the
+// floor test shared by check and startCheck, so a start refusal on a
+// filesystem that is already under the floor says so, rather than claiming an
+// estimate exceeds a subtraction that underflowed.
+func (r Reserve) bytesFloor(fs FreeSpace) error {
+	if fs.Bytes < r.Bytes {
+		return fmt.Errorf("%w: %d free bytes is below the %d-byte reserve", ErrReserve, fs.Bytes, r.Bytes)
+	}
+	return nil
+}
+
+// inodesFloor is bytesFloor for inodes, skipped where the filesystem does no
+// inode accounting (HasInodes false).
+func (r Reserve) inodesFloor(fs FreeSpace) error {
+	if fs.HasInodes && fs.Inodes < r.Inodes {
+		return fmt.Errorf("%w: %d free inodes is below the %d-inode reserve", ErrReserve, fs.Inodes, r.Inodes)
 	}
 	return nil
 }
@@ -197,19 +214,29 @@ func ReserveCheckpoint(reader FreeSpaceReader, path string, reserve Reserve) fun
 	return newWatchdog(reader, path, reserve).checkpoint
 }
 
-// startCheck refuses a run (and a --dry-run) when the estimate exceeds free
-// space minus the reserve, in either unit. The message names both numbers and
-// the reserve.
+// startCheck refuses a run (and a --dry-run) when free space is already below
+// the reserve, or when the estimate exceeds free space minus the reserve, in
+// either unit. Each unit is tested floor first, so the message states the true
+// cause: "below the reserve" (check's wording) when free is under the floor --
+// the reserve is a floor and the estimate omits writers it does not count, so
+// even a zero estimate is refused there -- and "estimate exceeds free minus
+// the reserve" only when that arithmetic is what crossed it.
 func (w *watchdog) startCheck(est Estimate) error {
 	fs, err := w.freeAt()
 	if err != nil {
 		return err
 	}
-	if fs.Bytes < w.reserve.Bytes || est.Bytes > fs.Bytes-w.reserve.Bytes {
+	if err := w.reserve.bytesFloor(fs); err != nil {
+		return err
+	}
+	if est.Bytes > fs.Bytes-w.reserve.Bytes {
 		return fmt.Errorf("%w: estimate of %d bytes exceeds free %d minus the %d-byte reserve",
 			ErrReserve, est.Bytes, fs.Bytes, w.reserve.Bytes)
 	}
-	if fs.HasInodes && (fs.Inodes < w.reserve.Inodes || est.Inodes > fs.Inodes-w.reserve.Inodes) {
+	if err := w.reserve.inodesFloor(fs); err != nil {
+		return err
+	}
+	if fs.HasInodes && est.Inodes > fs.Inodes-w.reserve.Inodes {
 		return fmt.Errorf("%w: estimate of %d inodes exceeds free %d minus the %d-inode reserve",
 			ErrReserve, est.Inodes, fs.Inodes, w.reserve.Inodes)
 	}

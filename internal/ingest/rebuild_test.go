@@ -492,9 +492,10 @@ func TestRebuildTargetsUsageErrors(t *testing.T) {
 
 // --- watchdog ----------------------------------------------------------------
 
-// TestWatchdogRefusesAtStart: free space minus the reserve below the estimate
-// (bytes in one case, inodes in another) refuses the run and the dry run,
-// non-zero, and writes nothing.
+// TestWatchdogRefusesAtStart: free space already below the reserve (bytes in
+// one case, inodes in another) refuses the run and the dry run, non-zero, and
+// writes nothing. TestStartCheckRefusalStatesTrueCause pins which message each
+// refusal carries.
 func TestWatchdogRefusesAtStart(t *testing.T) {
 	run := func(t *testing.T, r *fakeFree) {
 		f := newFixture(t)
