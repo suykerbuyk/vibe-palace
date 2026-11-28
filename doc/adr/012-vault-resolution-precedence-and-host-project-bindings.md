@@ -1,6 +1,6 @@
 # ADR 012: Vault Resolution Precedence and Host-Local Project Bindings
 
-**Status:** Accepted (2026-09-27). **Amended 2026-09-28** — see *Amendment (2026-09-28): older binaries, and the bind surface after the lifecycle commands*; rule 7 is corrected in place, and rules 4 and 6 and the Consequences bind bullet carry dated amendment markers. **Amended 2026-10-23** — see *Amendment (2026-10-23): Option C adopted (per-project MCP routing), delivered fail-safe-first on a startup binding snapshot*; Decision 4 is refined for the MCP routing surface, and §6's "deferred Option C" and the Consequences "born in another vault … parked follow-on" bullet are superseded. **Amended 2026-10-25** — see *Amendment (2026-10-25): Option (b) structural split*; Decision 1's tier-1 source moves to a gitignored `.vibe-palace/local.toml`, and Decision 2's committed-marker advisory becomes a hard refusal (implemented in U4; install-gated on U3 per the amendment's staged-delivery note).
+**Status:** Accepted (2026-09-27). **Amended 2026-09-28** — see *Amendment (2026-09-28): older binaries, and the bind surface after the lifecycle commands*; rule 7 is corrected in place, and rules 4 and 6 and the Consequences bind bullet carry dated amendment markers. **Amended 2026-10-23** — see *Amendment (2026-10-23): Option C adopted (per-project MCP routing), delivered fail-safe-first on a startup binding snapshot*; Decision 4 is refined for the MCP routing surface, and §6's "deferred Option C" and the Consequences "born in another vault … parked follow-on" bullet are superseded. **Amended 2026-10-25** — see *Amendment (2026-10-25): Option (b) structural split*; Decision 1's tier-1 source moves to a gitignored `.vibe-palace/local.toml`, and Decision 2's committed-marker advisory becomes a hard refusal (implemented in U4; install-gated on U3 per the amendment's staged-delivery note). **Amended 2026-11-28** — see *Amendment (2026-11-28): an unbound project is the host default for a session started on a binding, and reads no longer fall back*; it refines Decision 1 for project-keyed requests and the 2026-10-23 amendment's §2.
 **Deciders:** Project owner
 **Context:** Epic `project-relocation-rename-and-vault-split`; decision task
 `tracked-vibe-palace-toml-and-per-host-vault-binding` (U3); implementation task
@@ -389,3 +389,65 @@ resolver/capture path only. The 7 vault file-CRUD commands, the surface gate
 stay on the GLOBAL resolver (`ResolveGlobalVaultPath` / `OpenVaultGlobal`), which
 never reads the marker or the override. Shipping this split is NOT a license to
 point file-CRUD at `ResolveVaultBinding`.
+
+## Amendment (2026-11-28): an unbound project is the host default for a session started on a binding, and reads no longer fall back
+
+The resolution tiers (Decision 1) are unchanged in number and order. Two statements are refined, both
+for a request that names a project.
+
+**1. Decision 1: an unbound slug is the tier-3 default, for a session started on a tier-2 binding.**
+Option C (Amendment 2026-10-23) treated a project with no `[project_vaults]` entry as belonging to the
+vault the serving process started in. That is true only when the process started on tier 3. A session
+whose startup vault came from a tier-2 `binding:` could therefore not reach any project of the host
+default vault, and the CLI's `vp tasks --project` never consulted the router at all (task
+`cross-vault-task-reads-ignore-the-named-projects-binding`).
+
+`storage.RouteForRequest` and its single-slug form `storage.RouteSlug` now route an unbound slug to the
+host default (the global config's `vault_path`) when ALL of the following hold:
+
+- the request names a project (`project` or `to_project`);
+- the process's startup vault was resolved from a tier-2 binding. The origin is the `Resolution.Source`
+  of the same resolution that supplied the startup root, passed to the snapshot builder with
+  `storage.WithStartupSource`; it is never resolved a second time;
+- the host default resolved when the routing snapshot was built, and differs from the startup root.
+
+Everything else is unchanged. A session started from tier 1 (`cwd-local:`) or from the global default
+(`global:`), a host whose `[project_vaults]` table is empty, and any request that names no project
+keep today's behaviour: an unbound slug stays on the startup vault. An explicit `[project_vaults]`
+entry still wins. This adds no tier: it only says which vault "no override" means for a session that
+itself started on an override.
+
+The rule covers writes as well as reads (operator ruling, 2026-11-28). An unbound mutating call from a
+binding-started session is written to the host default vault, and the surface gate and the
+departed-project refusal run against that routed vault, not the startup one. A project meant for a
+bound vault must be bound first (`vp config bind --new`); the first write of an unbound project creates
+it in the host default.
+
+The CLI's task commands (`vp tasks`, `vp tasks epics`, `vp tasks read`, `vp tasks edit`) route an
+explicit `--project` through `storage.RouteSlug` and never fall back to the working directory's vault.
+Without `--project` the project is the working directory's own, in its own vault. Decision 6 is
+unchanged: the vault file-CRUD commands and `vaultRoot()` stay global-only.
+
+**2. Amendment 2026-10-23 §2: reads fail closed too.** That section said an unbuilt snapshot refuses
+project-keyed mutating writes while "Reads and ALL CLI commands are unaffected". For a request that
+names a project this no longer holds. A request that cannot be routed (an unbuilt snapshot, including an
+unresolvable host default on a host that has bindings; a broken binding; two distinct roots) returns
+the routing error to a read exactly as it refuses a write, and the MCP resolvers no longer serve the
+startup vault in its place, so "not found" always means not found. The error names the project and the
+cause. A request that names no project (`vp_health`, `vp_vault_sync`, `vp_config_bind`) still does not
+consult the snapshot, so a broken config can still be repaired from the same session.
+
+**Consequences.**
+
+- The snapshot carries the host default root and the startup origin. Like the bindings it is built once
+  at startup, so editing `vault_path` needs a reload of the MCP server.
+- A host with bindings and an unresolvable global vault now fails project-keyed reads instead of silently
+  answering from the startup vault.
+- A binding-started session writing an unbound project no longer creates it in the startup vault.
+- Dropping `WithStartupSource` at bootstrap would silently disable rule 1; `startupRoutingSnapshot`
+  (`cmd/vp/bootstrap.go`) is the one place that passes it. `TestXVault_StartupSnapshotRecordsOrigin`
+  pins that helper, and `TestXVault_BootstrapPassesTheOneResolutionToTheSnapshot` pins the call site
+  inside `bootstrap()` (a source check, because `bootstrap()` builds the real embedder).
+- Pins: `internal/storage/project_vault_origin_route_test.go` (origin decides the route, the unbuilt
+  cause), `cmd/vp/cmd_xvault_routing_test.go` (the A to B and B to A matrix over the CLI and MCP, writes
+  follow reads, fail-closed reads and writes), and `internal/tools/route_u5b_test.go`.

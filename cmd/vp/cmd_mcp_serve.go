@@ -179,11 +179,7 @@ func buildMCPServeHandler(stack *serverStack, token string, allowWrites bool) ht
 			// startupStack via bootstrap, so production always routes.
 			return nil, nil
 		}
-		root, rerr := storage.RouteForRequest(params, stack.startupStack.Root, stack.snap)
-		if rerr != nil || root == stack.startupStack.Root {
-			return stack.startupStack, nil
-		}
-		return stack.reg.StackFor(ctx, root)
+		return routedStackResolver(stack.reg, stack.startupStack, stack.snap)(ctx, params)
 	})
 	// Every transport now gets the SAME payload. This instance used to default
 	// vp_bootstrap_context to a 4,000-byte resume prefix on the claim that "the

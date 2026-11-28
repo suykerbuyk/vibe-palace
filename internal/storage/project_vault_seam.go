@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 // U1 of the mcp-vault-routing-per-project epic: a cwd-independent
@@ -81,6 +82,39 @@ type snapEntry struct {
 type ProjectVaultSnapshot struct {
 	entries map[string]snapEntry
 	built   bool
+
+	// defaultRoot is the host default vault (tier 3, the global config's
+	// vault_path), resolved once at build. It is set only when the table binds
+	// something, the one case where it can differ from where a slug belongs.
+	defaultRoot string
+	// startupFromBinding is true when the process's own startup vault came from a
+	// tier-2 [project_vaults] binding (WithStartupSource). Only then does an
+	// unbound slug route to defaultRoot rather than to the startup vault.
+	startupFromBinding bool
+	// buildErr is why an UNBUILT snapshot did not build, so a refusal can name
+	// the cause. built stays false; every consumer still fails closed on it.
+	buildErr error
+}
+
+// SnapshotOption configures BuildProjectVaultSnapshot.
+type SnapshotOption func(*snapshotConfig)
+
+type snapshotConfig struct {
+	startupFromBinding bool
+}
+
+// bindingSourcePrefix is the Resolution.Source prefix of a tier-2 resolution
+// (ADR-012 Decision 1): "binding:<configpath>#<slug>".
+const bindingSourcePrefix = "binding:"
+
+// WithStartupSource records HOW the process's startup vault was resolved: the
+// Resolution.Source of the ONE resolution that also supplied the vault root
+// ("binding:", "cwd-local:", "global:"). Omitted, the origin is unknown and an
+// unbound slug keeps routing to the startup vault, exactly as before.
+func WithStartupSource(source string) SnapshotOption {
+	return func(c *snapshotConfig) {
+		c.startupFromBinding = strings.HasPrefix(source, bindingSourcePrefix)
+	}
 }
 
 // BuildProjectVaultSnapshot resolves this host's [project_vaults] table ONCE,
@@ -116,13 +150,22 @@ type ProjectVaultSnapshot struct {
 // so that backend gains cancellation without a later signature churn. A
 // cancelled or expired ctx returns an UNBUILT snapshot and the error — fail
 // closed, consistent with every other build failure.
-func BuildProjectVaultSnapshot(ctx context.Context) (ProjectVaultSnapshot, error) {
+func BuildProjectVaultSnapshot(ctx context.Context, opts ...SnapshotOption) (ProjectVaultSnapshot, error) {
+	var cfg snapshotConfig
+	for _, o := range opts {
+		o(&cfg)
+	}
+	// unbuilt is the failure return: never usable, but it keeps the cause.
+	unbuilt := func(err error) (ProjectVaultSnapshot, error) {
+		err = fmt.Errorf("build project-vault snapshot: %w", err)
+		return ProjectVaultSnapshot{buildErr: err}, err
+	}
 	if err := ctx.Err(); err != nil {
-		return ProjectVaultSnapshot{}, fmt.Errorf("build project-vault snapshot: %w", err)
+		return unbuilt(err)
 	}
 	bindings, cfgPath, err := readProjectVaults()
 	if err != nil {
-		return ProjectVaultSnapshot{}, fmt.Errorf("build project-vault snapshot: %w", err)
+		return unbuilt(err)
 	}
 	if len(bindings) == 0 {
 		// No bindings: a valid, built, allow-all snapshot. The global root is
@@ -134,8 +177,9 @@ func BuildProjectVaultSnapshot(ctx context.Context) (ProjectVaultSnapshot, error
 	// staleProjectBinding would otherwise swallow. The root itself is not
 	// threaded into staleProjectBinding (no refactor in U1); this call is the
 	// detector.
-	if _, _, err := ResolveGlobalVaultPath(); err != nil {
-		return ProjectVaultSnapshot{}, fmt.Errorf("build project-vault snapshot: resolve global vault: %w", err)
+	defaultRoot, _, err := ResolveGlobalVaultPath()
+	if err != nil {
+		return unbuilt(fmt.Errorf("resolve global vault: %w", err))
 	}
 
 	entries := make(map[string]snapEntry, len(bindings))
@@ -143,7 +187,7 @@ func BuildProjectVaultSnapshot(ctx context.Context) (ProjectVaultSnapshot, error
 		// A cancel aborts a long multi-slug build (the path a network-backed
 		// resolver will care about); fail closed with the same unbuilt+err.
 		if err := ctx.Err(); err != nil {
-			return ProjectVaultSnapshot{}, fmt.Errorf("build project-vault snapshot: %w", err)
+			return unbuilt(err)
 		}
 		root, berr := boundVaultRoot(cfgPath, slug, target)
 		if berr != nil {
@@ -156,7 +200,12 @@ func BuildProjectVaultSnapshot(ctx context.Context) (ProjectVaultSnapshot, error
 		}
 		entries[slug] = snapEntry{root: root}
 	}
-	return ProjectVaultSnapshot{entries: entries, built: true}, nil
+	return ProjectVaultSnapshot{
+		entries:            entries,
+		built:              true,
+		defaultRoot:        defaultRoot,
+		startupFromBinding: cfg.startupFromBinding,
+	}, nil
 }
 
 // ClassifyProjectVault reports how slug relates to startupRoot, consulting snap

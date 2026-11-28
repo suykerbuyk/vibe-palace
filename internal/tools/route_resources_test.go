@@ -53,8 +53,13 @@ func newRoutingResourceServer(t *testing.T, vaultA string, snap storage.ProjectV
 	// Closed-over fallback is the STARTUP stack, exactly as bootstrap wires it.
 	RegisterResources(srv, startup.Resolver, startup.Vault)
 	srv.Registry().SetStackResolver(func(ctx context.Context, params json.RawMessage) (*vaultstack.VaultStack, error) {
+		// Mirrors cmd/vp routedStackResolver: a routing error is returned for a
+		// read as well as a write (ADR-012 Amendment 2026-11-28).
 		root, rerr := storage.RouteForRequest(params, startup.Root, snap)
-		if rerr != nil || root == startup.Root {
+		if rerr != nil {
+			return nil, rerr
+		}
+		if root == startup.Root {
 			return startup, nil
 		}
 		return reg.StackFor(ctx, root)
@@ -201,13 +206,11 @@ func TestRouteResources_T3_SingleVaultByteIdentical(t *testing.T) {
 // routed TOOL read (vp_get_task) must serve the same (bound) vault for the same
 // task. Different bodies in A and B so "agree on B" is a real pin.
 //
-// NOTE: the comparison tool is vp_get_task (project-keyed, so RouteForRequest
-// classifies it to B), NOT vp_read_resource. vp_read_resource takes only a URI,
-// has no `project` param, and so installStack routes it to the STARTUP vault —
-// it does NOT route a URI read to the bound vault. That is a pre-existing gap the
-// plan/review mis-stated as "vp_read_resource already routes"; see the impl
-// findings. It is out of this unit's 2-file scope and intentionally not fixed
-// here.
+// NOTE: the comparison tool here is vp_get_task (project-keyed, so
+// RouteForRequest classifies it to B). vp_read_resource has no `project` param
+// but DOES route: its RouteParams hook (routeParamsFromResourceURI) derives the
+// project from the URI, and TestRouteResources_VRR_T1_ReadResourceRoutesToBoundVault
+// pins that it serves the bound vault.
 func TestRouteResources_T4_NativeAgreesWithTool(t *testing.T) {
 	vaultA, vaultB, snap := routingHost(t, map[string]string{"p": "B"}, true)
 	rwrite(t, filepath.Join(tasksDir(t, vaultA, "p"), "parity.md"), "# A\n\nBODY-A-must-not-win\n")

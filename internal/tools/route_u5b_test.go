@@ -107,8 +107,13 @@ func newRoutingServer(t *testing.T, vaultA string, snap storage.ProjectVaultSnap
 	}
 	RegisterAll(srv.Registry(), startup.Resolver, startup.Vault, startup.Engine, opts...)
 	srv.Registry().SetStackResolver(func(ctx context.Context, params json.RawMessage) (*vaultstack.VaultStack, error) {
+		// Mirrors cmd/vp routedStackResolver: a routing error is returned for a
+		// read as well as a write (ADR-012 Amendment 2026-11-28).
 		root, rerr := storage.RouteForRequest(params, startup.Root, snap)
-		if rerr != nil || root == startup.Root {
+		if rerr != nil {
+			return nil, rerr
+		}
+		if root == startup.Root {
 			return startup, nil
 		}
 		return reg.StackFor(ctx, root)
@@ -271,12 +276,13 @@ func TestRoute_SameVaultMoveRoutes(t *testing.T) {
 	}
 }
 
-// TestRoute_UnbuiltSnapshotWriteRefusedReadUnaffected — under an UNBUILT
-// snapshot a project-keyed WRITE fails closed (RouteBrokenOrUnbuilt) while a READ
-// is unaffected (served from the startup vault).
-func TestRoute_UnbuiltSnapshotWriteRefusedReadUnaffected(t *testing.T) {
+// TestRoute_UnbuiltSnapshotRefusesReadAndWrite — under an UNBUILT snapshot a
+// project-keyed WRITE and a project-keyed READ both fail closed (ADR-012
+// Amendment 2026-11-28; reads used to be served from the startup vault). The
+// read must not return the startup vault's task.
+func TestRoute_UnbuiltSnapshotRefusesReadAndWrite(t *testing.T) {
 	vaultA, _, unbuilt := routingHost(t, map[string]string{"qa": "B"}, false)
-	initV2Project(t, vaultA, "qa") // so the read has something to return from A
+	initV2Project(t, vaultA, "qa")
 	if err := storage.NewVault(vaultA).CreateTask("qa", storage.TaskSpec{Slug: "in-a", Title: "InA", Priority: "P1"}); err != nil {
 		t.Fatal(err)
 	}
@@ -289,11 +295,11 @@ func TestRoute_UnbuiltSnapshotWriteRefusedReadUnaffected(t *testing.T) {
 		t.Fatalf("unbuilt snapshot must fail a WRITE closed naming the snapshot: %s", raw)
 	}
 	isErr, raw = routeCall(t, srv, "vp_get_task", map[string]any{"project": "qa", "task": "in-a"})
-	if isErr {
-		t.Fatalf("a READ must be unaffected under an unbuilt snapshot (served from A): %s", raw)
+	if !isErr || !strings.Contains(raw, "routing snapshot") || !strings.Contains(raw, `\"qa\"`) {
+		t.Fatalf("unbuilt snapshot must fail a READ closed naming the project and the snapshot: %s", raw)
 	}
-	if !strings.Contains(raw, "in-a") {
-		t.Fatalf("read did not return the startup vault's task: %s", raw)
+	if strings.Contains(raw, "InA") {
+		t.Fatalf("a read was served from the startup vault despite the routing failure: %s", raw)
 	}
 }
 
@@ -317,7 +323,12 @@ func TestRoute_StackForBuildFailureFailsClosed(t *testing.T) {
 }
 
 // TestRoute_UnboundProjectServedFromStartup — a project with no [project_vaults]
-// entry routes to the startup vault (the adopted default; unchanged).
+// entry stays on the startup vault when the startup origin is NOT a tier-2
+// binding (ADR-012 Amendment 2026-11-28). routingHost builds its snapshot with
+// no origin, i.e. a non-binding startup, which is what this pins. For a session
+// started on a binding the unbound project is the host default instead; that
+// rule is pinned in cmd/vp (TestXVault_*) and internal/storage
+// (TestRouteSlug_StartupOriginDecidesUnbound), not here.
 func TestRoute_UnboundProjectServedFromStartup(t *testing.T) {
 	vaultA, _, snap := routingHost(t, map[string]string{"qa": "B"}, true)
 	initV2Project(t, vaultA, "solo")
@@ -327,7 +338,7 @@ func TestRoute_UnboundProjectServedFromStartup(t *testing.T) {
 		"project": "solo", "action": "create", "task": "s", "title": "S", "priority": "P1", "content": routePlanBody,
 	})
 	if isErr {
-		t.Fatalf("an unbound project must be served from the startup vault: %s", raw)
+		t.Fatalf("an unbound project from a non-binding startup must be served from the startup vault: %s", raw)
 	}
 	if _, err := os.Stat(filepath.Join(vaultA, "Projects", "solo", "tasks", "s.md")); err != nil {
 		t.Fatalf("unbound write did not land in the startup vault A: %v", err)

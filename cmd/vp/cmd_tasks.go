@@ -75,7 +75,7 @@ func cmdTasks() *cli.Command {
 				return cli.ExitUser
 			}
 
-			vault, err := openProjectVault()
+			vault, err := openVaultForProject(proj, fv.Get("--project") != "")
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "vp tasks: %v\n", err)
 				return cli.ExitUser
@@ -487,7 +487,7 @@ func cmdTasksEpics() *cli.Command {
 				fmt.Fprintln(os.Stderr, "vp tasks epics: could not detect project (use --project)")
 				return cli.ExitUser
 			}
-			vault, err := openProjectVault()
+			vault, err := openVaultForProject(proj, fv.Get("--project") != "")
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "vp tasks epics: %v\n", err)
 				return cli.ExitUser
@@ -618,7 +618,7 @@ func cmdTasksEdit() *cli.Command {
 				fmt.Fprintln(os.Stderr, "vp tasks edit: could not detect project (use --project)")
 				return cli.ExitUser
 			}
-			vault, err := openProjectVault()
+			vault, err := openVaultForProject(proj, fv.Get("--project") != "")
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "vp tasks edit: %v\n", err)
 				return cli.ExitUser
@@ -787,7 +787,7 @@ func cmdTasksRead() *cli.Command {
 				fmt.Fprintln(os.Stderr, "vp tasks read: could not detect project (use --project)")
 				return cli.ExitUser
 			}
-			vault, err := openProjectVault()
+			vault, err := openVaultForProject(proj, fv.Get("--project") != "")
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "vp tasks read: %v\n", err)
 				return cli.ExitUser

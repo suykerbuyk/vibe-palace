@@ -57,12 +57,16 @@ func (e *CrossVaultRouteError) Error() string {
 			"[project_vaults] bindings so both sides share a vault", e.SlugA, e.RootA, e.SlugB, e.RootB)
 	default: // RouteBrokenOrUnbuilt
 		if e.Verdict == VaultBindingBroken {
-			return fmt.Sprintf("project %q has a [project_vaults] binding that will not resolve (%s); "+
-				"refusing this write (fail-closed). Fix the binding, then reload the MCP server", e.Slug, e.Info)
+			return fmt.Sprintf("cannot route project %q: its [project_vaults] binding will not resolve (%s); "+
+				"refusing the request (fail-closed). Fix the binding, then reload the MCP server", e.Slug, e.Info)
 		}
-		return fmt.Sprintf("this server could not build its [project_vaults] routing snapshot at startup; "+
-			"refusing mutating writes to project %q (fail-closed) until the config is fixed and the host "+
-			"reloads the MCP server", e.Slug)
+		cause := ""
+		if e.Info != "" {
+			cause = " (" + e.Info + ")"
+		}
+		return fmt.Sprintf("cannot route project %q: this server could not build its [project_vaults] routing "+
+			"snapshot at startup%s; refusing the request (fail-closed) rather than answer from the wrong vault. "+
+			"Fix the config, then reload the MCP server", e.Slug, cause)
 	}
 }
 
@@ -93,11 +97,13 @@ func ProjectSlugsFromParams(params json.RawMessage) []string {
 //
 //   - (startupRoot, nil): NO slug (whole-vault tool / vp_config_bind), or every
 //     slug classifies VaultBoundHere / VaultUnbound.
-//   - (R, nil): every defined slug resolves to one bound vault R.
+//   - (R, nil): every defined slug resolves to one vault R (bound, or the host
+//     default for an unbound slug from a tier-2-started session; see RouteSlug).
 //   - ("", *CrossVaultRouteError): the request does not resolve to one servable
 //     vault — a broken/unbuilt binding (RouteBrokenOrUnbuilt) or two distinct
-//     roots (RouteTwoRoots). A mutating caller is refused; a read falls back to
-//     the startup vault (the caller treats the error as "serve startup").
+//     roots (RouteTwoRoots). Every caller returns the error, for a read as well
+//     as a write: nothing falls back to the startup vault (ADR-012 Amendment
+//     2026-11-28).
 //
 // 🔴 ORDER IS LOAD-BEARING: a request with NO slug returns (startupRoot, nil)
 // BEFORE the snapshot is consulted, so whole-vault tools (vp_vault_sync/commit/
@@ -112,15 +118,11 @@ func RouteForRequest(params json.RawMessage, startupRoot string, snap ProjectVau
 	type resolved struct{ slug, root string }
 	var defined []resolved
 	for _, slug := range slugs {
-		verdict, info, _ := ClassifyProjectVault(slug, startupRoot, snap)
-		switch verdict {
-		case VaultBoundHere, VaultUnbound:
-			defined = append(defined, resolved{slug, startupRoot})
-		case VaultBoundElsewhere:
-			defined = append(defined, resolved{slug, info}) // info = the resolved bound root
-		default: // VaultBindingBroken, VaultVerdictInvalid (unbuilt snapshot)
-			return "", &CrossVaultRouteError{Kind: RouteBrokenOrUnbuilt, Slug: slug, Verdict: verdict, Info: info}
+		root, err := RouteSlug(slug, startupRoot, snap)
+		if err != nil {
+			return "", err
 		}
+		defined = append(defined, resolved{slug, root})
 	}
 
 	first := defined[0]
@@ -130,4 +132,37 @@ func RouteForRequest(params json.RawMessage, startupRoot string, snap ProjectVau
 		}
 	}
 	return first.root, nil
+}
+
+// RouteSlug names the ONE vault root that serves a single project slug: the
+// single implementation behind RouteForRequest, shared by the CLI's explicit
+// --project routing so no second resolver exists.
+//
+//   - A slug bound by [project_vaults] routes to its bound root (BoundHere is the
+//     startup root).
+//   - An UNBOUND slug is the host default (tier 3, ADR-012 Amendment 2026-11-28)
+//     when ALL hold: the startup vault came from a tier-2 binding
+//     (WithStartupSource), the default resolved at snapshot build, and it differs
+//     from the startup root. Otherwise it stays on the startup root (tier-1 and
+//     global-started sessions, tables that bind nothing).
+//   - A broken binding or an unbuilt snapshot is a *CrossVaultRouteError
+//     (RouteBrokenOrUnbuilt); the cause of an unbuilt snapshot rides in Info.
+func RouteSlug(slug, startupRoot string, snap ProjectVaultSnapshot) (string, error) {
+	verdict, info, _ := ClassifyProjectVault(slug, startupRoot, snap)
+	switch verdict {
+	case VaultBoundHere:
+		return startupRoot, nil
+	case VaultUnbound:
+		if snap.startupFromBinding && snap.defaultRoot != "" && !sameVaultRoot(snap.defaultRoot, startupRoot) {
+			return snap.defaultRoot, nil
+		}
+		return startupRoot, nil
+	case VaultBoundElsewhere:
+		return info, nil // info = the resolved bound root
+	default: // VaultBindingBroken, VaultVerdictInvalid (unbuilt snapshot)
+		if verdict == VaultVerdictInvalid && snap.buildErr != nil {
+			info = snap.buildErr.Error()
+		}
+		return "", &CrossVaultRouteError{Kind: RouteBrokenOrUnbuilt, Slug: slug, Verdict: verdict, Info: info}
+	}
 }

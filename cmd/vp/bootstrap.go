@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/suykerbuyk/vibe-palace/internal/apperr"
 	vpctx "github.com/suykerbuyk/vibe-palace/internal/context"
 	"github.com/suykerbuyk/vibe-palace/internal/detachlaunch"
 	"github.com/suykerbuyk/vibe-palace/internal/embedder"
@@ -37,6 +38,47 @@ func openProjectVault() (*storage.Vault, error) {
 // walking up from the given root.
 func OpenProjectVaultAt(root string) (*storage.Vault, error) {
 	return storage.OpenVaultFromCwd(root)
+}
+
+// openVaultForProject opens the vault that serves the project a command names.
+//
+// With no explicit --project the project is the cwd's own, in the cwd's vault:
+// openProjectVault, unchanged. With one, the slug is routed by the SAME function
+// the MCP server uses (storage.RouteSlug), so `vp tasks read X --project P`
+// reaches P's vault from any cwd: a [project_vaults] binding wins, and an
+// unbound project is the host default when the cwd's vault came from a tier-2
+// binding (ADR-012 Amendment 2026-11-28).
+//
+// A routing failure is returned. It never falls back to the cwd's vault, which
+// is the defect this exists to close.
+func openVaultForProject(slug string, explicit bool) (*storage.Vault, error) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, fmt.Errorf("get working directory: %w", err)
+	}
+	return openVaultForProjectAt(cwd, slug, explicit)
+}
+
+// openVaultForProjectAt is openVaultForProject with the working directory given.
+// The cwd is resolved ONCE: that Resolution supplies both the startup root and
+// the origin recorded in the routing snapshot.
+func openVaultForProjectAt(cwd, slug string, explicit bool) (*storage.Vault, error) {
+	res, err := storage.ResolveVaultBinding(cwd)
+	if err != nil {
+		return nil, err
+	}
+	if !explicit || slug == "" {
+		return storage.NewVault(res.Path), nil
+	}
+	snap, err := startupRoutingSnapshot(context.Background(), res)
+	if err != nil {
+		return nil, fmt.Errorf("route project %q: %w", slug, err)
+	}
+	root, err := storage.RouteSlug(slug, res.Path, snap)
+	if err != nil {
+		return nil, err
+	}
+	return storage.NewVault(root), nil
 }
 
 // serverStack holds the full MCP server stack. Callers must defer close().
@@ -139,10 +181,15 @@ func bootstrap() (*serverStack, error) {
 	// Resolve the startup vault from cwd (honoring any .vibe-palace.toml
 	// override) to learn its root and to initialise logging BEFORE the engine is
 	// built, exactly as before. The registry re-opens the vault by that root.
-	startupVault, err := OpenProjectVaultAt(cwd)
+	//
+	// ONE resolution: the same Resolution supplies the root the vault opens from
+	// (.Path) and the origin the routing snapshot records (.Source), so the two
+	// can never describe different resolutions.
+	startupRes, err := storage.ResolveVaultBinding(cwd)
 	if err != nil {
 		return nil, fmt.Errorf("open vault: %w", err)
 	}
+	startupVault := storage.NewVault(startupRes.Path)
 	startupCfg, err := startupVault.LoadConfig("")
 	if err != nil {
 		return nil, fmt.Errorf("load config: %w", err)
@@ -169,11 +216,12 @@ func bootstrap() (*serverStack, error) {
 
 	// Build the [project_vaults] routing snapshot ONCE, here, where the config
 	// is readable by construction (the vault just resolved through it). An
-	// unbuilt snapshot (a mid-startup config change) is installed as-is and the
-	// mutating gate fails project-keyed writes closed; reads still work.
-	snap, serr := storage.BuildProjectVaultSnapshot(ctx)
+	// unbuilt snapshot (a mid-startup config change) is installed as-is, and
+	// every project-keyed request, read or write, fails closed (ADR-012
+	// Amendment 2026-11-28); requests that name no project still work.
+	snap, serr := startupRoutingSnapshot(ctx, startupRes)
 	if serr != nil {
-		slog.Warn("mcp: project-vault routing snapshot unbuilt; project-keyed mutating writes will fail closed",
+		slog.Warn("mcp: project-vault routing snapshot unbuilt; project-keyed requests (reads and writes) will fail closed",
 			"op", "mcp.snapshot", "fault", "operational", "err", serr)
 	}
 	srv.SetProjectVaultSnapshot(snap)
@@ -188,19 +236,7 @@ func bootstrap() (*serverStack, error) {
 	// path is now ctx-first. U5b swaps this body for the routing resolver
 	// (classify the request's project -> StackFor) without touching dispatch or
 	// any handler.
-	srv.Registry().SetStackResolver(func(ctx context.Context, params json.RawMessage) (*vaultstack.VaultStack, error) {
-		root, rerr := storage.RouteForRequest(params, stack.Root, snap)
-		if rerr != nil || root == stack.Root {
-			// Serve the startup stack: a read stays open; an unroutable WRITE
-			// (broken/unbuilt binding or a cross-vault move) is refused by the
-			// mutating gate, which consults the SAME RouteForRequest.
-			return stack, nil
-		}
-		// A BoundElsewhere project: route to its bound vault. StackFor's error is
-		// RETURNED (never (nil, nil) — installStack reads a nil stack as "leave
-		// ctx unchanged", a silent fallback to startup this must not do).
-		return reg.StackFor(ctx, root)
-	})
+	srv.Registry().SetStackResolver(routedStackResolver(reg, stack, snap))
 
 	// stdio serves local Claude/Zed — bootstrap slim default stays false.
 	// RegisterAll keeps today's signature and the STARTUP stack's vault + engine;
@@ -219,6 +255,41 @@ func bootstrap() (*serverStack, error) {
 		reg:          reg,
 		startupStack: stack,
 	}, nil
+}
+
+// startupRoutingSnapshot builds the [project_vaults] routing snapshot from the
+// SAME Resolution that supplied the startup vault, recording its origin. It is
+// the one place that passes WithStartupSource: dropping it silently disables the
+// unbound-slug rule, so a test pins it.
+func startupRoutingSnapshot(ctx context.Context, startup storage.Resolution) (storage.ProjectVaultSnapshot, error) {
+	return storage.BuildProjectVaultSnapshot(ctx, storage.WithStartupSource(startup.Source))
+}
+
+// routedStackResolver is the per-request stack resolver both MCP transports
+// install: classify the request's project(s) with storage.RouteForRequest, then
+// serve the startup stack or the routed vault's stack.
+//
+// FAIL CLOSED (ADR-012 Amendment 2026-11-28): a request that cannot be routed
+// (unbuilt snapshot, broken binding, two roots) returns the routing error for a
+// READ as well as a write. It never serves the startup vault in its place, so
+// "not found" always means not found. A no-slug request never consults the
+// snapshot (RouteForRequest's FLAG2 order), so whole-vault tools keep working
+// under a broken config and it can be repaired.
+//
+// The returned stack is never (nil, nil) on this path: installStack reads a nil
+// stack as "leave ctx unchanged", a silent fallback to startup. StackFor's error
+// is returned as is.
+func routedStackResolver(reg *vaultstack.Registry, startup *vaultstack.VaultStack, snap storage.ProjectVaultSnapshot) func(context.Context, json.RawMessage) (*vaultstack.VaultStack, error) {
+	return func(ctx context.Context, params json.RawMessage) (*vaultstack.VaultStack, error) {
+		root, rerr := storage.RouteForRequest(params, startup.Root, snap)
+		if rerr != nil {
+			return nil, apperr.Caller(rerr)
+		}
+		if root == startup.Root {
+			return startup, nil
+		}
+		return reg.StackFor(ctx, root)
+	}
 }
 
 // close shuts down the server stack. Registry.Close closes every stack's engine,
