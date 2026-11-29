@@ -1,6 +1,6 @@
 # ADR 012: Vault Resolution Precedence and Host-Local Project Bindings
 
-**Status:** Accepted (2026-09-27). **Amended 2026-09-28** — see *Amendment (2026-09-28): older binaries, and the bind surface after the lifecycle commands*; rule 7 is corrected in place, and rules 4 and 6 and the Consequences bind bullet carry dated amendment markers. **Amended 2026-10-23** — see *Amendment (2026-10-23): Option C adopted (per-project MCP routing), delivered fail-safe-first on a startup binding snapshot*; Decision 4 is refined for the MCP routing surface, and §6's "deferred Option C" and the Consequences "born in another vault … parked follow-on" bullet are superseded. **Amended 2026-10-25** — see *Amendment (2026-10-25): Option (b) structural split*; Decision 1's tier-1 source moves to a gitignored `.vibe-palace/local.toml`, and Decision 2's committed-marker advisory becomes a hard refusal (implemented in U4; install-gated on U3 per the amendment's staged-delivery note). **Amended 2026-11-28** — see *Amendment (2026-11-28): an unbound project is the host default for a session started on a binding, and reads no longer fall back*; it refines Decision 1 for project-keyed requests and the 2026-10-23 amendment's §2.
+**Status:** Accepted (2026-09-27). **Amended 2026-09-28** — see *Amendment (2026-09-28): older binaries, and the bind surface after the lifecycle commands*; rule 7 is corrected in place, and rules 4 and 6 and the Consequences bind bullet carry dated amendment markers. **Amended 2026-10-23** — see *Amendment (2026-10-23): Option C adopted (per-project MCP routing), delivered fail-safe-first on a startup binding snapshot*; Decision 4 is refined for the MCP routing surface, and §6's "deferred Option C" and the Consequences "born in another vault … parked follow-on" bullet are superseded. **Amended 2026-10-25** — see *Amendment (2026-10-25): Option (b) structural split*; Decision 1's tier-1 source moves to a gitignored `.vibe-palace/local.toml`, and Decision 2's committed-marker advisory becomes a hard refusal (implemented in U4; install-gated on U3 per the amendment's staged-delivery note). **Amended 2026-11-28** — see *Amendment (2026-11-28): an unbound project is the host default for a session started on a binding, and reads no longer fall back*; it refines Decision 1 for project-keyed requests and the 2026-10-23 amendment's §2. **Amended 2026-11-28** — see *Amendment (2026-11-28): the host vault registry, ADR-018*; Decision 1's tiers 1 and 3, the 2026-10-23 snapshot and the amendment above are extended by [ADR-018](018-host-vault-registry-and-vault-identity.md).
 **Deciders:** Project owner
 **Context:** Epic `project-relocation-rename-and-vault-split`; decision task
 `tracked-vibe-palace-toml-and-per-host-vault-binding` (U3); implementation task
@@ -451,3 +451,19 @@ consult the snapshot, so a broken config can still be repaired from the same ses
 - Pins: `internal/storage/project_vault_origin_route_test.go` (origin decides the route, the unbuilt
   cause), `cmd/vp/cmd_xvault_routing_test.go` (the A to B and B to A matrix over the CLI and MCP, writes
   follow reads, fail-closed reads and writes), and `internal/tools/route_u5b_test.go`.
+
+## Amendment (2026-11-28): the host vault registry, ADR-018
+
+[ADR-018](018-host-vault-registry-and-vault-identity.md) (Accepted 2026-11-28) adds a host vault registry and a vault
+identity. It changes only the following in this ADR; nothing here is in force until its tasks land.
+
+- **Decision 1.** The three tiers are unchanged in number and order. Tier 3, the global `vault_path`,
+  becomes "the default registry entry" and stays a written mirror of it until the label floor (the first release that resolves labels). Tier 2's
+  `[project_vaults]` value gains a label form at that floor (a path stays valid). Tier 1's
+  `.vibe-palace/local.toml` gains `vault = "<label>"`.
+- **Amendment 2026-10-23, section 2.** The startup snapshot also carries the registry and a discovery map
+  built once from the primary vaults; routing still never re-reads config.
+- **Amendment 2026-11-28 (an unbound slug).** Generalised: when exactly one registered primary vault holds
+  the slug, it routes there; otherwise the rule above stands.
+- **Decisions 2, 3, 4 and rule 6 stand.** The tracked marker stays identity only and carries no vault label,
+  name or id.

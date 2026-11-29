@@ -1,6 +1,6 @@
 # ADR 013: Vault Project Lifecycle Commands and Departure Records
 
-**Status:** Accepted (2026-09-28)
+**Status:** Accepted (2026-09-28); amended 2026-11-28 (a departure record gains `to_id`, see *Amendment (2026-11-28)*)
 **Deciders:** Project owner
 **Context:** Epic `supported-project-rename`; design task `lifecycle-commands-design-plan`;
 builds on [ADR-012](012-vault-resolution-precedence-and-host-project-bindings.md) (per-host
@@ -177,3 +177,19 @@ not the vault, so a copy carries it.
     when to remove them, is **undecided**.
 - **`vp vault rename`** (a rename inside one vault that writes a `renamed` record) is designed
   but not built as of v8.2.0. Its `--no-push` policy is not yet ruled.
+
+## Amendment (2026-11-28): a departure record also names its destination by id
+
+[ADR-018](018-host-vault-registry-and-vault-identity.md) (Accepted 2026-11-28) gives every vault a stable `id` in its
+`.vibe-palace/vault.toml`. It changes only Decision 6's *Contents* bullet: a **new** departure record carries
+an optional `to_id`, the destination vault's id, beside `to`. `to` is a remote-string hint, never a destination
+identity. Old records are not migrated. The guard is the surface gate alone: the release that first writes
+`to_id` bumps `MCPSurfaceVersion` and stamps `Audits/.surface` at that new surface in the same commit as the
+first `to_id` record, so a binary without a `to_id`-aware writer is refused before it can rewrite a record
+(today each writer builds a fresh typed `Record` and marshals it, `internal/storage/departures.go`,
+`internal/departure/departure.go`, so an older writer would not carry the field). That alone justifies keeping
+`vp-departure/1`; a future field added without a surface bump would need the format string to change. The reason
+for `to_id` is that identity by remote string makes `vp config bind` refuse when two hosts name one vault by its
+github and its gitlab clone. ADR-018 also coordinates a one-command move over Decisions 1 and 2 without changing
+them: copy stays receiver-run, delete stays source-run, and neither side writes the other's vault. Nothing here
+is in force until the registry tasks land.
