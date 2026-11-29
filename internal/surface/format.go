@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -94,7 +95,24 @@ type VaultManifest struct {
 	// then not written at all, so a manifest without it encodes to exactly the
 	// bytes FormatManifestBytes always wrote.
 	AuthoredOnly MarkerDate `toml:"authored_only,omitempty"`
+	// ID is the vault's stable identity (ADR-018 Decision 1): a random UUID v4,
+	// minted once and immutable. Empty means the vault has none yet ("id
+	// unknown"); the key is then not written, so a manifest without one encodes
+	// to exactly the bytes it always has. It is declared AFTER AuthoredOnly for
+	// the same reason: the fields that existed keep their position.
+	ID string `toml:"id,omitempty"`
+	// Name is the vault's shared, advisory, human-readable handle (a slug). It is
+	// never an identity: ID is. Renaming is not a function of this package.
+	Name string `toml:"name,omitempty"`
+	// Extra holds every top-level key this binary does not model, so a read-
+	// modify-write keeps a key a newer binary added instead of erasing it
+	// (ADR-018 Decision 1). It is empty for a manifest with no unknown keys.
+	Extra map[string]any `toml:"-"`
 }
+
+// manifestKnownKeys are the top-level keys VaultManifest models. Everything else
+// is carried in Extra.
+var manifestKnownKeys = map[string]bool{"format": true, "authored_only": true, "id": true, "name": true}
 
 // MarkerDate is the migration marker's value. It is always written as a quoted
 // TOML string, but a hand-edited unquoted TOML local date decodes too: the
@@ -206,6 +224,19 @@ func ParseVaultManifest(data []byte) (VaultManifest, error) {
 	if err := toml.Unmarshal(data, &m); err != nil {
 		return VaultManifest{}, fmt.Errorf("parse vault.toml: %w", err)
 	}
+	var all map[string]any
+	if err := toml.Unmarshal(data, &all); err != nil {
+		return VaultManifest{}, fmt.Errorf("parse vault.toml: %w", err)
+	}
+	for k, v := range all {
+		if manifestKnownKeys[k] {
+			continue
+		}
+		if m.Extra == nil {
+			m.Extra = map[string]any{}
+		}
+		m.Extra[k] = v
+	}
 	return m, nil
 }
 
@@ -216,8 +247,43 @@ var manifestWriteFile = writeStampFileAtomic
 // in ONE atomic write (temp file and rename), so a crash leaves the old file or
 // the new one, never a manifest carrying some fields and not others.
 func WriteVaultManifest(root string, m VaultManifest) error {
+	return writeVaultManifest(root, m, false, false)
+}
+
+// ErrManifestIDImmutable is returned when a write would change the id a vault's
+// manifest already carries (ADR-018 Decision 1: the id is minted once).
+var ErrManifestIDImmutable = errors.New("vault.toml: the vault id is immutable and must not change")
+
+// ErrManifestNameImmutable is returned when an ORDINARY write would drop or change
+// the name a manifest already carries. A name changes only through an explicit
+// API (the backfill setting one where none exists; a new vault being named at
+// creation), never as a side effect of rewriting the manifest.
+var ErrManifestNameImmutable = errors.New("vault.toml: the vault name must not be dropped or changed by an ordinary write")
+
+// ErrManifestUninspectable is returned when the manifest exists but cannot be
+// safely inspected for a vault id, so a write over it could erase one. It fails
+// CLOSED: the repair is by hand (restore the file from git, or fix its syntax),
+// then retry.
+var ErrManifestUninspectable = errors.New("vault.toml cannot be inspected for a vault id")
+
+// writeVaultManifest is WriteVaultManifest with the immutability guards under the
+// caller's control. Only RegenerateVaultID passes allowIDChange, and only
+// WriteNewVaultManifest passes allowNameChange.
+func writeVaultManifest(root string, m VaultManifest, allowIDChange, allowNameChange bool) error {
 	if root == "" {
 		return ErrNoVault
+	}
+	if !allowIDChange || !allowNameChange {
+		id, name, err := inspectManifestIdentity(root)
+		if err != nil {
+			return err
+		}
+		if !allowIDChange && id != "" && m.ID != id {
+			return fmt.Errorf("%w (on disk %q, writing %q)", ErrManifestIDImmutable, id, m.ID)
+		}
+		if !allowNameChange && name != "" && m.Name != name {
+			return fmt.Errorf("%w (on disk %q, writing %q)", ErrManifestNameImmutable, name, m.Name)
+		}
 	}
 	data, err := ManifestBytes(m)
 	if err != nil {
@@ -230,6 +296,41 @@ func WriteVaultManifest(root string, m VaultManifest) error {
 		return fmt.Errorf("write vault.toml: %w", err)
 	}
 	return nil
+}
+
+// inspectManifestIdentity returns the id and name vault.toml carries, FAILING
+// CLOSED when it cannot tell. An absent file has neither. A file TOML can decode
+// is read for the two keys alone, so a typed-malformed authored_only (the
+// supported way out of which is to overwrite it) does not hide them. A file that
+// is NOT valid TOML is refused (ErrManifestUninspectable), never read for
+// anything: no scan of its text can establish which line is the top-level id
+// (a multiline string can carry a fake one above the real one), so the repair is
+// by hand. Any other read failure refuses too.
+func inspectManifestIdentity(root string) (id, name string, err error) {
+	data, rerr := os.ReadFile(vaultManifestPath(root))
+	if rerr != nil {
+		if os.IsNotExist(rerr) {
+			return "", "", nil
+		}
+		return "", "", fmt.Errorf("%w: %v", ErrManifestUninspectable, rerr)
+	}
+	var v struct {
+		ID   string `toml:"id"`
+		Name string `toml:"name"`
+	}
+	if derr := toml.Unmarshal(data, &v); derr != nil {
+		return "", "", fmt.Errorf("%w: it is not valid TOML (%v), so a vault id cannot be ruled out. "+
+			"Repair it by hand (for example `git restore .vibe-palace/vault.toml`), then retry", ErrManifestUninspectable, derr)
+	}
+	return v.ID, v.Name, nil
+}
+
+// WriteNewVaultManifest is WriteVaultManifest for a vault THIS RUN just created
+// (vault init's born-migrated step): the id is still protected, but the name may
+// be set over the default the scaffold minted, because nothing has published
+// the vault yet. It is not a rename of an existing vault.
+func WriteNewVaultManifest(root string, m VaultManifest) error {
+	return writeVaultManifest(root, m, false, true)
 }
 
 // WriteFormat atomically writes <root>/.vibe-palace/vault.toml with format = n.
@@ -275,6 +376,23 @@ func ManifestBytes(m VaultManifest) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := toml.NewEncoder(&buf).Encode(m); err != nil {
 		return nil, fmt.Errorf("encode vault.toml: %w", err)
+	}
+	if len(m.Extra) > 0 {
+		// Keys this binary does not model, appended after the modelled ones and
+		// in sorted order so the bytes are stable. With Extra empty (the
+		// ordinary case) the output above is returned untouched.
+		keys := make([]string, 0, len(m.Extra))
+		for k := range m.Extra {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		sorted := make(map[string]any, len(keys))
+		for _, k := range keys {
+			sorted[k] = m.Extra[k]
+		}
+		if err := toml.NewEncoder(&buf).Encode(sorted); err != nil {
+			return nil, fmt.Errorf("encode vault.toml: %w", err)
+		}
 	}
 	return buf.Bytes(), nil
 }

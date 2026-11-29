@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -187,7 +188,8 @@ func TestParseVaultManifest_SameAsTheFileReader(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%q: ParseVaultManifest: %v", text, err)
 		}
-		if fromFile != fromBytes {
+		// VaultManifest carries an Extra map, so it is no longer comparable with ==.
+		if !reflect.DeepEqual(fromFile, fromBytes) {
 			t.Errorf("%q: file reader %+v, bytes parser %+v", text, fromFile, fromBytes)
 		}
 	}

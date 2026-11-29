@@ -250,6 +250,9 @@ func TestMutatingCommandsAreGated(t *testing.T) {
 		// vault copy writes project content into the served vault and commits it.
 		"vault copy":   true,
 		"vault rename": true,
+		// vault id back-fills the vault identity: the surface stamp, the manifest,
+		// one commit (ADR-018 Decision 2).
+		"vault id": true,
 		// vault migrate-to is a CLI-only staged wrapper that writes vault content
 		// (copy into dest, delete from source) and the host config (bind).
 		"vault migrate-to": true,

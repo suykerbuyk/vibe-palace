@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/suykerbuyk/vibe-palace/internal/surface"
 )
 
 // RemoteStatus reports the sync state of the local vault branch relative to one
@@ -259,6 +261,11 @@ type StatusReport struct {
 	Version   int    `json:"version"`
 	Branch    string `json:"branch"`
 	VaultPath string `json:"vault_path"`
+	// ID and Name are the vault's identity from .vibe-palace/vault.toml (ADR-018
+	// Decision 1). Both are omitted for a vault that has none yet ("id unknown"),
+	// or whose manifest could not be read: identity is information, never a gate.
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
 	// ConfiguredVaultPath and Drift surface the mid-session config-change split
 	// documented in tasks/mcp-server-startup-cached-vault-root.md: a long-lived
 	// `vp mcp` server keeps writing to the root it resolved at STARTUP (VaultPath),
@@ -403,10 +410,17 @@ func BuildStatusReport(vaultPath string, fetch bool) (StatusReport, error) {
 		return StatusReport{}, err
 	}
 
+	var id, name string
+	if m, merr := surface.ReadVaultManifest(vaultPath); merr == nil {
+		id, name = m.ID, m.Name
+	}
+
 	return StatusReport{
 		Version:   4,
 		Branch:    branch,
 		VaultPath: vaultPath,
+		ID:        id,
+		Name:      name,
 		Remotes:   rems,
 		Dirt: DirtJSON{
 			Swept:               tidy.Swept,

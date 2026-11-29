@@ -15,6 +15,7 @@ import (
 	"github.com/suykerbuyk/vibe-palace/internal/palace"
 	"github.com/suykerbuyk/vibe-palace/internal/project"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
+	"github.com/suykerbuyk/vibe-palace/internal/surface"
 )
 
 var statusFlags = []cli.FlagDef{
@@ -76,6 +77,10 @@ type statusResult struct {
 	// uses. Both exist so "resolve, don't recall" has a command that answers.
 	VaultPath       string `json:"vault_path"`
 	VaultPathSource string `json:"vault_path_source"`
+	// VaultID and VaultName are the vault's identity (ADR-018 Decision 1), omitted
+	// for a vault that has none yet.
+	VaultID   string `json:"vault_id,omitempty"`
+	VaultName string `json:"vault_name,omitempty"`
 	// VaultBindingWarnings are the resolver's advisories about this binding
 	// (ADR-012), e.g. a git-origin slug bound on this host while the marker
 	// names a different, unbound project.
@@ -101,6 +106,9 @@ func runStatus(vault *storage.Vault, proj string, vaultSource string, warnings [
 		vaultSource = "unknown"
 	}
 	result := statusResult{Project: proj, VaultPath: vault.Root, VaultPathSource: vaultSource, VaultBindingWarnings: warnings}
+	if m, err := surface.ReadVaultManifest(vault.Root); err == nil {
+		result.VaultID, result.VaultName = m.ID, m.Name
+	}
 
 	if g, err := palace.BuildGraph(vault, proj); err == nil {
 		stats := g.Stats()
@@ -147,6 +155,7 @@ func runStatus(vault *storage.Vault, proj string, vaultSource string, warnings [
 	// must work against either command.
 	fmt.Fprintf(out, "vault_path = %s\n", result.VaultPath)
 	fmt.Fprintf(out, "vault_path source = %s\n", result.VaultPathSource)
+	fmt.Fprintf(out, "vault = %s\n", formatVaultIdentity(result.VaultID, result.VaultName))
 	for _, w := range result.VaultBindingWarnings {
 		fmt.Fprintf(out, "vault binding warning: %s\n", w)
 	}

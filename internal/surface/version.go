@@ -365,7 +365,27 @@ import (
 // format does NOT move (the field is optional and additive, ManifestSchemaVersion
 // stays 1), so RequiredDataFormat is unchanged and the next release tag is
 // v11.<RequiredDataFormat>.0.
-const MCPSurfaceVersion int = 11
+//
+// Bumped 11->12 (2026-11-29) for the vault identity (ADR-018 Decisions 1 and 2):
+// `.vibe-palace/vault.toml` gains an immutable `id` and a shared `name`, minted at
+// `vp vault init` and by the reconciler's create branch, and back-filled onto an
+// existing vault by `vp vault id --backfill`. The hazard is the one the 10->11
+// entry names, "silent in the WRITE direction": every writer of the manifest
+// re-encodes it from a struct, so a binary that does not model `id`/`name` drops
+// them with no error. The gate protects only where CheckCompatible scans
+// (Projects/*, palace/*, Templates, Audits), and nothing maps vault.toml to a
+// stamp, so the bump alone stamps nothing on an existing vault: the backfill writes
+// its own `Audits/.surface` at this version, FIRST, then the id (StampThenIdentify),
+// in one published commit. The gate stops the surface-gated writers; it does NOT
+// stop an older HOOK (hooks warn only on a newer stamp and continue), and no hook
+// writes vault.toml. The data format does NOT move (no data encoding changes, the
+// keys are additive), so RequiredDataFormat is unchanged and the next release tag
+// is v12.<RequiredDataFormat>.0.
+//
+// Rollout: install this release on EVERY host and restart every AI harness BEFORE
+// the first backfill. The first write by a v12 binary anywhere raises the floor for
+// every v11 binary vault-wide, exactly as every earlier bump did.
+const MCPSurfaceVersion int = 12
 
 // Stamp models the on-disk .surface TOML file recording the latest writer.
 type Stamp struct {

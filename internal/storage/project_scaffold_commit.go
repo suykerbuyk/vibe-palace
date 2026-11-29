@@ -248,8 +248,10 @@ type VaultInitCommitOptions struct {
 // uncommitted change made before init ran) puts it in Kept, untouched.
 //
 // .vibe-palace/vault.toml is committed only when ALL of: opts.CreatedVault,
-// the file is untracked, and its bytes are exactly
-// surface.FormatManifestBytes(surface.RequiredDataFormat). A vault format
+// the file is untracked, and it is the manifest a vault this run created is born
+// with: format == surface.RequiredDataFormat, no authored_only marker, an id that
+// is a UUID v4 and a name that passes surface.ValidateVaultName (see
+// bornCurrentManifest). A vault format
 // advance commits its stamp WITH the data it describes; on a vault this run
 // created there is no data, so the stamp is trivially consistent with it. A
 // format bump stamps an existing, tracked file in a vault it did not create,
@@ -373,8 +375,8 @@ func isVaultGitignoreTopUp(vaultRoot string) (bool, error) {
 }
 
 // isBornCurrentStamp reports whether .vibe-palace/vault.toml is the stamp a
-// vault this run created was born with: createdVault, untracked, and exactly
-// the RequiredDataFormat manifest bytes.
+// vault this run created was born with: createdVault, untracked, and a manifest
+// that passes bornCurrentManifest.
 func isBornCurrentStamp(vaultRoot string, createdVault bool) (bool, error) {
 	if !createdVault {
 		return false, nil
@@ -387,11 +389,7 @@ func isBornCurrentStamp(vaultRoot string, createdVault bool) (bool, error) {
 	if err != nil || !ok {
 		return false, err
 	}
-	want, err := surface.FormatManifestBytes(surface.RequiredDataFormat)
-	if err != nil {
-		return false, err
-	}
-	return bytes.Equal(got, want), nil
+	return bornCurrentManifest(got), nil
 }
 
 // readRegularVaultFile reads rel when it is a regular file. ok is false for a
@@ -511,4 +509,22 @@ func isCurrentScaffoldStub(vaultRoot, rel string) (bool, error) {
 		return false, fmt.Errorf("read %s: %w", rel, err)
 	}
 	return bytes.Equal(got, []byte(want)), nil
+}
+
+// bornCurrentManifest is the ONE predicate for "this vault.toml is the stamp a
+// vault this run created was born with" (ADR-018 Decision 1, replacing a byte
+// comparison that an identity would break): the data format is the current one,
+// there is no migration marker, the id is a UUID v4 and the name is a valid vault
+// name. A hand-edited manifest that fails any clause is not committed as born
+// current; it stays in Kept. The untracked and created-here clauses are
+// isBornCurrentStamp's.
+func bornCurrentManifest(data []byte) bool {
+	m, err := surface.ParseVaultManifest(data)
+	if err != nil {
+		return false
+	}
+	return m.Format == surface.RequiredDataFormat &&
+		m.AuthoredOnly == "" &&
+		surface.ValidateVaultID(m.ID) == nil &&
+		surface.ValidateVaultName(m.Name) == nil
 }

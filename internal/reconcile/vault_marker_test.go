@@ -144,3 +144,33 @@ func TestScaffoldNewVault_IsNotBornMigrated(t *testing.T) {
 		t.Error("ScaffoldNewVault wrote derived ignore lines")
 	}
 }
+
+// A vault the reconciler CREATES is born with an identity (ADR-018 Decision 1,
+// the creation-path reading: the first vault on a new machine is made here, not
+// by `vp vault init`), and opening it again never mints a second one. Mutant:
+// drop the EnsureVaultIdentity call from the create branch.
+func TestScaffoldNewVault_MintsAnIdentityOnceAtCreation(t *testing.T) {
+	if !storage.GitAvailable() {
+		t.Skip("git not in PATH")
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	vault := filepath.Join(t.TempDir(), "Fresh Vault")
+	if err := ScaffoldNewVault(context.Background(), vault); err != nil {
+		t.Fatalf("ScaffoldNewVault: %v", err)
+	}
+	m, err := surface.ReadVaultManifest(vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if surface.ValidateVaultID(m.ID) != nil || m.Name != "fresh-vault" || m.Format != surface.RequiredDataFormat {
+		t.Fatalf("created vault's manifest = %+v; want a UUID v4 id, name fresh-vault, the current format", m)
+	}
+	// Opening the existing vault again must not change the identity.
+	if err := ScaffoldNewVault(context.Background(), vault); err != nil {
+		t.Fatalf("second ScaffoldNewVault: %v", err)
+	}
+	if again, _ := surface.ReadVaultManifest(vault); again.ID != m.ID || again.Name != m.Name {
+		t.Errorf("a second scaffold changed the identity: %+v then %+v", m, again)
+	}
+}

@@ -313,6 +313,10 @@
       "reason": "TEST-ONLY READER OF AN init()-ARMED VALUE, AND init IS INVISIBLE TO THIS RULE. The ambient vault root is resolved once in surface's own package init (ambient.go), which uninvokedFuncs skips because the runtime, not a call site, invokes it — so the accessor has no non-test caller by construction. Production reads the snapshot through the unexported ambientVaultRoot() from GuardTestVaultWrite; this exported form exists so internal/storage's TestInlinedAmbientRootMatchesResolveGlobalVaultPath can compare the inlined read against storage.ResolveGlobalVaultPath (the copied derivation surface cannot import, cycle storage -> atomicfile -> surface -> storage), and so helper processes can report it. Deleting it would un-pin the copy from its original. Pinned by task test-run-scaffolded-and-committed-three-projects-to-live-vault, U1."
     },
     {
+      "id": "uninvoked surface.FormatManifestBytes",
+      "reason": "DELIBERATE, TEST-ONLY: the no-identity manifest shape (`format = N` and a newline, the bytes vp wrote before the vault identity). Production stopped calling it when isBornCurrentStamp became a semantic predicate (bornCurrentManifest, ADR-018 Decision 1): a born vault now carries an id and a name, so no production path compares bytes. It stays because surface's format_marker_test and storage's vault_init_commit_test assert that a manifest WITHOUT an identity still encodes to exactly these bytes, which is the byte-stability promise ManifestBytes makes for every vault that has no id yet. Task vault-manifest-id-and-name."
+    },
+    {
       "id": "uninvoked surface.MarkerDate.UnmarshalTOML",
       "reason": "DELIBERATE, NOT DEAD: BurntSushi/toml calls it through its toml.Unmarshaler interface whenever a vault.toml carrying authored_only is decoded (surface.ReadVaultManifest, so storage.VaultMigrated and WriteFormat's read-modify-write), which no static call graph sees. It accepts the quoted date and the unquoted TOML local date a hand edit leaves, and rejects anything else naming the key. task index-fingerprints-project-lifecycle-and-migration-marker Scope 2."
     },

@@ -15,10 +15,12 @@ import (
 	"github.com/suykerbuyk/vibe-palace/internal/cli"
 	"github.com/suykerbuyk/vibe-palace/internal/reconcile"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
+	"github.com/suykerbuyk/vibe-palace/internal/surface"
 )
 
 var vaultInitFlags = []cli.FlagDef{
 	{Name: "--remote", Arg: "NAME=URL", Help: "A remote of the new vault, in publish order; repeat it. The first is the upstream. Each must exist and be empty"},
+	{Name: "--vault-name", Arg: "NAME", Help: "The new vault's shared name (a slug: lowercase letters, digits and hyphens). Default: the directory's basename"},
 	{Name: "--dry-run", Help: "Check the path and every remote, and print what would be created and published, writing nothing"},
 	{Name: "--json", Help: "Output the report as JSON"},
 }
@@ -29,7 +31,7 @@ var vaultInitFlags = []cli.FlagDef{
 func cmdVaultInit() *cli.Command {
 	return &cli.Command{
 		Name:     "vault init",
-		Synopsis: "vp vault init <path> --remote <name>=<url>... [--dry-run] [--json]",
+		Synopsis: "vp vault init <path> --remote <name>=<url>... [--vault-name NAME] [--dry-run] [--json]",
 		Description: "Create a NEW, empty vault at <path> (which must not exist, and must not be inside a vault or a git work tree), " +
 			"record its remotes in the tracked .vibe-palace/remotes.toml, make one commit on main, and publish it to every remote " +
 			"(each must be reachable and empty); the first --remote becomes the upstream. Nothing is published unless every check passes, " +
@@ -68,8 +70,14 @@ func cmdVaultInit() *cli.Command {
 				}
 				remotes = append(remotes, storage.RecordedRemote{Name: strings.TrimSpace(name), URL: strings.TrimSpace(url)})
 			}
+			if n := fv.Get("--vault-name"); n != "" {
+				if err := surface.ValidateVaultName(n); err != nil {
+					fmt.Fprintf(os.Stderr, "vp vault init: --vault-name: %v\n", err)
+					return cli.ExitUser
+				}
+			}
 			rep, err := storage.InitVault(context.Background(), storage.InitVaultRequest{
-				Path: path, Remotes: remotes, DryRun: fv.Bool("--dry-run"), Scaffold: reconcile.ScaffoldNewVault,
+				Path: path, Remotes: remotes, Name: fv.Get("--vault-name"), DryRun: fv.Bool("--dry-run"), Scaffold: reconcile.ScaffoldNewVault,
 			})
 			if fv.Bool("--json") && rep != nil {
 				if code := printVaultJSON(rep); code != cli.ExitOK {

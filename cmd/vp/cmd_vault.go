@@ -631,6 +631,7 @@ func cmdVaultStatus() *cli.Command {
 
 			// Human-readable.
 			printVaultRoot(os.Stdout, report.VaultPath)
+			fmt.Printf("Identity: %s\n", formatVaultIdentity(report.ID, report.Name))
 			fmt.Printf("Branch: %s\n", report.Branch)
 			if len(report.Remotes) == 0 {
 				fmt.Println("Remotes: none configured")

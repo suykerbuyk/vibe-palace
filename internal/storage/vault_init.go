@@ -55,6 +55,9 @@ type InitVaultRequest struct {
 	// upstream.
 	Remotes []RecordedRemote
 	DryRun  bool
+	// Name is the new vault's shared name (ADR-018 Decision 1), a slug. Empty
+	// derives it from the directory's basename.
+	Name string
 	// Scaffold creates the vault at dest: reconcile.ScaffoldNewVault, the one
 	// scaffold that stamps the data format. It is passed in because
 	// internal/reconcile imports this package.
@@ -70,6 +73,10 @@ type InitVaultReport struct {
 	Commit   string           `json:"commit,omitempty"`
 	Files    []string         `json:"files,omitempty"`
 	DryRun   bool             `json:"dry_run"`
+	// ID and Name are the identity the new vault was minted with (ADR-018
+	// Decision 1). Empty on a dry run, which creates nothing.
+	ID   string `json:"id,omitempty"`
+	Name string `json:"name,omitempty"`
 	// Resumed is set when this run finished an earlier, interrupted init.
 	Resumed bool `json:"resumed,omitempty"`
 	// PublishedTo are the remotes whose live tip holds the commit.
@@ -114,6 +121,11 @@ func InitVault(ctx context.Context, req InitVaultRequest) (*InitVaultReport, err
 	}
 	if err := initCheckRemotes(req.Remotes); err != nil {
 		return nil, err
+	}
+	if req.Name != "" {
+		if err := surface.ValidateVaultName(req.Name); err != nil {
+			return nil, fmt.Errorf("vault init: %w", err)
+		}
 	}
 	if err := RefuseIfGitDisabled(path, "initialise a new vault"); err != nil {
 		return nil, err
@@ -168,7 +180,7 @@ func initFresh(ctx context.Context, path string, req InitVaultRequest) (*InitVau
 	}
 	m := lifecycleMarker{
 		Command: initMarkerCommand, RunID: "init-" + hex.EncodeToString(runID), Parent: "",
-		Remotes: specs, Rerun: initRerun(path, req.Remotes),
+		Remotes: specs, Rerun: initRerun(path, req.Remotes) + initNameFlag(req.Name),
 	}
 	if err := writeLifecycleMarker(held, m); err != nil {
 		removeNew()
@@ -188,9 +200,12 @@ func initFresh(ctx context.Context, path string, req InitVaultRequest) (*InitVau
 		removeNew()
 		return nil, fmt.Errorf("vault init: the scaffold did not stamp data format %d (got %d, %v)", surface.RequiredDataFormat, f, ferr)
 	}
-	if err := initBornMigrated(path); err != nil {
+	if err := initBornMigrated(path, req.Name); err != nil {
 		removeNew()
 		return nil, fmt.Errorf("vault init: %w", err)
+	}
+	if m, merr := surface.ReadVaultManifest(path); merr == nil {
+		rep.ID, rep.Name = m.ID, m.Name
 	}
 	// The new vault is the vault root.
 	vaultRoot := path
@@ -381,12 +396,31 @@ const initSurfaceStamp = "Audits/.surface"
 // No lock is taken here beyond the caller's: the manifest and stamp writers
 // take none, and ReconcileVaultGitignore takes the .gitignore path's own lock,
 // a different key from the vault-root lock initFresh holds.
-func initBornMigrated(path string) error {
-	m := surface.VaultManifest{
-		Format:       surface.RequiredDataFormat,
-		AuthoredOnly: surface.MarkerDate(time.Now().UTC().Format("2006-01-02")),
+func initBornMigrated(path, name string) error {
+	// Read-modify-write: the scaffold (reconcile.ScaffoldNewVault) already
+	// stamped the format and minted the vault's identity, and a fresh manifest
+	// here would try to drop that id (refused by the immutability guard). The
+	// vault is brand new and unpublished, so its name may still be set to the
+	// requested one.
+	m, err := surface.ReadVaultManifest(path)
+	if err != nil {
+		return fmt.Errorf("read the vault manifest: %w", err)
 	}
-	if err := surface.WriteVaultManifest(path, m); err != nil {
+	m.Format = surface.RequiredDataFormat
+	m.AuthoredOnly = surface.MarkerDate(time.Now().UTC().Format("2006-01-02"))
+	if m.ID == "" {
+		m.ID = surface.NewVaultID()
+	}
+	switch {
+	case name != "":
+		if err := surface.ValidateVaultName(name); err != nil {
+			return err
+		}
+		m.Name = name
+	case m.Name == "":
+		m.Name = surface.DefaultVaultName(path)
+	}
+	if err := surface.WriteNewVaultManifest(path, m); err != nil {
 		return fmt.Errorf("write the migration marker: %w", err)
 	}
 	if err := ReconcileVaultGitignore(path); err != nil {
@@ -405,6 +439,15 @@ func initReport(path string, req InitVaultRequest) *InitVaultReport {
 		Files:  []string{".gitignore", ".vibe-palace/vault.toml", initSurfaceStamp, remotesFile},
 		DryRun: req.DryRun,
 	}
+}
+
+// initNameFlag is the --vault-name flag a printed re-run line carries when the run
+// was given one, so a restarted run mints the same name.
+func initNameFlag(name string) string {
+	if name == "" {
+		return ""
+	}
+	return " --vault-name " + shellQuote(name)
 }
 
 func initRerun(path string, rs []RecordedRemote) string {

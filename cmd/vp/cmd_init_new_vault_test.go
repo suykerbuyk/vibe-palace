@@ -22,6 +22,20 @@ import (
 // hashes that differ between any two repositories, and each .vp-locks file is
 // named by a hash of an absolute path, so two vaults at two paths never share
 // one.
+// stripVaultIdentityLines drops the id and name lines of a vault.toml: every vault
+// has its own id (random) and a name derived from its directory, so two vaults
+// created the same way differ in exactly those lines (ADR-018 Decision 1).
+func stripVaultIdentityLines(b []byte) []byte {
+	var out []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(l, "id = ") || strings.HasPrefix(l, "name = ") {
+			continue
+		}
+		out = append(out, l)
+	}
+	return []byte(strings.Join(out, "\n"))
+}
+
 func vaultShape(t *testing.T, root string) (paths []string, files map[string][]byte) {
 	t.Helper()
 	files = map[string][]byte{}
@@ -45,6 +59,9 @@ func vaultShape(t *testing.T, root string) (paths []string, files map[string][]b
 		b, rerr := os.ReadFile(p)
 		if rerr != nil {
 			return rerr
+		}
+		if rel == ".vibe-palace/vault.toml" {
+			b = stripVaultIdentityLines(b)
 		}
 		files[rel] = b
 		return nil

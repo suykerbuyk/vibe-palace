@@ -397,6 +397,7 @@ func TestVaultFlagSurfaceGatesTheNamedRoot(t *testing.T) {
 		"vault project": {"delete", "vibe-palace", "--discard"},
 		"vault copy":    {"p", "--from", "git@example.invalid:x/src.git", "--dry-run"},
 		"vault rename":  {"old-name", "new-name", "--dry-run"},
+		"vault id":      {"--backfill", "--name", "vault-id-test"},
 	}
 	const gateMsg = "this binary supports MCP surface"
 

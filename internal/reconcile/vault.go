@@ -328,6 +328,14 @@ func (r *VaultReconciler) Apply(_ context.Context, p Plan) (Report, error) {
 				if err := surface.WriteFormat(a.Target, surface.RequiredDataFormat); err != nil {
 					rep.Errors = append(rep.Errors, vaultApplyErr(VaultArtifactFormatStamp, "stamp vault data format", err))
 				}
+				// Born with an identity (ADR-018 Decision 1, the creation-path
+				// reading): a vault this run CREATED gets its id and name once,
+				// here, like the format stamp, never on opening an existing vault.
+				// Non-fatal for the same reason; the vault then reads as id unknown
+				// and `vp vault id` backfills it.
+				if _, err := surface.EnsureVaultIdentity(a.Target, ""); err != nil {
+					rep.Errors = append(rep.Errors, vaultApplyErr(VaultArtifactFormatStamp, "mint the vault identity", err))
+				}
 			}
 			rep.Created++
 		case ActionUpdate:

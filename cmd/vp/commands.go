@@ -260,6 +260,12 @@ func registerAll(reg *cli.Registry, info cli.BuildInfo) {
 	// mutates(): `vault rename` moves a project's footprint, rewrites its stored
 	// identifiers and commits them, so it fail-stops against a newer-binary vault.
 	reg.Register(mutates(cmdVaultRename()))
+	// mutates(): `vault id` is one command with mode flags. Its backfill writes the
+	// vault's surface stamp and manifest and commits them, and the fail-stop is
+	// what keeps an older binary from re-encoding the manifest. Showing the id
+	// writes nothing but shares the registration (a read-only mode that a newer
+	// vault refuses is cheaper than a second command).
+	reg.Register(mutates(cmdVaultID()))
 	reg.Register(cmdVaultStatus())
 	reg.Register(cmdVaultRead())
 	reg.Register(mutates(cmdVaultWrite()))

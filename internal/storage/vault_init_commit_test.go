@@ -18,7 +18,7 @@ import (
 )
 
 // layBornVault writes what init's vault step writes into a vault it created:
-// the canonical .gitignore and the RequiredDataFormat stamp.
+// the canonical .gitignore, the RequiredDataFormat stamp and the vault identity.
 func layBornVault(t *testing.T, dir string) {
 	t.Helper()
 	if err := ReconcileVaultGitignore(dir); err != nil {
@@ -26,6 +26,10 @@ func layBornVault(t *testing.T, dir string) {
 	}
 	if err := surface.WriteFormat(dir, surface.RequiredDataFormat); err != nil {
 		t.Fatalf("WriteFormat: %v", err)
+	}
+	// A born vault carries its identity (ADR-018 Decision 1).
+	if _, err := surface.EnsureVaultIdentity(dir, "born-vault"); err != nil {
+		t.Fatalf("EnsureVaultIdentity: %v", err)
 	}
 }
 

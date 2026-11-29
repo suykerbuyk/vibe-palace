@@ -11,6 +11,7 @@ vaults, and bind a project to a vault on one host:
 | `vp vault project delete` | the vault the projects **leave** | Deletes projects in one published commit that writes their departure records |
 | `vp config bind` | each host | Binds one or more projects to a vault in this host's global config |
 | `vp vault clone --bind` | each other host | Clones a published vault and binds projects to it in one step |
+| `vp vault id` | the host that owns the vault | Shows a vault's id and name, back-fills them onto an existing vault, or regenerates a rehearsal copy's id |
 
 The design and its reasoning are in two ADRs:
 [ADR-012](adr/012-vault-resolution-precedence-and-host-project-bindings.md)
@@ -154,6 +155,58 @@ On success, `init` records the remotes in the tracked
 `.vibe-palace/remotes.toml`, makes one commit on `main`, and pushes it to
 every remote. It is not `vp init`: it onboards no project, touches no
 checkout, and writes no host config.
+
+### `vp vault id`: a vault's identity
+
+A vault carries an immutable **id** (a random UUID v4) and a shared **name** (a slug such as
+`personal` or `quantum`) in `.vibe-palace/vault.toml` ([ADR-018](adr/018-host-vault-registry-and-vault-identity.md)).
+The id is how vp can tell that two paths, or the github and gitlab clones of one vault, are the same
+vault. A vault created by `vp vault init` (`--vault-name NAME`, default the directory's basename) or by
+`vp init` is born with both. A vault created before this release has neither and reads as `id unknown`
+until it is back-filled; everything works meanwhile. This is not a data-format change
+(`RequiredDataFormat` stays 2) and it moves the MCP surface from 11 to 12.
+
+```sh
+vp vault id                                   # show: "id <uuid>, name personal" or "id unknown"
+vp vault status                               # the same, on the Identity: line
+vp vault id --backfill --name personal --dry-run
+# then paste the "To run:" line: it names the vault (--vault) and carries --expect <digest>
+```
+
+**The backfill is an explicit, manual operation, and it has an order.** It writes the surface stamp
+`Audits/.surface` at version 12 FIRST, then the id and name in `vault.toml`, and commits exactly those two
+files as ONE commit, published to every remote. The stamp comes first so that an older `vp` is refused by the
+surface gate before it could run a manifest writer of its own and drop the id (an id alone gates nothing).
+It refuses unless the vault is its own clean git repository, HEAD equals every remote, no lifecycle command
+is unfinished, and no remote already carries an id (it reads each remote's own manifest, so two hosts cannot
+mint two ids). It refuses if `Audits` or `.vibe-palace` is a symbolic link (it would write outside the vault).
+A failed stamp write stops it before the manifest is touched. **A real run requires `--expect <digest>`** from a
+dry run: without it the command refuses. A live vault must have its remotes: a vault with none is refused
+unless `--rehearsal` is passed, which only permits a local commit and is itself refused on a vault that has a
+remote. If `Audits/.surface` is already committed at this surface or higher, the commit is the manifest alone
+(the published stamp already refuses an older binary).
+
+**Rollout order, before the first backfill:** install this release on EVERY host and restart every AI
+harness first. The first write by a v12 binary anywhere raises the floor for every older binary, vault-wide.
+Then back-fill one vault at a time, from one host, in a window. On every other clone, `vp vault pull`.
+
+**Rehearse on a copy.** Make the copy, strip every remote, back-fill it with `--rehearsal` (the commit is
+local):
+
+```sh
+cp -r ~/my-vault ~/scratch/vault-copy
+git -C ~/scratch/vault-copy remote remove origin     # every remote
+vp vault id --backfill --name personal --rehearsal --dry-run --vault ~/scratch/vault-copy
+# then paste the "To run:" line
+```
+
+A copy made with `cp -r` carries the original's id, which would duplicate it. After stripping the remotes,
+give the copy its own: `vp vault id --regenerate --vault ~/scratch/vault-copy`. It refuses while any remote
+is configured, because a published id is the vault's identity.
+
+**Undo.** The backfill prints a `git revert` and one push per remote. Reverting the commit removes the id
+and name and returns `Audits/.surface` to what it held before (both files are in that one commit). Once the
+stamp is reverted an older `vp` is no longer refused, so revert only while no older binary can write.
 
 ### `vp vault copy`: bring projects into this vault
 

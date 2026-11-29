@@ -157,7 +157,14 @@ func TestConfigSyncCommitsTheVaultGitignoreTopUp(t *testing.T) {
 // commit recognises them as vp's (the shared VaultGitignorePatterns).
 func TestConfigSyncCommitsAMigratedVaultsDerivedLines(t *testing.T) {
 	vault, project := cleanGitVault(t)
-	if err := surface.WriteVaultManifest(vault, surface.VaultManifest{Format: surface.RequiredDataFormat, AuthoredOnly: "2026-10-04"}); err != nil {
+	// Read-modify-write: the fixture vault was created with an identity, and the
+	// manifest writer refuses to drop it.
+	m, merr := surface.ReadVaultManifest(vault)
+	if merr != nil {
+		t.Fatal(merr)
+	}
+	m.Format, m.AuthoredOnly = surface.RequiredDataFormat, "2026-10-04"
+	if err := surface.WriteVaultManifest(vault, m); err != nil {
 		t.Fatal(err)
 	}
 	gitIn(t, vault, "add", "--", ".vibe-palace/vault.toml")
