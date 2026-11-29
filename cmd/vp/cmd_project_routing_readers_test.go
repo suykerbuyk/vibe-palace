@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -95,6 +96,9 @@ func readerCases() []readerCase {
 		{"commands list", cmdCommandsList, nil},
 		{"skills list", cmdSkillsList, nil},
 		{"skills show", cmdSkillsShow, []string{"vp-chair-no-such-skill"}},
+		{"archive list", cmdArchiveList, nil},
+		{"archive verify", cmdArchiveVerify, []string{"--all"}},
+		{"archive extract", cmdArchiveExtract, []string{"no-such-session"}},
 	}
 }
 
@@ -282,27 +286,29 @@ func TestGatedWrapper_FailStopsOnTheRoutedRoot(t *testing.T) {
 // Every command that defines --project is classified here. A new one fails the
 // test until it is placed, so it cannot silently keep opening the cwd vault.
 var (
-	// Routed in unit 1 and marked RoutesProject: they must reach the gated wrapper.
-	routedMarked = map[string]bool{
+	// Routed and marked RoutesProject: each must reach the gated wrapper in its Run.
+	// Readers warn on the routed root.
+	routeReaders = map[string]bool{
 		"board": true, "status": true, "search": true, "sessions": true, "effectiveness": true,
 		"friction": true, "trends": true, "inject": true,
 		"commands list": true, "skills list": true, "skills show": true,
+		"archive list": true, "archive verify": true, "archive extract": true,
 	}
-	// Routed by commit 9e85068 through openVaultForProject, not marked: the read
-	// commands warn on the global vault; tasks edit moves in unit 2 with its gate.
-	routedUnmarked = map[string]bool{"tasks": true, "tasks epics": true, "tasks read": true, "tasks edit": true}
-	// Routing and the gate land in unit 2 (archive, absorb, rooms, mempalace).
-	pendingUnit2 = map[string]bool{
-		"archive create": true, "archive list": true, "archive verify": true, "archive extract": true,
-		"archive link": true, "archive repair-manifest": true, "archive backfill": true,
+	// Routed, marked, and MutatesVault: each fail-stops on the ROUTED root and
+	// every wrapper call it reaches passes the literal true.
+	routeMutators = map[string]bool{
+		"archive create": true, "archive link": true, "archive repair-manifest": true,
 		"absorb": true, "audit rooms": true, "discover rooms": true, "tune rooms": true,
-		"migrate mempalace": true,
+		"migrate mempalace": true, "tasks edit": true,
 	}
+	// Routed by commit 9e85068 through openVaultForProject, not marked: they keep
+	// the global warn-only check.
+	routeUnmarked = map[string]bool{"tasks": true, "tasks epics": true, "tasks read": true}
 	// --project is a filter inside an explicit or already-resolved vault, or names
 	// a vault-addressed config slug: deliberately not routed (task rulings 4;
 	// ADR-012 Decision 6).
 	vaultScoped = map[string]bool{
-		"audit task-files": true, "config sync": true, "config upgrade": true, "drain archives": true,
+		"audit task-files": true, "archive backfill": true, "config sync": true, "config upgrade": true, "drain archives": true,
 		"migrate task-preamble": true, "migrate task-status": true, "migrate task-header": true,
 		"migrate task-header-block": true, "migrate task-header-shape": true,
 		"migrate task-header-spacing": true, "migrate task-sections": true, "migrate task-board-fields": true,
@@ -327,22 +333,29 @@ func TestProjectFlagCommands_AreClassified(t *testing.T) {
 		}
 		seen[cmd.Name] = true
 		switch {
-		case routedMarked[cmd.Name]:
+		case routeReaders[cmd.Name]:
 			if !cmd.RoutesProject {
 				t.Errorf("%q must be RoutesProject (it routes and gates its own root)", cmd.Name)
 			}
 			if cmd.MutatesVault {
-				t.Errorf("%q: unit 1 marks read-only commands only; a mutator moves with its routed-root fail-stop", cmd.Name)
+				t.Errorf("%q is classified a read-only routed command but is MutatesVault", cmd.Name)
 			}
-		case routedUnmarked[cmd.Name], pendingUnit2[cmd.Name], vaultScoped[cmd.Name]:
+		case routeMutators[cmd.Name]:
+			if !cmd.RoutesProject {
+				t.Errorf("%q must be RoutesProject (it routes and fail-stops its own root)", cmd.Name)
+			}
+			if !cmd.MutatesVault {
+				t.Errorf("%q is classified a routed mutator but is not MutatesVault", cmd.Name)
+			}
+		case routeUnmarked[cmd.Name], vaultScoped[cmd.Name]:
 			if cmd.RoutesProject {
-				t.Errorf("%q is RoutesProject but is not classified as a unit 1 routed command", cmd.Name)
+				t.Errorf("%q is RoutesProject but is classified as not routed through the gated wrapper", cmd.Name)
 			}
 		default:
 			t.Errorf("%q defines --project and is not classified: route it through openVaultForProjectGated, or add it to vaultScoped with the reason", cmd.Name)
 		}
 	})
-	for _, set := range []map[string]bool{routedMarked, routedUnmarked, pendingUnit2, vaultScoped} {
+	for _, set := range []map[string]bool{routeReaders, routeMutators, routeUnmarked, vaultScoped} {
 		for name := range set {
 			if !seen[name] {
 				t.Errorf("classified command %q no longer defines --project (or is not registered)", name)
@@ -361,7 +374,8 @@ func TestProjectFlagCommands_AreClassified(t *testing.T) {
 //     named calls from it (skills show reaches the wrapper through skillsShowScope);
 //   - the wrapper call's result must be USED: an expression statement, or an
 //     assignment whose targets are all blank, discards the vault and the exit code;
-//   - if the constructor also sets MutatesVault: true, every wrapper call it
+//   - if the constructor sets MutatesVault: true, or is classified a routed
+//     mutator (mutates() wraps at registration, so the literal need not say so), every wrapper call it
 //     reaches must pass the identifier true as `mutating`, so a mutator cannot
 //     be exempt from the global fail-stop and merely warn on its routed root.
 func TestRoutesProject_ConstructorsReachTheGatedWrapper(t *testing.T) {
@@ -483,6 +497,16 @@ func TestRoutesProject_ConstructorsReachTheGatedWrapper(t *testing.T) {
 				return true
 			}
 			marked = append(marked, name)
+			litName := ""
+			for _, el := range lit.Elts {
+				if kv, ok := el.(*ast.KeyValueExpr); ok {
+					if id, ok := kv.Key.(*ast.Ident); ok && id.Name == "Name" {
+						if bl, ok := kv.Value.(*ast.BasicLit); ok {
+							litName, _ = strconv.Unquote(bl.Value)
+						}
+					}
+				}
+			}
 			var run *ast.FuncLit
 			for _, el := range lit.Elts {
 				if kv, ok := el.(*ast.KeyValueExpr); ok {
@@ -503,7 +527,7 @@ func TestRoutesProject_ConstructorsReachTheGatedWrapper(t *testing.T) {
 					continue
 				}
 				used++
-				if keyTrue(lit, "MutatesVault") {
+				if keyTrue(lit, "MutatesVault") || routeMutators[litName] {
 					idx := mutatingArg[c.name]
 					if len(c.call.Args) <= idx || !isTrue(c.call.Args[idx]) {
 						t.Errorf("%s sets MutatesVault but %s (%s) does not pass the identifier true as mutating: it would be exempt from the global fail-stop and only warn on its routed root", name, c.name, fset.Position(c.call.Pos()))
@@ -517,7 +541,7 @@ func TestRoutesProject_ConstructorsReachTheGatedWrapper(t *testing.T) {
 		})
 	}
 	sort.Strings(marked)
-	if len(marked) != len(routedMarked) {
-		t.Errorf("%d constructors set RoutesProject: %v; want %d (the routedMarked set)", len(marked), marked, len(routedMarked))
+	if len(marked) != len(routeReaders)+len(routeMutators) {
+		t.Errorf("%d constructors set RoutesProject: %v; want %d (the routeReaders and routeMutators sets)", len(marked), marked, len(routeReaders)+len(routeMutators))
 	}
 }

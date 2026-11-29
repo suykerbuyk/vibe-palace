@@ -37,10 +37,11 @@ var discoverRoomsFlags = []cli.FlagDef{
 
 func cmdDiscoverRooms() *cli.Command {
 	return &cli.Command{
-		Name:        "discover rooms",
-		Synopsis:    "vp discover rooms [--project P] [--max-samples N] [--export FILE] [--apply] [--estimate]",
-		Description: "Use an LLM to discover new keywords from unclassified content and cross-validate them against all drawers.",
-		Flags:       discoverRoomsFlags,
+		Name:          "discover rooms",
+		RoutesProject: true,
+		Synopsis:      "vp discover rooms [--project P] [--max-samples N] [--export FILE] [--apply] [--estimate]",
+		Description:   "Use an LLM to discover new keywords from unclassified content and cross-validate them against all drawers.",
+		Flags:         discoverRoomsFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp discover rooms --estimate", Comment: "Estimate cost without calling LLM"},
 			{Cmd: "vp discover rooms", Comment: "Run discovery and show proposed keywords"},
@@ -63,10 +64,9 @@ func cmdDiscoverRooms() *cli.Command {
 				return cli.ExitUser
 			}
 
-			vault, err := openProjectVault()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp discover rooms: %v\n", err)
-				return cli.ExitSystem
+			vault, code := openVaultForProjectGated("discover rooms", proj, fv.Get("--project") != "", true)
+			if code != cli.ExitOK {
+				return code
 			}
 
 			cfg, err := vault.LoadConfig(proj)

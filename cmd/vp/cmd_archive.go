@@ -51,10 +51,11 @@ var archiveCreateFlags = []cli.FlagDef{
 
 func cmdArchiveCreate(info cli.BuildInfo) *cli.Command {
 	return &cli.Command{
-		Name:        "archive create",
-		Synopsis:    "vp archive create --session-id ID [--adapter NAME] [--project P] [--source PATH]",
-		Description: "Archive a raw AI session transcript under <vault>/Projects/<slug>/transcripts/ with a provenance manifest.",
-		Flags:       archiveCreateFlags,
+		Name:          "archive create",
+		RoutesProject: true,
+		Synopsis:      "vp archive create --session-id ID [--adapter NAME] [--project P] [--source PATH]",
+		Description:   "Archive a raw AI session transcript under <vault>/Projects/<slug>/transcripts/ with a provenance manifest.",
+		Flags:         archiveCreateFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp archive create --session-id abc123", Comment: "Archive the current project's Claude Code session abc123"},
 			{Cmd: "vp archive create --session-id abc123 -p myapp", Comment: "Archive into a specific project"},
@@ -218,10 +219,11 @@ var archiveListFlags = []cli.FlagDef{
 
 func cmdArchiveList() *cli.Command {
 	return &cli.Command{
-		Name:        "archive list",
-		Synopsis:    "vp archive list [--project P] [--json]",
-		Description: "List archived transcripts for a project (oldest first).",
-		Flags:       archiveListFlags,
+		Name:          "archive list",
+		RoutesProject: true,
+		Synopsis:      "vp archive list [--project P] [--json]",
+		Description:   "List archived transcripts for a project (oldest first).",
+		Flags:         archiveListFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp archive list", Comment: "List archives in the current project"},
 			{Cmd: "vp archive list -p myapp --json", Comment: "Emit JSON for scripting"},
@@ -281,10 +283,11 @@ var archiveVerifyFlags = []cli.FlagDef{
 
 func cmdArchiveVerify() *cli.Command {
 	return &cli.Command{
-		Name:        "archive verify",
-		Synopsis:    "vp archive verify [<path-or-session-id> | --all] [--project P]",
-		Description: "Recompute source_sha256 from the compressed archive and compare against the manifest. Exits nonzero on any mismatch.",
-		Flags:       archiveVerifyFlags,
+		Name:          "archive verify",
+		RoutesProject: true,
+		Synopsis:      "vp archive verify [<path-or-session-id> | --all] [--project P]",
+		Description:   "Recompute source_sha256 from the compressed archive and compare against the manifest. Exits nonzero on any mismatch.",
+		Flags:         archiveVerifyFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp archive verify abc123", Comment: "Verify one archive by session id"},
 			{Cmd: "vp archive verify --all", Comment: "Verify every archive in the current project"},
@@ -377,10 +380,11 @@ var archiveExtractFlags = []cli.FlagDef{
 
 func cmdArchiveExtract() *cli.Command {
 	return &cli.Command{
-		Name:        "archive extract",
-		Synopsis:    "vp archive extract <path-or-session-id> [--to PATH] [--project P]",
-		Description: "Decompress an archived transcript to a file or stdout. Output matches the original pre-compression bytes.",
-		Flags:       archiveExtractFlags,
+		Name:          "archive extract",
+		RoutesProject: true,
+		Synopsis:      "vp archive extract <path-or-session-id> [--to PATH] [--project P]",
+		Description:   "Decompress an archived transcript to a file or stdout. Output matches the original pre-compression bytes.",
+		Flags:         archiveExtractFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp archive extract abc123", Comment: "Decompress to stdout by session id"},
 			{Cmd: "vp archive extract abc123 --to session.jsonl", Comment: "Decompress to a file"},
@@ -530,8 +534,9 @@ var archiveLinkFlags = []cli.FlagDef{
 
 func cmdArchiveLink() *cli.Command {
 	return &cli.Command{
-		Name:     "archive link",
-		Synopsis: "vp archive link SESSION_ID [--project P]",
+		Name:          "archive link",
+		RoutesProject: true,
+		Synopsis:      "vp archive link SESSION_ID [--project P]",
 		Description: "Backfill the note<->transcript link for ONE recoverable session (see `vp archive backfill`). " +
 			"Stamps archive_session_id (provenance: backfilled) onto the session's caller-keyed notes, points their " +
 			"archive: field at the newest stranded manifest, and back-links that manifest to the canonical note. " +
@@ -587,8 +592,9 @@ var archiveRepairFlags = []cli.FlagDef{
 
 func cmdArchiveRepairManifest(info cli.BuildInfo) *cli.Command {
 	return &cli.Command{
-		Name:     "archive repair-manifest",
-		Synopsis: "vp archive repair-manifest [ARCHIVE --adapter NAME --captured-at RFC3339] [--project P] [--json]",
+		Name:          "archive repair-manifest",
+		RoutesProject: true,
+		Synopsis:      "vp archive repair-manifest [ARCHIVE --adapter NAME --captured-at RFC3339] [--project P] [--json]",
 		Description: "Write the missing manifest for ONE orphaned transcript archive (a .jsonl.zst whose capture died before its " +
 			".manifest.json was written), beside the EXISTING archive: the archive is never rewritten and keeps its name and date, " +
 			"so the next `vp vault tidy` sweeps both halves. With no ARCHIVE it lists the orphans (read-only), with each archive's " +
@@ -613,10 +619,12 @@ func cmdArchiveRepairManifest(info cli.BuildInfo) *cli.Command {
 			}
 			pos := fv.Args()
 			if len(pos) == 0 { // listing: read-only
-				vault, err := openProjectVault()
-				if err != nil {
-					fmt.Fprintf(os.Stderr, "vp archive repair-manifest: %v\n", err)
-					return cli.ExitUser
+				// --project here is a FILTER inside the cwd's vault (ruling 4),
+				// not a route. The command is exempt from the global gate, so the
+				// cwd vault is fail-stopped here, as the whole command was before.
+				vault, code := openVaultForProjectGated("archive repair-manifest", "", false, true)
+				if code != cli.ExitOK {
+					return code
 				}
 				orphans, err := archive.ListOrphans(vault.Root, fv.Get("--project"), time.Now())
 				if err != nil {
@@ -697,42 +705,60 @@ func printOrphans(w io.Writer, orphans []archive.Orphan) {
 	fmt.Fprintf(w, "%d orphaned archive(s).\n", len(orphans))
 }
 
-// resolveProjectAndVault is shared by every archive subcommand. Returns
-// the project slug, vault root, and cli.ExitOK or an error exit code.
-func resolveProjectAndVault(projArg, cmdName string) (string, string, int) {
+// archiveProject is the project an archive subcommand names: --project, else
+// the one detected from the working directory. It reports the failure itself.
+func archiveProject(projArg, cmdName string) (string, int) {
 	proj := projArg
 	if proj == "" {
 		proj, _ = project.DetectProject(".")
 	}
 	if proj == "" {
 		fmt.Fprintf(os.Stderr, "vp %s: could not detect project (use --project)\n", cmdName)
-		return "", "", cli.ExitUser
+		return "", cli.ExitUser
 	}
-	vault, err := openProjectVault()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "vp %s: %v\n", cmdName, err)
-		return "", "", cli.ExitUser
+	return proj, cli.ExitOK
+}
+
+// resolveProjectAndVault is shared by the READ archive subcommands (list,
+// verify, extract). Returns the project slug, the root of the vault the project
+// routes to (an explicit --project is routed; the cwd's vault otherwise), and
+// cli.ExitOK or an error exit code. The routed root is surface-warned, not the
+// global vault: these commands are RoutesProject.
+func resolveProjectAndVault(projArg, cmdName string) (string, string, int) {
+	proj, code := archiveProject(projArg, cmdName)
+	if code != cli.ExitOK {
+		return "", "", code
+	}
+	vault, code := openVaultForProjectGated(cmdName, proj, projArg != "", false)
+	if code != cli.ExitOK {
+		return "", "", code
 	}
 	return proj, vault.Root, cli.ExitOK
 }
 
 // resolveProjectForWrite is resolveProjectAndVault for the archive subcommands
-// that WRITE under Projects/<slug>/ (`create`, `link`). A project that departed
-// this vault — renamed, or moved to another vault — is refused with the
-// redirect instead of having its transcripts tree re-created under the old
-// slug. The read subcommands (list, verify, extract) stay on the plain helper:
-// a read of a departed slug finds nothing and writes nothing, exactly as the
-// MCP dispatch seam admits reads. See project.Departed.
+// that WRITE under Projects/<slug>/ (`create`, `link`, `repair-manifest`). The
+// vault is opened FAIL-STOP: the routed root's surface stamp is enforced here,
+// because RoutesProject exempts the command from the global pre-run gate. A
+// project that departed this vault — renamed, or moved to another vault — is
+// refused with the redirect instead of having its transcripts tree re-created
+// under the old slug. The read subcommands (list, verify, extract) use the plain
+// helper: a read of a departed slug finds nothing and writes nothing, exactly as
+// the MCP dispatch seam admits reads. See project.Departed.
 func resolveProjectForWrite(projArg, cmdName string) (string, string, int) {
-	proj, root, code := resolveProjectAndVault(projArg, cmdName)
+	proj, code := archiveProject(projArg, cmdName)
 	if code != cli.ExitOK {
-		return proj, root, code
+		return "", "", code
 	}
-	if err := project.RefuseDeparted(root, proj); err != nil {
+	vault, code := openVaultForProjectGated(cmdName, proj, projArg != "", true)
+	if code != cli.ExitOK {
+		return "", "", code
+	}
+	if err := project.RefuseDeparted(vault.Root, proj); err != nil {
 		fmt.Fprintf(os.Stderr, "vp %s: %v\n", cmdName, err)
 		return "", "", cli.ExitUser
 	}
-	return proj, root, cli.ExitOK
+	return proj, vault.Root, cli.ExitOK
 }
 
 // archiveSignOptsFromVault reads the `[archive]` section of the

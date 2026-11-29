@@ -5,11 +5,13 @@ package check
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -855,18 +857,25 @@ func manifestCount(t *testing.T, vaultRoot, slug string) int {
 	return n
 }
 
-// T11b: the emitted command recovers the rollout into the vault the WORKING
-// DIRECTORY resolves to — and into no other.
+// T11b: the emitted command recovers the rollout into the vault that HOLDS the
+// project it names — from the project's own checkout or from any other — and into
+// no other vault.
 //
-// 🔴 BOTH ARMS, AND THE POSITIVE ONE FIRST. An earlier draft asserted only that
-// the command does not write into the audited vault when run from elsewhere,
-// which a command that dies at exit 127 satisfies trivially — a vacuous
-// assertion dressed as a guard. Arm 1 is what proves the command works at all;
-// arm 2 is what proves the cwd requirement in its comment is real.
+// The command names the project (the row reports it), and a named project is
+// routed to its own vault whatever the working directory (ADR-012, the
+// 2026-11-28 amendment). Before that, the archiver took its vault from the
+// working directory alone, and this test asserted the opposite for the wrong
+// cwd: that nothing reached the audited vault.
 //
-// 🔴 The two checkouts must resolve to DIFFERENT vaults, or Getwd and the
-// recorded cwd coincide and the location bug is invisible.
-func TestCodexOrphanRemedyRecoversIntoTheCwdsVaultAndNoOther(t *testing.T) {
+// 🔴 BOTH ARMS, AND THE POSITIVE ONE MUST ACTUALLY WRITE. An assertion that only
+// says "nothing landed somewhere" is satisfied by a command that dies at exit
+// 127, a vacuous assertion dressed as a guard. Each arm therefore asserts the
+// manifest count in the audited vault went UP by exactly one, and compares a
+// content digest of the OTHER vault before and after.
+//
+// 🔴 The two checkouts must resolve to DIFFERENT vaults, or the working
+// directory and the project's vault coincide and the routing is invisible.
+func TestCodexOrphanRemedyRecoversIntoTheProjectsVaultFromAnyCwdAndNoOther(t *testing.T) {
 	f := newOrphanFixture(t)
 	f.writeHostConfig(map[string]string{"away": f.otherVault})
 	here := f.checkout("work", "demo")          // resolves to f.vault (global vault_path)
@@ -874,13 +883,25 @@ func TestCodexOrphanRemedyRecoversIntoTheCwdsVaultAndNoOther(t *testing.T) {
 	f.initProject(f.vault, "demo")
 	f.initProject(f.otherVault, "away")
 	f.rollout("recover-1", map[string]any{"id": "recover-1", "session_id": "recover-1", "cwd": here})
+	f.rollout("recover-2", map[string]any{"id": "recover-2", "session_id": "recover-2", "cwd": here})
 
 	// 🔴 THE COMMAND IS BUILT FROM THE FIELDS THE ROW REPORTS, which is the
 	// point now that the row no longer prints a block: if those three facts are
-	// not enough to recover the session, the row is not actionable.
-	key, slug, rollout := orphanFields(t, f.run())
-	remedy := "vp archive create --adapter codex-raw --session-id " + key +
-		" --source " + rollout + " -p " + slug
+	// not enough to recover the session, the row is not actionable. Two sessions,
+	// so each arm archives its own and neither can be credited with the other's
+	// write (a second `archive create` of the same session is a skip).
+	var remedies []string
+	for _, d := range f.run().Details {
+		if !strings.HasPrefix(d, "ORPHAN ") {
+			continue
+		}
+		key, slug, rollout := orphanFields(t, Result{Details: []string{d}})
+		remedies = append(remedies, "vp archive create --adapter codex-raw --session-id "+key+
+			" --source "+rollout+" -p "+slug)
+	}
+	if len(remedies) != 2 {
+		t.Fatalf("want 2 orphans to recover, got %d", len(remedies))
+	}
 	vp := buildVP(t)
 	// The emitted text says `vp`; put the built binary first on PATH so the
 	// text runs EXACTLY as printed rather than being rewritten by the test.
@@ -891,36 +912,73 @@ func TestCodexOrphanRemedyRecoversIntoTheCwdsVaultAndNoOther(t *testing.T) {
 		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	before := manifestCount(t, f.vault, "demo")
+	otherBefore := vaultDigest(t, f.otherVault)
 
-	// --- ARM 2 FIRST, so arm 1 cannot be credited with its write. ---
-	wrong := exec.Command("/bin/sh", "-c", remedy)
+	// --- ARM 2 FIRST: from a checkout in ANOTHER vault. The named project routes
+	// to its own vault, so the archive lands there and the cwd's vault is untouched.
+	wrong := exec.Command("/bin/sh", "-c", remedies[0])
 	wrong.Dir = elsewhere
 	wrong.Env = env
 	wrongOut, wrongErr := wrong.CombinedOutput()
-	if n := manifestCount(t, f.vault, "demo"); n != before {
-		t.Fatalf("running the remedy from %s wrote into the audited vault (%d -> %d manifests); "+
-			"vp archive create takes its vault from os.Getwd(), so the cwd requirement in the emitted comment is load-bearing\noutput: %s",
-			elsewhere, before, n, wrongOut)
+	if wrongErr != nil {
+		t.Fatalf("the emitted remedy FAILED from another vault's checkout %s: %v\noutput: %s\ncommand:\n%s", elsewhere, wrongErr, wrongOut, remedies[0])
 	}
-	t.Logf("arm 2 (wrong cwd): err=%v output=%s", wrongErr, strings.TrimSpace(string(wrongOut)))
+	if n := manifestCount(t, f.vault, "demo"); n != before+1 {
+		t.Fatalf("run from %s the remedy did not archive into the project's vault (%d -> %d manifests)\noutput: %s", elsewhere, before, n, wrongOut)
+	}
+	if d := vaultDigest(t, f.otherVault); d != otherBefore {
+		t.Fatalf("run from %s the remedy changed the cwd's vault, which does not hold the project\nbefore:\n%s\nafter:\n%s\noutput: %s", elsewhere, otherBefore, d, wrongOut)
+	}
 
-	// --- ARM 1: the positive outcome. ---
-	right := exec.Command("/bin/sh", "-c", remedy)
+	// --- ARM 1: from the project's own checkout. ---
+	right := exec.Command("/bin/sh", "-c", remedies[1])
 	right.Dir = here
 	right.Env = env
 	if out, err := right.CombinedOutput(); err != nil {
-		t.Fatalf("the emitted remedy FAILED from the correct directory: %v\noutput: %s\ncommand:\n%s", err, out, remedy)
+		t.Fatalf("the emitted remedy FAILED from the project's own directory: %v\noutput: %s\ncommand:\n%s", err, out, remedies[1])
 	}
-	if n := manifestCount(t, f.vault, "demo"); n != before+1 {
-		t.Fatalf("the remedy did not archive into the audited vault (%d -> %d manifests)\ncommand:\n%s", before, n, remedy)
+	if n := manifestCount(t, f.vault, "demo"); n != before+2 {
+		t.Fatalf("the remedy did not archive into the audited vault (%d -> %d manifests)\ncommand:\n%s", before, n, remedies[1])
 	}
-	if n := manifestCount(t, f.otherVault, "demo"); n != 0 {
-		t.Fatalf("the remedy also wrote %d manifest(s) into the other vault", n)
+	if vaultDigest(t, f.otherVault) != otherBefore {
+		t.Fatal("the remedy also wrote into the other vault")
 	}
-	// And the check now agrees: the session is archived.
+	// And the check now agrees: both sessions are archived.
 	if got := orphanKeys(f.run()); len(got) != 0 {
 		t.Fatalf("after recovery the row still reports %v; the recovery and the join disagree", got)
 	}
+}
+
+// vaultDigest is a content digest of every regular file under root: its path and
+// the SHA-256 of its contents, so a same-size rewrite shows. Directories are not
+// recorded, and palace/.local is skipped: every vp command attaches its log there
+// (initLogging, which leaves an empty palace/ directory) in the vault its cwd
+// resolves to. That host-local, gitignored tree is not vault content.
+func vaultDigest(t *testing.T, root string) string {
+	t.Helper()
+	var lines []string
+	err := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, p)
+		if rel == filepath.Join("palace", ".local") {
+			return filepath.SkipDir
+		}
+		if info.Mode().IsRegular() {
+			data, rerr := os.ReadFile(p)
+			if rerr != nil {
+				return rerr
+			}
+			lines = append(lines, fmt.Sprintf("f %s %x", rel, sha256.Sum256(data)))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n")
 }
 
 // P1: a rollout whose session_meta carries no cwd is UNKNOWN, never an orphan.

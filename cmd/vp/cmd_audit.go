@@ -44,10 +44,11 @@ var auditRoomsFlags = []cli.FlagDef{
 
 func cmdAuditRooms() *cli.Command {
 	return &cli.Command{
-		Name:        "audit rooms",
-		Synopsis:    "vp audit rooms [--project P] [--export FILE] [--dry-run] [--apply] [--verbose]",
-		Description: "Scan all drawers and report on classification quality. Detects mismatches, borderline classifications, and dead keywords. --apply relabels room metadata in the host-local chunk store (available only after the vault migration) and writes nothing tracked; a `vp index rebuild` re-runs the classifier and drops the relabel.",
-		Flags:       auditRoomsFlags,
+		Name:          "audit rooms",
+		RoutesProject: true,
+		Synopsis:      "vp audit rooms [--project P] [--export FILE] [--dry-run] [--apply] [--verbose]",
+		Description:   "Scan all drawers and report on classification quality. Detects mismatches, borderline classifications, and dead keywords. --apply relabels room metadata in the host-local chunk store (available only after the vault migration) and writes nothing tracked; a `vp index rebuild` re-runs the classifier and drops the relabel.",
+		Flags:         auditRoomsFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp audit rooms", Comment: "Audit current project"},
 			{Cmd: "vp audit rooms --dry-run", Comment: "Preview reclassification"},
@@ -70,10 +71,9 @@ func cmdAuditRooms() *cli.Command {
 				return cli.ExitUser
 			}
 
-			vault, err := openProjectVault()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp audit rooms: %v\n", err)
-				return cli.ExitSystem
+			vault, code := openVaultForProjectGated("audit rooms", proj, fv.Get("--project") != "", true)
+			if code != cli.ExitOK {
+				return code
 			}
 
 			cfg, err := vault.LoadConfig(proj)

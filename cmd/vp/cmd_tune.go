@@ -38,10 +38,11 @@ var tuneRoomsFlags = []cli.FlagDef{
 
 func cmdTuneRooms() *cli.Command {
 	return &cli.Command{
-		Name:        "tune rooms",
-		Synopsis:    "vp tune rooms [--project P] [--max-samples N] [--export FILE] [--apply] [--estimate] [--verbose]",
-		Description: "Use an LLM offline to evaluate classification quality and propose weight adjustments.",
-		Flags:       tuneRoomsFlags,
+		Name:          "tune rooms",
+		RoutesProject: true,
+		Synopsis:      "vp tune rooms [--project P] [--max-samples N] [--export FILE] [--apply] [--estimate] [--verbose]",
+		Description:   "Use an LLM offline to evaluate classification quality and propose weight adjustments.",
+		Flags:         tuneRoomsFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp tune rooms --estimate", Comment: "Estimate cost without calling LLM"},
 			{Cmd: "vp tune rooms", Comment: "Run tuning and show proposed changes"},
@@ -64,10 +65,9 @@ func cmdTuneRooms() *cli.Command {
 				return cli.ExitUser
 			}
 
-			vault, err := openProjectVault()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp tune rooms: %v\n", err)
-				return cli.ExitSystem
+			vault, code := openVaultForProjectGated("tune rooms", proj, fv.Get("--project") != "", true)
+			if code != cli.ExitOK {
+				return code
 			}
 
 			cfg, err := vault.LoadConfig(proj)

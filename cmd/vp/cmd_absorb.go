@@ -25,10 +25,11 @@ var absorbFlags = []cli.FlagDef{
 
 func cmdAbsorb() *cli.Command {
 	return &cli.Command{
-		Name:        "absorb",
-		Synopsis:    "vp absorb [--dry-run] [--yes] [--project SLUG] [--project-root PATH] [--no-stage]",
-		Description: "Migrate legacy agent-context files (CLAUDE.md, AGENTS.md, .cursorrules, .rules, copilot instructions) into the palace vault. Sections are routed to resume/workflow/knowledge/doc files; resume-bound content is queued for manual merge. Source files are rewritten down to preamble + managed block, with backups under .vibe-palace/. Use --yes to accept every proposed route non-interactively; during interactive use, press A at any prompt to accept the rest.",
-		Flags:       absorbFlags,
+		Name:          "absorb",
+		RoutesProject: true,
+		Synopsis:      "vp absorb [--dry-run] [--yes] [--project SLUG] [--project-root PATH] [--no-stage]",
+		Description:   "Migrate legacy agent-context files (CLAUDE.md, AGENTS.md, .cursorrules, .rules, copilot instructions) into the palace vault. Sections are routed to resume/workflow/knowledge/doc files; resume-bound content is queued for manual merge. Source files are rewritten down to preamble + managed block, with backups under .vibe-palace/. Use --yes to accept every proposed route non-interactively; during interactive use, press A at any prompt to accept the rest.",
+		Flags:         absorbFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp absorb --dry-run", Comment: "Preview the routing plan"},
 			{Cmd: "vp absorb", Comment: "Interactive absorption (per-section prompt)"},
@@ -87,10 +88,9 @@ func runAbsorb(opts absorbOpts) int {
 		slug = detected
 	}
 
-	vault, err := openProjectVault()
-	if err != nil {
-		fmt.Fprintf(opts.Stderr, "vp absorb: %v\n", err)
-		return cli.ExitUser
+	vault, code := openVaultForProjectGated("absorb", slug, opts.Project != "", true)
+	if code != cli.ExitOK {
+		return code
 	}
 
 	// Refuse to scaffold a phantom vault project from an unmanaged directory:

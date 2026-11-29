@@ -271,8 +271,9 @@ var migrateMemPalaceFlags = []cli.FlagDef{
 
 func cmdMigrateMemPalace() *cli.Command {
 	return &cli.Command{
-		Name:     "migrate mempalace",
-		Synopsis: "vp migrate mempalace --export-path PATH --project SLUG [--dry-run]",
+		Name:          "migrate mempalace",
+		RoutesProject: true,
+		Synopsis:      "vp migrate mempalace --export-path PATH --project SLUG [--dry-run]",
 		Description: "Import a MemPalace JSON export into an existing project's host-local index, " +
 			"as ledgered import batches: its drawers, entities and triples are written to this host only, " +
 			"never to the tracked vault, so no other host will have them. Keep the export file: an index " +
@@ -313,9 +314,16 @@ func cmdMigrateMemPalace() *cli.Command {
 				return cli.ExitUser
 			}
 
-			dest, cfg, err := openMigrateDestination()
+			// The destination is the vault the named project routes to (an
+			// existing project of that vault), not the cwd's. Fail-stopped on that
+			// root: the command is exempt from the global pre-run gate.
+			dest, code := openVaultForProjectGated("migrate mempalace", project, true, true)
+			if code != cli.ExitOK {
+				return code
+			}
+			cfg, err := dest.LoadConfig("")
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp migrate: %v\n", err)
+				fmt.Fprintf(os.Stderr, "vp migrate mempalace: load config: %v\n", err)
 				return cli.ExitUser
 			}
 			// The project must already exist: a slug in neither tree is not

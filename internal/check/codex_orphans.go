@@ -452,16 +452,21 @@ func orphanLine(o orphan) string {
 // broken one, and TestCodexOrphanRowPrintsNoCommandTheRendererWouldMangle
 // asserts that against the real rendered lines.
 //
-// The working-directory sentence is load-bearing and is the reason this note
-// exists at all: the archiver takes its vault from os.Getwd() via
-// openProjectVault, never from a flag, so the same invocation run from the
-// wrong checkout writes a correct archive into the WRONG vault — which the next
-// run of this check would then read as captured.
+// The project sentence is load-bearing and is the reason this note exists at
+// all. With the project NAMED (the command's project flag), the archiver routes
+// it to the vault that holds it, from any working directory (ADR-012, the
+// 2026-11-28 amendment), so the recovery cannot land in a different vault. Only
+// when the project is OMITTED does the archiver fall back to the working
+// directory's project in the working directory's vault, and the same invocation
+// run from the wrong checkout then writes a correct archive into the WRONG vault
+// — which the next run of this check would read as captured. The rows always
+// give the project, so the note tells the operator to name it.
 const codexOrphanRecoveryNote = "Each ORPHAN line above carries the three inputs needed to re-archive that " +
-	"session: its id, its project, and its rollout path. Re-archive with the codex-raw adapter, " +
-	"and run it from a checkout that resolves to this vault — the archiver takes the vault from " +
-	"the working directory and not from a flag, so the same command run elsewhere files the " +
-	"transcript in the wrong vault. For the same fields unwrapped, run this check with JSON output: " +
+	"session: its id, its project, and its rollout path. Re-archive with the codex-raw adapter and " +
+	"name the project, as the line gives it: a named project is filed in the vault that holds it, " +
+	"from any working directory. Leave the project out and the archiver takes both the project " +
+	"and the vault from the working directory, so run it from a checkout of this project then. " +
+	"For the same fields unwrapped, run this check with JSON output: " +
 	"vp check --check codex-orphans --json"
 
 func sortedSlugs(m map[string]bool) []string {

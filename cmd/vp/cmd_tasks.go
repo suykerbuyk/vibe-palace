@@ -586,8 +586,9 @@ var tasksEditFlags = []cli.FlagDef{
 
 func cmdTasksEdit() *cli.Command {
 	return &cli.Command{
-		Name:     "tasks edit",
-		Synopsis: "vp tasks edit <slug> [--project P]",
+		Name:          "tasks edit",
+		RoutesProject: true,
+		Synopsis:      "vp tasks edit <slug> [--project P]",
 		Description: "Open a task's whole file in $VISUAL (else $EDITOR) and write the result " +
 			"back under lock, validated as a whole. Refuses archived (done/cancelled) tasks — " +
 			"their body is history. Refuses a body that changes a HEADER field (title, Status, " +
@@ -618,10 +619,9 @@ func cmdTasksEdit() *cli.Command {
 				fmt.Fprintln(os.Stderr, "vp tasks edit: could not detect project (use --project)")
 				return cli.ExitUser
 			}
-			vault, err := openVaultForProject(proj, fv.Get("--project") != "")
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp tasks edit: %v\n", err)
-				return cli.ExitUser
+			vault, code := openVaultForProjectGated("tasks edit", proj, fv.Get("--project") != "", true)
+			if code != cli.ExitOK {
+				return code
 			}
 			return runTasksEdit(vault, proj, pos[0], os.Stdout, os.Stderr)
 		},
