@@ -21,8 +21,9 @@ var boardFlags = []cli.FlagDef{
 
 func cmdBoard() *cli.Command {
 	return &cli.Command{
-		Name:     "board",
-		Synopsis: "vp board [--project P] [--json]",
+		Name:          "board",
+		RoutesProject: true,
+		Synopsis:      "vp board [--project P] [--json]",
 		Description: "Render a chronological Active/Icebox/History report: every open epic and " +
 			"standalone task with its own creation date and its children's dates, the icebox " +
 			"(always shown, never hidden), then everything completed, most-recent-first. " +
@@ -45,10 +46,9 @@ func cmdBoard() *cli.Command {
 				fmt.Fprintln(os.Stderr, "vp board: could not detect project (use --project)")
 				return cli.ExitUser
 			}
-			vault, err := openProjectVault()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp board: %v\n", err)
-				return cli.ExitUser
+			vault, code := openVaultForProjectGated("board", proj, fv.Get("--project") != "", false)
+			if code != cli.ExitOK {
+				return code
 			}
 			return runBoard(vault, proj, fv.Bool("--json"), os.Stdout)
 		},

@@ -16,6 +16,7 @@ import (
 	"github.com/suykerbuyk/vibe-palace/internal/cli"
 	"github.com/suykerbuyk/vibe-palace/internal/commands"
 	vpctx "github.com/suykerbuyk/vibe-palace/internal/context"
+	"github.com/suykerbuyk/vibe-palace/internal/surface"
 )
 
 // cmdSkills is the top-level dispatcher for `vp skills ...`. It mirrors
@@ -41,10 +42,11 @@ var skillsListFlags = []cli.FlagDef{
 // all five precedence tiers; we simply render the same Summary shape.
 func cmdSkillsList() *cli.Command {
 	return &cli.Command{
-		Name:        "skills list",
-		Synopsis:    "vp skills list [--json] [--project SLUG [--wing SLUG [--room SLUG]]]",
-		Description: "List every directory-form skill visible to this project, with the precedence tier that provides SKILL.md. Mirrors vp_list_skills.",
-		Flags:       skillsListFlags,
+		Name:          "skills list",
+		RoutesProject: true,
+		Synopsis:      "vp skills list [--json] [--project SLUG [--wing SLUG [--room SLUG]]]",
+		Description:   "List every directory-form skill visible to this project, with the precedence tier that provides SKILL.md. Mirrors vp_list_skills.",
+		Flags:         skillsListFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp skills list", Comment: "List skills using embedded + vault tiers"},
 			{Cmd: "vp skills list --json", Comment: "Emit JSON for scripts"},
@@ -57,10 +59,9 @@ func cmdSkillsList() *cli.Command {
 				return cli.ExitUser
 			}
 
-			vault, err := openProjectVault()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp skills list: %v\n", err)
-				return cli.ExitUser
+			vault, code := openVaultForProjectGated("skills list", fv.Get("--project"), fv.Get("--project") != "", false)
+			if code != cli.ExitOK {
+				return code
 			}
 			resolver := vpctx.NewResolver(vault.Root)
 
@@ -129,10 +130,11 @@ var skillsShowFlags = []cli.FlagDef{
 // vp_get_skill_section tool byte-for-byte.
 func cmdSkillsShow() *cli.Command {
 	return &cli.Command{
-		Name:        "skills show",
-		Synopsis:    "vp skills show <name> [--section NAME] [--project SLUG [--wing SLUG [--room SLUG]] | --no-project]",
-		Description: "Print the SKILL.md body for the named skill along with its reference list. With --section, print just that reference's body. Without --project it resolves the project detected from the working directory, exactly as vp_skill does, so run from a project directory it serves the same tier vp_skill would; --no-project skips that tier. With no vault configured it prints the built-in skill.",
-		Flags:       skillsShowFlags,
+		Name:          "skills show",
+		RoutesProject: true,
+		Synopsis:      "vp skills show <name> [--section NAME] [--project SLUG [--wing SLUG [--room SLUG]] | --no-project]",
+		Description:   "Print the SKILL.md body for the named skill along with its reference list. With --section, print just that reference's body. Without --project it resolves the project detected from the working directory, exactly as vp_skill does, so run from a project directory it serves the same tier vp_skill would; --no-project skips that tier. With no vault configured it prints the built-in skill.",
+		Flags:         skillsShowFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp skills show startup-analyst", Comment: "Show SKILL.md + references list"},
 			{Cmd: "vp skills show startup-analyst --section capex-opex", Comment: "Show a single reference body"},
@@ -215,6 +217,18 @@ func skillsShowScope(cwd, project string, noProject bool, wing, room string) (re
 			return nil, "", "vp skills show: no vault configured, so --project, --wing and --room have no tier to read; run without them to see the built-in skill", cli.ExitUser
 		}
 		return vpctx.NewResolver(""), "", skillsShowNoVaultNote, cli.ExitOK
+	}
+	// An explicit --project reads that project's override tier, which lives in
+	// the vault the project routes to (Projects/<slug>/skills), not necessarily
+	// the cwd's. Implicit detection stays on the cwd's vault. Either way the
+	// vault is gated here, once, because RoutesProject exempts the global gate.
+	if project != "" {
+		vault, _, code = openVaultForProjectGatedAt(cwd, "skills show", project, true, false)
+		if code != cli.ExitOK {
+			return nil, "", "", code
+		}
+	} else {
+		surface.EnforceWarnOnly(vault.Root)
 	}
 	switch {
 	case noProject:

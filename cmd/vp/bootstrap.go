@@ -12,12 +12,14 @@ import (
 	"strings"
 
 	"github.com/suykerbuyk/vibe-palace/internal/apperr"
+	"github.com/suykerbuyk/vibe-palace/internal/cli"
 	vpctx "github.com/suykerbuyk/vibe-palace/internal/context"
 	"github.com/suykerbuyk/vibe-palace/internal/detachlaunch"
 	"github.com/suykerbuyk/vibe-palace/internal/embedder"
 	mcpkg "github.com/suykerbuyk/vibe-palace/internal/mcp"
 	"github.com/suykerbuyk/vibe-palace/internal/search"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
+	"github.com/suykerbuyk/vibe-palace/internal/surface"
 	"github.com/suykerbuyk/vibe-palace/internal/tools"
 	"github.com/suykerbuyk/vibe-palace/internal/vaultstack"
 	"github.com/suykerbuyk/vibe-palace/internal/vplog"
@@ -63,22 +65,74 @@ func openVaultForProject(slug string, explicit bool) (*storage.Vault, error) {
 // The cwd is resolved ONCE: that Resolution supplies both the startup root and
 // the origin recorded in the routing snapshot.
 func openVaultForProjectAt(cwd, slug string, explicit bool) (*storage.Vault, error) {
+	v, _, err := openVaultForProjectResolved(cwd, slug, explicit)
+	return v, err
+}
+
+// openVaultForProjectResolved is openVaultForProjectAt that also returns the
+// Resolution the command acted on, for a command that reports where its vault
+// came from (`vp status`). When the project routed to a vault other than the
+// cwd's, Path is the routed root and Source says so; the cwd resolution's
+// warnings are kept. Otherwise it is the cwd's Resolution unchanged.
+func openVaultForProjectResolved(cwd, slug string, explicit bool) (*storage.Vault, storage.Resolution, error) {
 	res, err := storage.ResolveVaultBinding(cwd)
 	if err != nil {
-		return nil, err
+		return nil, storage.Resolution{}, err
 	}
 	if !explicit || slug == "" {
-		return storage.NewVault(res.Path), nil
+		return storage.NewVault(res.Path), res, nil
 	}
 	snap, err := startupRoutingSnapshot(context.Background(), res)
 	if err != nil {
-		return nil, fmt.Errorf("route project %q: %w", slug, err)
+		return nil, storage.Resolution{}, fmt.Errorf("route project %q: %w", slug, err)
 	}
 	root, err := storage.RouteSlug(slug, res.Path, snap)
 	if err != nil {
-		return nil, err
+		return nil, storage.Resolution{}, err
 	}
-	return storage.NewVault(root), nil
+	if root != res.Path {
+		res.Path = root
+		res.Source = "routed by --project " + slug
+	}
+	return storage.NewVault(root), res, nil
+}
+
+// openVaultForProjectGated is the one entry for a command marked
+// cli.Command.RoutesProject. surfaceGate exempts such a command from the
+// global-vault check because that vault is not the one the command acts on; this
+// opens the project's vault (openVaultForProject's routing) and gates THAT root:
+// surface.EnforceFailStop when mutating, surface.EnforceWarnOnly otherwise.
+//
+// The exemption is unconditional, so every path of a RoutesProject command must
+// come through here, including the one with no --project. It prints its own
+// errors, prefixed "vp <cmdName>:", and returns the exit code to return:
+// cli.ExitOK with a vault, else a non-zero code and a nil vault.
+func openVaultForProjectGated(cmdName, slug string, explicit, mutating bool) (*storage.Vault, int) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "vp %s: get working directory: %v\n", cmdName, err)
+		return nil, cli.ExitUser
+	}
+	v, _, code := openVaultForProjectGatedAt(cwd, cmdName, slug, explicit, mutating)
+	return v, code
+}
+
+// openVaultForProjectGatedAt is openVaultForProjectGated with the working
+// directory given, returning the Resolution as openVaultForProjectResolved does.
+func openVaultForProjectGatedAt(cwd, cmdName, slug string, explicit, mutating bool) (*storage.Vault, storage.Resolution, int) {
+	v, res, err := openVaultForProjectResolved(cwd, slug, explicit)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "vp %s: %v\n", cmdName, err)
+		return nil, storage.Resolution{}, cli.ExitUser
+	}
+	if mutating {
+		if code := enforceSurfaceOnRoot(v.Root); code != cli.ExitOK {
+			return nil, storage.Resolution{}, code
+		}
+	} else {
+		surface.EnforceWarnOnly(v.Root)
+	}
+	return v, res, cli.ExitOK
 }
 
 // serverStack holds the full MCP server stack. Callers must defer close().

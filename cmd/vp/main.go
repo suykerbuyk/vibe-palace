@@ -130,6 +130,11 @@ func surfaceGate(cmd *cli.Command) int {
 	if cmd.Name == "hook" || cmd.Name == "codex hook session-end" {
 		return cli.ExitOK
 	}
+	// A RoutesProject command gates the vault its --project routes to, itself
+	// (openVaultForProjectGated). The global vault is the wrong one to check.
+	if cmd.RoutesProject {
+		return cli.ExitOK
+	}
 	root, err := vaultRoot()
 	if err != nil {
 		return cli.ExitOK

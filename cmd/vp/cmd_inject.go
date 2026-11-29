@@ -22,10 +22,11 @@ var injectFlags = []cli.FlagDef{
 
 func cmdInject() *cli.Command {
 	return &cli.Command{
-		Name:        "inject",
-		Synopsis:    "vp inject [--project P]",
-		Description: "Output bootstrap context as JSON for AI consumption. Provides sessions, tasks, decisions, and friction data in a structured format.",
-		Flags:       injectFlags,
+		Name:          "inject",
+		RoutesProject: true,
+		Synopsis:      "vp inject [--project P]",
+		Description:   "Output bootstrap context as JSON for AI consumption. Provides sessions, tasks, decisions, and friction data in a structured format.",
+		Flags:         injectFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp inject", Comment: "Output context for the current project"},
 			{Cmd: "vp inject -p myapp", Comment: "Output context for a named project"},
@@ -46,10 +47,9 @@ func cmdInject() *cli.Command {
 				return cli.ExitUser
 			}
 
-			vault, err := openProjectVault()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp inject: %v\n", err)
-				return cli.ExitUser
+			vault, code := openVaultForProjectGated("inject", proj, fv.Get("--project") != "", false)
+			if code != cli.ExitOK {
+				return code
 			}
 
 			return runInject(vault, proj, os.Stdout)

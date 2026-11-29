@@ -26,10 +26,11 @@ var sessionsFlags = []cli.FlagDef{
 
 func cmdSessions() *cli.Command {
 	return &cli.Command{
-		Name:        "sessions",
-		Synopsis:    "vp sessions [--project P] [--last N] [--json]",
-		Description: "List recent sessions for a project. Sessions are captured work units with summaries, tags, and friction scores.",
-		Flags:       sessionsFlags,
+		Name:          "sessions",
+		RoutesProject: true,
+		Synopsis:      "vp sessions [--project P] [--last N] [--json]",
+		Description:   "List recent sessions for a project. Sessions are captured work units with summaries, tags, and friction scores.",
+		Flags:         sessionsFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp sessions", Comment: "List recent sessions for the current project"},
 			{Cmd: "vp sessions -p myapp --last 5 --json", Comment: "Show last 5 sessions as JSON"},
@@ -57,10 +58,9 @@ func cmdSessions() *cli.Command {
 				limit = 10
 			}
 
-			vault, err := openProjectVault()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp sessions: %v\n", err)
-				return cli.ExitUser
+			vault, code := openVaultForProjectGated("sessions", proj, fv.Get("--project") != "", false)
+			if code != cli.ExitOK {
+				return code
 			}
 
 			return runSessions(vault, proj, sessionsQuery{

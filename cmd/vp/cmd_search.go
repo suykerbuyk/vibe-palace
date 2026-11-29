@@ -32,8 +32,9 @@ var searchFlags = []cli.FlagDef{
 
 func cmdSearch() *cli.Command {
 	return &cli.Command{
-		Name:     "search",
-		Synopsis: "vp search <query> [flags]",
+		Name:          "search",
+		RoutesProject: true,
+		Synopsis:      "vp search <query> [flags]",
 		Description: "Semantic search across palace content. The project — named by --project or " +
 			"detected from the current directory — must exist in the vault (a Projects/<slug>/ " +
 			"directory or a palace store); an unknown or malformed project exits 1 before the " +
@@ -67,10 +68,9 @@ func cmdSearch() *cli.Command {
 				return cli.ExitUser
 			}
 
-			vault, err := openProjectVault()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp search: %v\n", err)
-				return cli.ExitUser
+			vault, code := openVaultForProjectGated("search", proj, fv.Get("--project") != "", false)
+			if code != cli.ExitOK {
+				return code
 			}
 
 			cfg, err := vault.LoadConfig("")

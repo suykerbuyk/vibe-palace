@@ -31,10 +31,11 @@ type trendsResult struct {
 
 func cmdTrends() *cli.Command {
 	return &cli.Command{
-		Name:        "trends",
-		Synopsis:    "vp trends [--project P] [--json]",
-		Description: "Show friction trends for a project: rolling 7/30/90-day friction windows, the correction-density series over time, and friction deltas across model-change boundaries.",
-		Flags:       trendsFlags,
+		Name:          "trends",
+		RoutesProject: true,
+		Synopsis:      "vp trends [--project P] [--json]",
+		Description:   "Show friction trends for a project: rolling 7/30/90-day friction windows, the correction-density series over time, and friction deltas across model-change boundaries.",
+		Flags:         trendsFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp trends", Comment: "Friction windows, correction density, and model regressions"},
 			{Cmd: "vp trends -p myapp --json", Comment: "Trend data as JSON"},
@@ -55,10 +56,9 @@ func cmdTrends() *cli.Command {
 				return cli.ExitUser
 			}
 
-			vault, err := openProjectVault()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp trends: %v\n", err)
-				return cli.ExitUser
+			vault, code := openVaultForProjectGated("trends", proj, fv.Get("--project") != "", false)
+			if code != cli.ExitOK {
+				return code
 			}
 
 			return runTrends(vault, proj, fv.Bool("--json"), os.Stdout)

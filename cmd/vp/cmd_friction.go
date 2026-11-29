@@ -31,10 +31,11 @@ type frictionResult struct {
 
 func cmdFriction() *cli.Command {
 	return &cli.Command{
-		Name:        "friction",
-		Synopsis:    "vp friction [--project P] [--top N] [--json]",
-		Description: "Report per-session friction for a project: the most-recent-week average friction plus a top-friction triage list of the highest-friction sessions worth reviewing.",
-		Flags:       frictionFlags,
+		Name:          "friction",
+		RoutesProject: true,
+		Synopsis:      "vp friction [--project P] [--top N] [--json]",
+		Description:   "Report per-session friction for a project: the most-recent-week average friction plus a top-friction triage list of the highest-friction sessions worth reviewing.",
+		Flags:         frictionFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp friction", Comment: "Recent-week friction and top-friction triage for the current project"},
 			{Cmd: "vp friction -p myapp --top 5 --json", Comment: "Top 5 friction sessions as JSON"},
@@ -60,10 +61,9 @@ func cmdFriction() *cli.Command {
 				top = 10
 			}
 
-			vault, err := openProjectVault()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp friction: %v\n", err)
-				return cli.ExitUser
+			vault, code := openVaultForProjectGated("friction", proj, fv.Get("--project") != "", false)
+			if code != cli.ExitOK {
+				return code
 			}
 
 			return runFriction(vault, proj, top, fv.Bool("--json"), os.Stdout)

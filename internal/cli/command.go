@@ -56,6 +56,12 @@ type Command struct {
 	// non-mutating commands are warn-only. The framework itself stays
 	// app-agnostic — cmd/vp injects the actual surface policy via SetPreRun.
 	MutatesVault bool
+	// RoutesProject marks a command that takes --project and opens the vault
+	// that project routes to, not the global one. The pre-run surface gate
+	// exempts it (the global vault is not the one it acts on); the command gates
+	// its own routed root, through cmd/vp's openVaultForProjectGated. Setting it
+	// without doing so leaves the command ungated.
+	RoutesProject bool
 	// Aliases are alternative spellings of Name's first word. An alias is an
 	// exact synonym: it resolves to Name before any lookup, so it reaches the
 	// command AND every "Name <sub>" child, including help. Only a single-word

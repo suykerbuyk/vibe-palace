@@ -24,10 +24,11 @@ var statusFlags = []cli.FlagDef{
 
 func cmdStatus() *cli.Command {
 	return &cli.Command{
-		Name:        "status",
-		Synopsis:    "vp status [--project P] [--json]",
-		Description: "Show palace overview for a project. Displays the resolved vault path and its source, session count, task summary, and recent activity.",
-		Flags:       statusFlags,
+		Name:          "status",
+		RoutesProject: true,
+		Synopsis:      "vp status [--project P] [--json]",
+		Description:   "Show palace overview for a project. Displays the resolved vault path and its source, session count, task summary, and recent activity.",
+		Flags:         statusFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp status", Comment: "Show status for the current project"},
 			{Cmd: "vp status -p myapp --json", Comment: "Show status as JSON for a specific project"},
@@ -48,24 +49,21 @@ func cmdStatus() *cli.Command {
 				return cli.ExitUser
 			}
 
-			// Resolve ONCE, here, rather than calling openProjectVault and then
-			// re-resolving for the source: OpenVaultFromCwd already calls
-			// ResolveVaultPath and throws the source away, so asking twice would
-			// be two answers that can disagree — and printing a path that is not
-			// the vault this command actually read is a worse lie than printing
-			// nothing, which is the bug being fixed.
+			// Resolve ONCE, here: the vault this command reads and the source it
+			// reports come from the same resolution, so the printed path is never a
+			// vault other than the one actually read. An explicit --project routes to
+			// that project's vault (openVaultForProjectGated), and the source says so.
 			cwd, err := os.Getwd()
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "vp status: get working directory: %v\n", err)
 				return cli.ExitUser
 			}
-			res, err := storage.ResolveVaultBinding(cwd)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp status: %v\n", err)
-				return cli.ExitUser
+			vault, res, code := openVaultForProjectGatedAt(cwd, "status", proj, fv.Get("--project") != "", false)
+			if code != cli.ExitOK {
+				return code
 			}
 
-			return runStatus(storage.NewVault(res.Path), proj, res.Source, res.Warnings, fv.Bool("--json"), os.Stdout)
+			return runStatus(vault, proj, res.Source, res.Warnings, fv.Bool("--json"), os.Stdout)
 		},
 	}
 }

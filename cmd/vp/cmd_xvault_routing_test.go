@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -15,7 +16,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -139,7 +139,11 @@ func (h *xvHost) call(t *testing.T, cwd, tool string, args map[string]any) (bool
 	return callToolText(t, handler, mcpServeTestToken, tool, args)
 }
 
-// treeSig is a content-size signature of every regular file under root.
+// treeSig is a content signature of everything under root: every entry's
+// relative path and type (directory, regular file, symlink with its target, other),
+// and for a regular file the SHA-256 of its CONTENTS. A rewrite that keeps a file's
+// size, a chmod-free touch that swaps one byte, or an added empty directory all
+// change it; a path+size signature missed the first two.
 func treeSig(t *testing.T, root string) string {
 	t.Helper()
 	var lines []string
@@ -147,9 +151,21 @@ func treeSig(t *testing.T, root string) string {
 		if err != nil {
 			return err
 		}
-		if info.Mode().IsRegular() {
-			rel, _ := filepath.Rel(root, p)
-			lines = append(lines, rel+":"+strconv.FormatInt(info.Size(), 10))
+		rel, _ := filepath.Rel(root, p)
+		switch {
+		case info.IsDir():
+			lines = append(lines, "d "+rel)
+		case info.Mode().IsRegular():
+			data, rerr := os.ReadFile(p)
+			if rerr != nil {
+				return rerr
+			}
+			lines = append(lines, fmt.Sprintf("f %s %x", rel, sha256.Sum256(data)))
+		case info.Mode()&os.ModeSymlink != 0:
+			target, _ := os.Readlink(p)
+			lines = append(lines, "l "+rel+" -> "+target)
+		default:
+			lines = append(lines, "o "+rel)
 		}
 		return nil
 	})

@@ -38,10 +38,11 @@ var commandsListFlags = []cli.FlagDef{
 
 func cmdCommandsList() *cli.Command {
 	return &cli.Command{
-		Name:        "commands list",
-		Synopsis:    "vp commands list [--json] [--project SLUG [--wing SLUG [--room SLUG]]]",
-		Description: "List every command visible to this project, with the precedence tier that provides it. Mirrors vp_list_commands.",
-		Flags:       commandsListFlags,
+		Name:          "commands list",
+		RoutesProject: true,
+		Synopsis:      "vp commands list [--json] [--project SLUG [--wing SLUG [--room SLUG]]]",
+		Description:   "List every command visible to this project, with the precedence tier that provides it. Mirrors vp_list_commands.",
+		Flags:         commandsListFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp commands list", Comment: "List commands using embedded + vault tiers"},
 			{Cmd: "vp commands list --json", Comment: "Emit JSON for scripts"},
@@ -54,10 +55,9 @@ func cmdCommandsList() *cli.Command {
 				return cli.ExitUser
 			}
 
-			vault, err := openProjectVault()
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp commands list: %v\n", err)
-				return cli.ExitUser
+			vault, code := openVaultForProjectGated("commands list", fv.Get("--project"), fv.Get("--project") != "", false)
+			if code != cli.ExitOK {
+				return code
 			}
 			resolver := vpctx.NewResolver(vault.Root)
 
