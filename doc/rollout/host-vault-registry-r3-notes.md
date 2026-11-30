@@ -13,5 +13,10 @@ the epic `host-vault-registry` is sequenced.
   the `[vaults.*]` tables.
 - **No surface bump.** R3 writes no vault: `MCPSurfaceVersion` and `RequiredDataFormat` are unchanged.
 - **Known limit**: the config write is compare-then-replace, not atomic; see `doc/VAULT-LIFECYCLE.md`.
-- **Not in this slice**: open-time id verification and the all-tier `vault_path` check (they land with the verifying
-  resolver), and `--adopt-id` (task `vault-register-adopt-id`).
+- **Open-time verification**: a registered vault whose `vault.toml` id differs from the cached id (a swapped mount), a
+  registered mirror, an invalid registry, or a `vault_path` that is not the default entry is refused on every resolution
+  tier (`ErrVaultBindingRejected`). `vp vault list` and `vp check` keep working on such a host and report the cause.
+- **Host surfaces**: `installUserSkills` (Codex), the Claude and Grok surface installs and the hook's fallback open use the
+  verifying reader, so a refused default vault populates nothing.
+- **Not in this release**: `--adopt-id` (task `vault-register-adopt-id`). A vault that lost its id is refused at open; restore
+  `vault.toml` from git history.

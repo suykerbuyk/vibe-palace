@@ -810,7 +810,7 @@ func cloneDigest(req CloneRequest, path string, remotes []CloneRemote, cfg []byt
 	if len(req.Bind) > 0 {
 		sum := sha256.Sum256(cfg)
 		line("config", hex.EncodeToString(sum[:]))
-		global, _, _ := ResolveGlobalVaultPath()
+		global, _, _ := resolveGlobalVaultPathRaw() // a digest of what is read, not a write target
 		for _, s := range req.Bind {
 			b, _ := os.ReadFile(filepath.Join(global, filepath.FromSlash(departure.RelPath(s))))
 			sum := sha256.Sum256(b)

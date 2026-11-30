@@ -4,6 +4,7 @@
 package mcphost
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -135,7 +136,10 @@ func emitGrokUserSurfaces(out io.Writer, _ string) {
 		fmt.Fprintf(out, "  warning: host surfaces: cannot resolve home for Grok user plugin\n")
 		return
 	}
-	vaultRoot, vaultSrc, _ := storage.ResolveGlobalVaultPath()
+	vaultRoot, vaultSrc, vaultErr := storage.ResolveGlobalVaultPath()
+	if errors.Is(vaultErr, storage.ErrVaultBindingRejected) {
+		fmt.Fprintf(out, "  warning: host surfaces: the default vault was refused, so none of its content is installed: %v\n", vaultErr)
+	}
 	if vaultSrc != "" {
 		fmt.Fprintf(out, "  Vault for menu: %s (%s)\n", compressHome(vaultRoot), vaultSrc)
 	}

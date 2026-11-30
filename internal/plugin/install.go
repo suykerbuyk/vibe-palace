@@ -5,6 +5,7 @@ package plugin
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -113,7 +114,10 @@ func InstallClaudePlugin(stamp string, out io.Writer) error {
 // and optional cache copy. Best-effort: failures are printed, not fatal.
 // Vault root comes from global config only (machine-wide menu; M1).
 func emitClaudeSurfaces(out io.Writer, marketplacePlugin, cachePlugin string) {
-	vaultRoot, vaultSrc, _ := storage.ResolveGlobalVaultPath()
+	vaultRoot, vaultSrc, vaultErr := storage.ResolveGlobalVaultPath()
+	if errors.Is(vaultErr, storage.ErrVaultBindingRejected) {
+		fmt.Fprintf(out, "  warning: host surfaces: the default vault was refused, so none of its content is installed: %v\n", vaultErr)
+	}
 	if vaultSrc != "" {
 		fmt.Fprintf(out, "  Vault for menu: %s (%s)\n", compressHome(vaultRoot), vaultSrc)
 	}

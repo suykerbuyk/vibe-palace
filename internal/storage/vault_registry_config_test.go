@@ -188,26 +188,28 @@ func TestReadHostState_MalformedVaultsIsRejectedNotUnreadable(t *testing.T) {
 	}
 }
 
-// Slice 1 changes NO resolution: a malformed [vaults] table must not change what
-// the resolver or the config loader do. (Slice 3 teaches the resolver to refuse.)
-func TestMalformedVaultsTableChangesNoResolutionYet(t *testing.T) {
+// A malformed [vaults] table is refused by every resolver (ErrVaultBindingRejected,
+// so a hook captures nothing), but not by the config loader, which has never read
+// the table: unrelated readers of the config keep working.
+func TestMalformedVaultsTableIsRefusedByResolutionButNotByTheConfigLoader(t *testing.T) {
 	h := newRegHost(t)
 	a := h.vault("a", "personal", true)
 	h.writeConfig("vault_path = \"" + a + "\"\n\n[vaults.x]\npath = \"rel\"\ndefault = 3\n")
-	root, _, err := ResolveGlobalVaultPath()
-	if err != nil || root != a {
-		t.Fatalf("ResolveGlobalVaultPath = %q, %v", root, err)
+	if _, _, err := ResolveGlobalVaultPath(); !errors.Is(err, ErrVaultBindingRejected) {
+		t.Errorf("ResolveGlobalVaultPath: want ErrVaultBindingRejected, got %v", err)
 	}
 	proj := t.TempDir()
 	if err := os.WriteFile(filepath.Join(proj, ".vibe-palace.toml"), []byte("[project]\nname = \"alpha\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := ResolveVaultBinding(proj)
-	if err != nil || res.Path != a {
-		t.Fatalf("ResolveVaultBinding = %+v, %v", res, err)
+	if _, err := ResolveVaultBinding(proj); !errors.Is(err, ErrVaultBindingRejected) {
+		t.Errorf("ResolveVaultBinding: want ErrVaultBindingRejected, got %v", err)
 	}
 	if _, err := NewVault(a).LoadConfig(""); err != nil {
 		t.Fatalf("LoadConfig must ignore [vaults]: %v", err)
+	}
+	if root, err := VaultRoot(h.cfg); err != nil || root != a {
+		t.Errorf("the raw reader still answers: %q, %v", root, err)
 	}
 }
 

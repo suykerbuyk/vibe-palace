@@ -94,6 +94,8 @@ func runCodexSessionEnd(info cli.BuildInfo, in io.Reader, out, errw io.Writer) i
 		// throwaway work into real project history. The handler still returns
 		// the error and captures nothing. One line, then out.
 		OnLiveVaultRefusal: func() {
+			// RAW on purpose, like the Claude hook's log attach: it reaches vp.log and
+			// captures nothing.
 			if gv, err := storage.OpenVaultGlobal(); err == nil {
 				initLoggingForVault(gv)
 			}

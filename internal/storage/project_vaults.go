@@ -11,8 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/BurntSushi/toml"
-
 	"github.com/suykerbuyk/vibe-palace/internal/departure"
 	"github.com/suykerbuyk/vibe-palace/internal/slug"
 	"github.com/suykerbuyk/vibe-palace/internal/surface"
@@ -63,26 +61,9 @@ func readProjectVaults() (map[string]string, string, error) {
 // parsed (nil when the config is absent), so a WRITER can splice exactly the
 // bytes its checks were made against and compare-and-set on them.
 func readProjectVaultsBytes() (map[string]string, string, []byte, error) {
-	cfgPath, err := VaultConfigFilePath()
-	if err != nil {
-		return nil, "", nil, nil
-	}
-	unreadable := func(format string, a ...any) error {
-		return fmt.Errorf("%w: %s: %s", ErrHostConfigUnreadable, cfgPath, fmt.Sprintf(format, a...))
-	}
-	if _, err := os.Lstat(cfgPath); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, cfgPath, nil, nil
-		}
-		return nil, cfgPath, nil, unreadable("cannot stat the config: %v", err)
-	}
-	data, err := os.ReadFile(cfgPath)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			// Lstat found the entry, the read found nothing: a dangling symlink.
-			return nil, cfgPath, nil, nil
-		}
-		return nil, cfgPath, nil, unreadable("cannot read the config: %v", err)
+	cfgPath, data, err := readHostConfigBytes()
+	if err != nil || data == nil {
+		return nil, cfgPath, nil, err
 	}
 	bindings, err := parseProjectVaults(cfgPath, data)
 	if err != nil {
@@ -91,16 +72,51 @@ func readProjectVaultsBytes() (map[string]string, string, []byte, error) {
 	return bindings, cfgPath, data, nil
 }
 
+// readHostConfigBytes reads the global config once: its path and bytes, with
+// readProjectVaults' absent-config rules (nil bytes and no error for an
+// unresolvable config directory, an Lstat ENOENT or a dangling symlink) and its
+// ErrHostConfigUnreadable for a config that is present and cannot be read.
+func readHostConfigBytes() (string, []byte, error) {
+	cfgPath, err := VaultConfigFilePath()
+	if err != nil {
+		return "", nil, nil
+	}
+	unreadable := func(format string, a ...any) error {
+		return fmt.Errorf("%w: %s: %s", ErrHostConfigUnreadable, cfgPath, fmt.Sprintf(format, a...))
+	}
+	if _, err := os.Lstat(cfgPath); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return cfgPath, nil, nil
+		}
+		return cfgPath, nil, unreadable("cannot stat the config: %v", err)
+	}
+	data, err := os.ReadFile(cfgPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			// Lstat found the entry, the read found nothing: a dangling symlink.
+			return cfgPath, nil, nil
+		}
+		return cfgPath, nil, unreadable("cannot read the config: %v", err)
+	}
+	return cfgPath, data, nil
+}
+
 // parseProjectVaults reads the [project_vaults] table out of a global
 // config's bytes, with readProjectVaults' refusals (ErrHostConfigUnreadable
 // for bytes that do not parse, ErrVaultBindingRejected for a malformed table).
 func parseProjectVaults(cfgPath string, data []byte) (map[string]string, error) {
+	top, err := decodeHostTop(cfgPath, data)
+	if err != nil {
+		return nil, err
+	}
+	return parseProjectVaultsTop(cfgPath, top)
+}
+
+// parseProjectVaultsTop is parseProjectVaults over a document already decoded by
+// decodeHostTop, so a resolver that needs both tables decodes the config once.
+func parseProjectVaultsTop(cfgPath string, top map[string]any) (map[string]string, error) {
 	rejected := func(format string, a ...any) error {
 		return fmt.Errorf("%w: [%s] in %s: %s", ErrVaultBindingRejected, projectVaultsKey, cfgPath, fmt.Sprintf(format, a...))
-	}
-	var top map[string]any
-	if _, err := toml.Decode(string(data), &top); err != nil {
-		return nil, fmt.Errorf("%w: %s: the config does not parse: %v", ErrHostConfigUnreadable, cfgPath, err)
 	}
 	for key := range top {
 		if key != projectVaultsKey && strings.EqualFold(key, projectVaultsKey) {
@@ -252,7 +268,7 @@ func projectTreeContent(vault, tree string) (holds, decided bool) {
 // project, and undecided default-vault content counts as no evidence. A
 // default vault that cannot be resolved supplies no evidence either.
 func staleProjectBinding(cfgPath, name, target string) error {
-	global, _, err := ResolveGlobalVaultPath()
+	global, _, err := resolveGlobalVaultPathRaw()
 	if err != nil || global == "" || sameVaultRoot(global, target) {
 		return nil
 	}

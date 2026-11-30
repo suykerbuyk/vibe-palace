@@ -133,8 +133,15 @@ func ResolveVaultBinding(cwd string) (Resolution, error) {
 		return Resolution{}, err
 	}
 
-	bindings, cfgPath, err := readProjectVaults()
+	hs, err := hostStateOnce()
 	if err != nil {
+		return Resolution{}, err
+	}
+	bindings, cfgPath := hs.Bindings, hs.CfgPath
+	// F3: the host-wide registry rule (a valid registry whose default is vault_path)
+	// is checked BEFORE any tier can return, because tiers 1 and 2 return without
+	// reaching tier 3. Inert, and free, on a host with no [vaults].
+	if err := checkRegistryInvariant(hs); err != nil {
 		return Resolution{}, err
 	}
 
@@ -155,6 +162,9 @@ func ResolveVaultBinding(cwd string) (Resolution, error) {
 			if err := staleProjectBinding(cfgPath, name, bound); err != nil {
 				return Resolution{}, err
 			}
+			if err := verifyAgainstRegistry(hs, bound); err != nil {
+				return Resolution{}, err
+			}
 		}
 	}
 
@@ -168,6 +178,9 @@ func ResolveVaultBinding(cwd string) (Resolution, error) {
 				"Refusing to guess which vault this checkout's history belongs in; remove one of the two (ADR-012: "+
 				"a tracked .vibe-palace.toml never carries vault_path; the host override belongs in %s)",
 				ErrVaultBindingRejected, tier1File, tier1Path, cfgPath, name, bound, project.LocalOverrideName)
+		}
+		if err := verifyAgainstRegistry(hs, tier1Path); err != nil {
+			return Resolution{}, err
 		}
 		return Resolution{Path: tier1Path, Source: tier1Source, Warnings: tier1Warnings}, nil
 	}
@@ -406,7 +419,36 @@ var markerIsTracked = project.IsTrackedMarker
 // ResolveGlobalVaultPath returns the vault root from the global config only
 // (no cwd walk). Use this for machine-wide artifacts such as user-global host
 // surfaces so install does not depend on which directory the operator ran from.
+//
+// It VERIFIES the registry (ADR-018): the host-wide rule that vault_path is the
+// default [vaults] entry, and that the default's vault.toml still holds the id the
+// entry cached. Every opener that writes, captures or populates a host surface
+// goes through it. The diagnostics that must keep working on a broken registry use
+// resolveGlobalVaultPathRaw.
 func ResolveGlobalVaultPath() (path string, source string, err error) {
+	root, src, err := resolveGlobalVaultPathRaw()
+	if err != nil {
+		return "", "", err
+	}
+	st, err := registryOnlyState()
+	if err != nil {
+		return "", "", err
+	}
+	if err := checkRegistryInvariant(st); err != nil {
+		return "", "", err
+	}
+	if err := verifyAgainstRegistry(st, root); err != nil {
+		return "", "", err
+	}
+	return root, src, nil
+}
+
+// resolveGlobalVaultPathRaw is ResolveGlobalVaultPath without the registry checks:
+// the vault_path of the global config, as written. It is for the callers that must
+// not be locked out by the failure they report (`vp vault list`, which lists the
+// default and flags the mismatch), and for logic that already swallows a global
+// resolution failure (staleProjectBinding).
+func resolveGlobalVaultPathRaw() (path string, source string, err error) {
 	cfgPath, cerr := VaultConfigFilePath()
 	if cerr != nil {
 		return "", "", fmt.Errorf("resolve config dir: %w", cerr)

@@ -163,10 +163,11 @@ func BuildProjectVaultSnapshot(ctx context.Context, opts ...SnapshotOption) (Pro
 	if err := ctx.Err(); err != nil {
 		return unbuilt(err)
 	}
-	bindings, cfgPath, err := readProjectVaults()
+	hs, err := hostStateOnce()
 	if err != nil {
 		return unbuilt(err)
 	}
+	bindings, cfgPath := hs.Bindings, hs.CfgPath
 	if len(bindings) == 0 {
 		// No bindings: a valid, built, allow-all snapshot. The global root is
 		// irrelevant (staleProjectBinding never runs), so it is NOT resolved —
@@ -180,6 +181,11 @@ func BuildProjectVaultSnapshot(ctx context.Context, opts ...SnapshotOption) (Pro
 	defaultRoot, _, err := ResolveGlobalVaultPath()
 	if err != nil {
 		return unbuilt(fmt.Errorf("resolve global vault: %w", err))
+	}
+	// ADR-018: a registry that is invalid, or whose default is not vault_path, builds
+	// no snapshot (fail closed), as it refuses every other resolution.
+	if err := checkRegistryInvariant(hs); err != nil {
+		return unbuilt(err)
 	}
 
 	entries := make(map[string]snapEntry, len(bindings))
@@ -196,6 +202,13 @@ func BuildProjectVaultSnapshot(ctx context.Context, opts ...SnapshotOption) (Pro
 		}
 		if serr := staleProjectBinding(cfgPath, slug, root); serr != nil {
 			entries[slug] = snapEntry{broken: true, reason: serr.Error()}
+			continue
+		}
+		// A bound vault that is a registered mirror, or whose id is not the cached one
+		// (a swapped mount), is a known-but-broken binding: routing refuses it, so
+		// `--project <slug>` and the MCP per-request router never reach it.
+		if verr := verifyAgainstRegistry(hs, root); verr != nil {
+			entries[slug] = snapEntry{broken: true, reason: verr.Error()}
 			continue
 		}
 		entries[slug] = snapEntry{root: root}

@@ -121,6 +121,9 @@ func runHook(info cli.BuildInfo) int {
 			// missing precisely when it fires. Attaching the global vault's log is
 			// not the fallback this branch refuses — it writes one diagnostic line,
 			// never session history, and vp_health reads that file.
+			// The ONE sanctioned RAW open: it reaches the log file and writes no session
+			// history. A verifying open would fail on exactly the registry refusal being
+			// logged, and the alarm would be lost where it fires (ADR-018 Decision 8).
 			if gv, gerr := storage.OpenVaultGlobal(); gerr == nil {
 				initLoggingForVault(gv)
 			}
@@ -133,7 +136,9 @@ func runHook(info cli.BuildInfo) int {
 			return cli.ExitOK
 		}
 		// Fallback: try the global vault.
-		vault, err = storage.OpenVaultGlobal()
+		// VERIFYING: this open captures. A registry whose default does not hold the
+		// id it cached must never be captured into by way of a fallback.
+		vault, err = storage.OpenVaultGlobalVerified()
 		if err != nil {
 			// Neither the payload's vault nor the global vault opens, so there is
 			// no vault log to reach: write the error to stderr, emit a result body

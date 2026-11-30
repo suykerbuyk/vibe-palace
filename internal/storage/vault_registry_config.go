@@ -112,12 +112,27 @@ func hostStateFromBytes(cfgPath string, bindings map[string]string, data []byte)
 // hand-edited registry and name what is wrong with it, while a resolver can still
 // refuse it.
 func parseVaultRegistry(cfgPath string, data []byte) ([]RegistryConfigEntry, string, error) {
-	rejected := func(format string, a ...any) error {
-		return fmt.Errorf("%w: [%s] in %s: %s", ErrVaultBindingRejected, vaultsKey, cfgPath, fmt.Sprintf(format, a...))
+	top, err := decodeHostTop(cfgPath, data)
+	if err != nil {
+		return nil, "", err
 	}
+	return parseVaultRegistryTop(cfgPath, top)
+}
+
+// decodeHostTop decodes the global config's bytes once. Bytes that are not TOML are
+// ErrHostConfigUnreadable, for every table read out of the result.
+func decodeHostTop(cfgPath string, data []byte) (map[string]any, error) {
 	var top map[string]any
 	if _, err := toml.Decode(string(data), &top); err != nil {
-		return nil, "", fmt.Errorf("%w: %s: the config does not parse: %v", ErrHostConfigUnreadable, cfgPath, err)
+		return nil, fmt.Errorf("%w: %s: the config does not parse: %v", ErrHostConfigUnreadable, cfgPath, err)
+	}
+	return top, nil
+}
+
+// parseVaultRegistryTop is parseVaultRegistry over an already decoded document.
+func parseVaultRegistryTop(cfgPath string, top map[string]any) ([]RegistryConfigEntry, string, error) {
+	rejected := func(format string, a ...any) error {
+		return fmt.Errorf("%w: [%s] in %s: %s", ErrVaultBindingRejected, vaultsKey, cfgPath, fmt.Sprintf(format, a...))
 	}
 	for key := range top {
 		if key != vaultsKey && strings.EqualFold(key, vaultsKey) {

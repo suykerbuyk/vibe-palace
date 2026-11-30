@@ -205,7 +205,7 @@ func DeriveHostRegistry() (HostRegistry, error) {
 		return HostRegistry{}, err
 	}
 	in := registryInputs{cfgPath: st.CfgPath, bindings: st.Bindings, explicit: st.Registry, vaultPathRaw: st.VaultPathRaw}
-	if p, _, derr := ResolveGlobalVaultPath(); derr == nil {
+	if p, _, derr := resolveGlobalVaultPathRaw(); derr == nil {
 		in.defaultPath = p
 	}
 	// git_enabled has ONE reader, RefuseIfGitDisabled (the git-enabled-owner

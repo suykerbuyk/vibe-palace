@@ -4,6 +4,7 @@
 package mcphost
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -173,8 +174,16 @@ func (h *CodexHost) installUserSkills(out io.Writer) {
 		return
 	}
 	resolver := vpctx.NewResolver("")
-	if vault, err := storage.OpenVaultGlobal(); err == nil {
+	// VERIFYING (ADR-018): this populates ~/.agents/skills from the default vault's
+	// commands and personas, a host write. When the registry refuses the vault (a
+	// swapped mount, a vault_path that is not the default entry) nothing is written,
+	// and the operator is told why; the embedded-only fallback below is for a host
+	// with no vault at all, never for a refused one.
+	if vault, err := storage.OpenVaultGlobalVerified(); err == nil {
 		resolver = vpctx.NewResolver(vault.Root)
+	} else if errors.Is(err, storage.ErrVaultBindingRejected) {
+		fmt.Fprintf(out, "warning: install Codex user skills: the default vault was refused, so nothing was written: %v\n", err)
+		return
 	}
 	if _, err := shims.InstallCodexUserSkills(resolver, filepath.Join(home, ".agents", "skills")); err != nil {
 		fmt.Fprintf(out, "warning: install Codex user skills: %v\n", err)

@@ -270,9 +270,18 @@ path now holds (a swapped mount, or an old writer dropped the id), an entry with
 one, a `vault_path` that is not the default entry's path, and a registry that breaks a rule (not exactly one
 default, a mirror that is the default or has no primary, two primaries for one id, two entries on one path).
 A table that is malformed (a bad label, a relative path, an id that is not a UUID) makes `vp vault list` refuse
-with the user exit code. **What reads it.** `vp vault list` and `vp check` read it. No resolution reads it yet: where a project resolves is
-still ADR-012's three tiers, and the open-time check of a cached id against the vault is a later release. An older
-vp ignores the table and still reads `vault_path`, which the registry writer keeps equal to the default entry.
+with the user exit code. **What reads it, and what it refuses.** Where a project resolves is still ADR-012's three tiers; the registry only
+verifies, on every open. Before ANY tier returns, vp checks that the registry is valid (exactly one default, mirrors
+match a primary, ...) and that `vault_path` is the default entry's path, and refuses if not (on tier 1 and tier 2 as
+well as tier 3). A vault that resolves to a registered entry is refused when it is a **mirror** (a mirror is never a
+routing or write target) or when the id in its `vault.toml` is not the id the entry cached (a **swapped mount**, or the
+wrong disk). A vault that lost its id is refused with the repair in the message: restore `vault.toml` from the vault's git
+history (`vp vault register --adopt-id`, task `vault-register-adopt-id`, will do it). A path no entry names, and an entry
+that cached no id, are not checked. Every refusal is `ErrVaultBindingRejected`: the Claude hook and Codex SessionEnd capture
+nothing rather than fall back to the global vault, an MCP server whose startup resolution is refused fails closed, and
+`vp vault list` and `vp check` still run and report the cause (they read the config without the check). The check costs one
+small read of the matched vault's `vault.toml` per open, and nothing on a host with no `[vaults]` table. An older vp
+ignores the table and still reads `vault_path`, which the registry writer keeps equal to the default entry.
 
 `vp check` reports the same findings as `Vault registry` rows (also selectable with `--check vault-registry`
 and through the MCP `vp_check`): a duplicate id (both paths named), a binding whose target is a mirror, a mirror
