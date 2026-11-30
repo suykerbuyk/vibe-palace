@@ -548,6 +548,13 @@ func migrateDeletePreflight(name string, m *migrateContext, errOut io.Writer) in
 		return refuse("%s is this host's default vault; a binding names a DIFFERENT vault", m.dest)
 	}
 
+	// The bind registers the destination in the host registry (ADR-018 Decision 7)
+	// and refuses a mirror, an identity mismatch and a shared id: the same refusals,
+	// before the delete rather than after it.
+	if rerr := storage.PreflightImplicitRegistration(m.dest); rerr != nil {
+		return refuse("%v", rerr)
+	}
+
 	// The checkout marker exists and names this slug.
 	cm, cerr := project.LocateMarker(m.checkout)
 	if cerr != nil || cm.Path == "" {

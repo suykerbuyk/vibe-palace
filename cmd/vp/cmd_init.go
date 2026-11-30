@@ -228,6 +228,17 @@ func initGlobal(fv *cli.FlagValues) ([]check.Result, int) {
 			if r, ok := noGitInertRow(fv); ok {
 				results = append(results, r)
 			}
+			// An explicit --vault-path naming a vault that already exists is the
+			// operator naming the vault this project uses: register it, unless the
+			// tier-2 bind that follows will (it registers in the same write).
+			if x, tier2 := tier2BindApplies(fv); fv.Get("--vault-path") != "" && !tier2 {
+				if abs, aerr := expandAndAbsPath(fv.Get("--vault-path")); aerr == nil {
+					x = abs
+				}
+				var regCode int
+				results, regCode = registerInitVault(x, results)
+				return results, regCode
+			}
 			return results, cli.ExitOK
 		}
 		cwd, err := os.Getwd()
@@ -249,6 +260,13 @@ func initGlobal(fv *cli.FlagValues) ([]check.Result, int) {
 		vaultResults, code := initVault(cwd, newVault, gitEnabled)
 		if gitNote != "" && len(vaultResults) > 0 {
 			vaultResults[0].Details = append(vaultResults[0].Details, gitNote)
+		}
+		// A tier-2 bind registers the vault itself, in the same write as the binding
+		// (maybeBindProjectVault); every other case registers here.
+		if _, tier2 := tier2BindApplies(fv); !tier2 {
+			var regCode int
+			vaultResults, regCode = registerInitVault(newVault, vaultResults)
+			code = max(code, regCode)
 		}
 		return append(results, vaultResults...), code
 	}
@@ -306,7 +324,66 @@ func initGlobal(fv *cli.FlagValues) ([]check.Result, int) {
 
 	// --- Vault reconciler ---
 	vaultResults, code := initVault(cwd, vaultPath, gitEnabled)
+	// An explicit --vault-path is the operator naming the vault: register it (it is
+	// the default on a first install). Plain `vp init` names no vault and registers
+	// nothing.
+	if fv.Get("--vault-path") != "" {
+		var regCode int
+		vaultResults, regCode = registerInitVault(vaultPath, vaultResults)
+		code = max(code, regCode)
+	}
 	return append(results, vaultResults...), code
+}
+
+// registerInitVault registers the vault `vp init --vault-path` just created or
+// found, in ONE write of the global config through the shared registry splice
+// (ADR-018 Decision 7). The vault, and so its id, exists only after initVault, and
+// the config already exists by then, so this is a second write after the config's
+// creation: a crash between them leaves a valid config with no [vaults], which
+// works as before and which `vp vault register` finishes.
+//
+// 🔴 THE GATE IS THE VAULT ROW, NEVER THE EXIT CODE. initVault can return ExitOK
+// with a [FAIL] Vault row (a failed commit, commitVaultInit), and a vault whose
+// init did not finish is not one to record. It registers only when the Vault row
+// exists and is not a FAIL.
+//
+// A refusal (the vault holds an id another known path holds, ...) is a FAIL row
+// with ExitUser. It never undoes what init already created: the vault and the
+// config are valid and untouched, and the row says how to register by hand.
+func registerInitVault(path string, rows []check.Result) ([]check.Result, int) {
+	vaultRow := -1
+	for i, r := range rows {
+		if r.Name == "Vault" {
+			vaultRow = i
+		}
+	}
+	if vaultRow < 0 || rows[vaultRow].Status == check.Fail {
+		return rows, cli.ExitOK
+	}
+	rep, err := storage.ApplyRegistryEdit(storage.RegistryEditRequest{RegistryEdit: storage.RegistryEdit{
+		Op: storage.RegOpRegister, Path: path, Implicit: true}})
+	if errors.Is(err, storage.ErrRegistryNotAVault) {
+		// Nothing to record, not an ambiguity: init does not stamp a vault it did not
+		// create, so a cloned vault may hold no manifest yet. Say so; do not fail init.
+		return append(rows, check.Result{
+			Name: "Vault registry", Status: check.Info,
+			Summary: "not registered: " + path + " is not a usable vault yet",
+			Details: []string{"once it is one (`vp vault init`, or a clone that carries .vibe-palace/vault.toml), run `vp vault register " + path + "`."},
+		}), cli.ExitOK
+	}
+	if err != nil {
+		return append(rows, check.Result{
+			Name: "Vault registry", Status: check.Fail,
+			Summary: err.Error(),
+			Details: []string{"the vault and the global config were created and are valid; the vault is not in the registry. Register it by hand with `vp vault register " + path + "`."},
+		}), cli.ExitUser
+	}
+	row := check.Result{Name: "Vault registry", Status: check.Pass, Summary: "registered " + rep.Label + " (" + rep.Path + ")"}
+	if !rep.Changed {
+		row.Status, row.Summary = check.Info, "already registered as "+rep.Label
+	}
+	row.Details = append(row.Details, rep.Lines...)
+	return append(rows, row), cli.ExitOK
 }
 
 // initVault runs the Vault reconciler in init's create mode — mkdir, git init

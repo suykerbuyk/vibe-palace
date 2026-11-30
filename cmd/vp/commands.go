@@ -272,6 +272,14 @@ func registerAll(reg *cli.Registry, info cli.BuildInfo) {
 	// reaches no vault-write funnel sink and must stay usable against a vault
 	// written by a newer binary (ADR-003 amendment 2026-10-27).
 	reg.Register(cmdVaultList())
+	// `vault register`, `vault unregister` and `vault default` are UNWRAPPED for the
+	// same reason: they write the HOST config's [vaults] registry (ADR-018) and no
+	// vault file, so they reach no vault-write funnel sink and must stay usable
+	// against a vault written by a newer binary. Each is one compare-then-replace
+	// write of the global config, the one `vault list` reads.
+	reg.Register(cmdVaultRegister())
+	reg.Register(cmdVaultUnregister())
+	reg.Register(cmdVaultDefault())
 	reg.Register(cmdVaultStatus())
 	reg.Register(cmdVaultRead())
 	reg.Register(mutates(cmdVaultWrite()))

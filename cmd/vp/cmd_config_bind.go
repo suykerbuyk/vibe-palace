@@ -37,7 +37,10 @@ func cmdConfigBind() *cli.Command {
 			"must equal the recorded destination; --new binds a project born in another vault instead. It refuses a " +
 			"target vault that holds any departure record for the project. It never " +
 			"writes a checkout (a committed .vibe-palace.toml never carries vault_path), never re-points an existing " +
-			"binding, and never creates the global config. The write is verified through the resolver from every " +
+			"binding, and never creates the global config. It also REGISTERS the vault in the host registry ([vaults.<label>], ADR-018) " +
+			"in the same write when that is unambiguous, and REFUSES, writing nothing, when the vault is a registered mirror, its cached id " +
+			"does not match, or it holds an id another known path holds (a clone of a known vault: register it yourself with `vp vault register`). " +
+			"The write is verified through the resolver from every " +
 			"--checkout, and any failure restores the file. Reload your AI host afterwards: a running MCP server " +
 			"resolved its vault at startup.",
 		Flags: configBindFlags,
@@ -116,6 +119,9 @@ func runConfigBind(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(out, "DRY RUN — nothing was written")
 	}
 	fmt.Fprintf(out, "config: %s\nvault:  %s\nchange: %s\n", rep.ConfigPath, rep.Vault, rep.Change)
+	for _, l := range rep.Registry {
+		fmt.Fprintf(out, "registry: %s\n", l)
+	}
 	if rep.BackupPath != "" {
 		fmt.Fprintf(out, "backup: %s\n", rep.BackupPath)
 	}
@@ -164,6 +170,9 @@ func runConfigBindRenamed(fv *cli.FlagValues, out, errOut io.Writer) int {
 		fmt.Fprintln(out, "DRY RUN — nothing was written")
 	}
 	fmt.Fprintf(out, "config: %s\nvault:  %s\nchange: %s\n", rep.ConfigPath, rep.Vault, rep.Change)
+	for _, l := range rep.Registry {
+		fmt.Fprintf(out, "registry: %s\n", l)
+	}
 	if rep.BackupPath != "" {
 		fmt.Fprintf(out, "backup: %s\n", rep.BackupPath)
 	}

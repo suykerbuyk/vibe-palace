@@ -20,6 +20,7 @@ import (
 	"github.com/suykerbuyk/vibe-palace/internal/project"
 	"github.com/suykerbuyk/vibe-palace/internal/reconcile"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
+	"github.com/suykerbuyk/vibe-palace/internal/surface"
 	"github.com/suykerbuyk/vibe-palace/internal/templates"
 )
 
@@ -87,6 +88,12 @@ func initTestEnv(t *testing.T, preCreateConfig bool) (configDir, homeDir string)
 		vpDir := filepath.Join(configDir, "vibe-palace")
 		os.MkdirAll(vpDir, 0o755)
 		vaultDir := t.TempDir()
+		// A real host's default vault carries its manifest. A bind registers the
+		// vault it binds to and, on a host with no registry yet, the default too
+		// (ADR-018 Decision 7), which needs that manifest to read the default's id.
+		if err := surface.WriteFormat(vaultDir, surface.RequiredDataFormat); err != nil {
+			t.Fatal(err)
+		}
 		content := `vault_path = "` + vaultDir + `"` + "\ngit_enabled = true\n"
 		os.WriteFile(filepath.Join(vpDir, "config.toml"), []byte(content), 0o644)
 	}

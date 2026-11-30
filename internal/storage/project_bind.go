@@ -76,6 +76,10 @@ type BindReport struct {
 	GrepTotal  int             `json:"grep_total"`
 	Warnings   []string        `json:"warnings,omitempty"`
 	DryRun     bool            `json:"dry_run"`
+	// Registry is the [vaults] change made in the same write (the target vault
+	// registered, and on the first registration the host default too); empty when
+	// the target was already registered or nothing was owed.
+	Registry []string `json:"registry,omitempty"`
 }
 
 // bindBeforeWrite runs between computing the new config and the
@@ -115,10 +119,22 @@ func BindProjectVault(req BindRequest) (BindReport, error) {
 
 // BindProjectVaults binds projects to a vault on THIS host: one
 // `[project_vaults].<slug>` line per slug in the global config (ADR-012, tier
-// 2), all written by ONE compare-and-set, so config.toml.bak is the true
-// pre-image and the bind is all-or-nothing. It is the one writer of that
-// table, behind `vp config bind`, the MCP tool vp_config_bind, `vp vault clone
-// --bind` and the split kind of RebindCheckout.
+// 2), all written by ONE write, so config.toml.bak is the true pre-image and the
+// bind is all-or-nothing. It is the one writer of that table, behind `vp config
+// bind`, the MCP tool vp_config_bind, `vp vault clone --bind`, `vp vault
+// migrate-to`, `vp init`'s tier-2 bind and the split kind of RebindCheckout.
+//
+// It also REGISTERS the vault it binds to in [vaults] (ADR-018 Decision 7), in
+// that same write, when that is unambiguous, through the one registry splice
+// (implicitRegistration, vault_registry_edit.go). It REFUSES, writing nothing,
+// when the target is a registered mirror, its cached id does not match the vault,
+// or it holds an id that another path this host knows also holds (a clone of a
+// known vault: a bind cannot choose the primary). The first registration on a host
+// also writes the default entry for vault_path.
+//
+// The write is compare-then-replace, not an atomic compare-and-set: see
+// casWriteHostConfig for the lost-update window it shares with every host-config
+// writer.
 //
 // Every precondition, for every slug, is checked before the first write. It
 // never creates the global config, never writes a checkout, never re-points an
@@ -202,6 +218,10 @@ func BindProjectVaults(req BindVaultsRequest) (BindReport, error) {
 	if sameVaultRoot(global, target) {
 		return refuseAll("%s is this host's default vault (vault_path); a binding names a DIFFERENT vault", target)
 	}
+	st, err := hostStateFromBytes(cfgPath, bindings, old)
+	if err != nil {
+		return refuseAll("the host config cannot be used: %v", err)
+	}
 
 	var toWrite []string
 	var changes []string
@@ -236,13 +256,25 @@ func BindProjectVaults(req BindVaultsRequest) (BindReport, error) {
 		rep.Warnings = append(rep.Warnings, warns...)
 	}
 
-	if len(toWrite) == 0 {
+	// Registration (ADR-018 Decision 7): decided now, against the SAME bytes, so a
+	// refusal happens before anything is written and the plan is applied to the
+	// same text as the bindings.
+	regPlan, rerr := implicitRegistration(st, req.VaultPath, req.CheckRoot)
+	if rerr != nil {
+		return rep, fmt.Errorf("refusing to bind %s: %w", bindSubject(req.Slugs), rerr)
+	}
+	if !regPlan.Noop {
+		rep.Registry = regPlan.Lines
+		rep.Warnings = append(rep.Warnings, regPlan.Warnings...)
+	}
+
+	if len(toWrite) == 0 && regPlan.Noop {
 		rep.Change = strings.Join(changes, "\n")
 		if len(req.Slugs) == 1 {
 			rep.Change = "already bound"
 		}
 		if !req.DryRun {
-			if err := verifyBind(&rep, cfgPath, req, target); err != nil {
+			if err := verifyBind(&rep, cfgPath, req, target, regPlan, hostWant{}); err != nil {
 				return rep, err
 			}
 		}
@@ -260,8 +292,21 @@ func BindProjectVaults(req BindVaultsRequest) (BindReport, error) {
 		changes = append(changes, change)
 		want[s] = req.VaultPath
 	}
-	if err := projectVaultsPostcondition(string(old), next, want); err != nil {
-		return refuseAll("%v", err)
+	var regWant hostWant
+	if regPlan.Noop {
+		if err := projectVaultsPostcondition(string(old), next, want); err != nil {
+			return refuseAll("%v", err)
+		}
+	} else {
+		next, err = spliceRegistryPlan(next, regPlan)
+		if err != nil {
+			return refuseAll("%v", err)
+		}
+		regWant = hostWant{ProjectVaults: want, Registry: regPlan.entries(st.Registry), VaultPath: regPlan.vaultPathAfter(st.VaultPathRaw)}
+		if err := hostConfigPostcondition(string(old), next, regWant); err != nil {
+			return refuseAll("%v", err)
+		}
+		changes = append(changes, regPlan.Lines...)
 	}
 	rep.Change = strings.Join(changes, "\n")
 	if req.DryRun {
@@ -273,7 +318,7 @@ func BindProjectVaults(req BindVaultsRequest) (BindReport, error) {
 		return refuseAll("%v", err)
 	}
 	bindBeforeVerify()
-	if err := verifyBind(&rep, cfgPath, req, target); err != nil {
+	if err := verifyBind(&rep, cfgPath, req, target, regPlan, regWant); err != nil {
 		if rerr := restoreHostLocalCAS(cfgPath, []byte(next), old); rerr != nil {
 			return rep, fmt.Errorf("%w; RESTORING %s ALSO FAILED: %v — its pre-image is %s", err, cfgPath, rerr, rep.BackupPath)
 		}
@@ -369,7 +414,7 @@ func checkBindSlug(rep *BindReport, req BindVaultsRequest, s, cfgPath string, bi
 // verifyBind proves every binding took, through the resolver itself: each
 // slug's entry resolves to target, and each named checkout resolves target
 // through its own slug's binding.
-func verifyBind(rep *BindReport, cfgPath string, req BindVaultsRequest, target string) error {
+func verifyBind(rep *BindReport, cfgPath string, req BindVaultsRequest, target string, regPlan registryPlan, regWant hostWant) error {
 	bindings, _, err := readProjectVaults()
 	if err != nil {
 		return fmt.Errorf("verify: %w", err)
@@ -381,6 +426,11 @@ func verifyBind(rep *BindReport, cfgPath string, req BindVaultsRequest, target s
 		}
 		if root, err := boundVaultRoot(cfgPath, s, got); err != nil || !sameVaultRoot(root, target) {
 			return fmt.Errorf("verify: the written entry for %q does not resolve to %s (err %v)", s, target, err)
+		}
+	}
+	if !regPlan.Noop && regWant.Registry != nil {
+		if err := verifyRegistryWrite(cfgPath, regWant, registryPlan{}); err != nil {
+			return err
 		}
 	}
 	rep.Checkouts = rep.Checkouts[:0]
@@ -413,7 +463,16 @@ func vaultHoldsProject(vault, slug string) bool {
 }
 
 // casWriteHostConfig replaces a host-local config only if it still holds the
-// bytes the caller computed from (a compare-and-set on bytes), keeping a .bak.
+// bytes the caller computed from, keeping a .bak. It is compare-then-replace, NOT
+// an atomic compare-and-set: it re-reads the file and compares, and only THEN
+// writes the .bak and renames a temp file over the config, with nothing holding the
+// file in between and no lock taken. A concurrent `vp config bind`, `vp config
+// upgrade` or hand edit that lands after the compare and before the rename is
+// silently overwritten, and the verification that follows checks only this writer's
+// own keys, so it does not notice. Every host-local writer shares this window; a
+// lock that every one of them takes would close it (task
+// host-config-writers-share-one-lock), and a lock only this writer took would
+// exclude nothing.
 func casWriteHostConfig(path string, old, next []byte, backup *string) error {
 	cur, err := os.ReadFile(path)
 	if err != nil {

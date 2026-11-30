@@ -12,6 +12,7 @@ vaults, and bind a project to a vault on one host:
 | `vp config bind` | each host | Binds one or more projects to a vault in this host's global config |
 | `vp vault clone --bind` | each other host | Clones a published vault and binds projects to it in one step |
 | `vp vault id` | the host that owns the vault | Shows a vault's id and name, back-fills them onto an existing vault, or regenerates a rehearsal copy's id |
+| `vp vault register` / `unregister` / `default` | each host | Records, forgets and chooses the default among the vaults this host's registry knows (`[vaults.<label>]` in the global config) |
 
 The design and its reasoning are in two ADRs:
 [ADR-012](adr/012-vault-resolution-precedence-and-host-project-bindings.md)
@@ -269,15 +270,94 @@ path now holds (a swapped mount, or an old writer dropped the id), an entry with
 one, a `vault_path` that is not the default entry's path, and a registry that breaks a rule (not exactly one
 default, a mirror that is the default or has no primary, two primaries for one id, two entries on one path).
 A table that is malformed (a bad label, a relative path, an id that is not a UUID) makes `vp vault list` refuse
-with the user exit code. **In this release the table is read only by `vp vault list` and `vp check`:** nothing
-writes it yet, and no resolution reads it, so it changes where no project resolves. An older vp ignores the
-table and still reads `vault_path`.
+with the user exit code. **What reads it.** `vp vault list` and `vp check` read it. No resolution reads it yet: where a project resolves is
+still ADR-012's three tiers, and the open-time check of a cached id against the vault is a later release. An older
+vp ignores the table and still reads `vault_path`, which the registry writer keeps equal to the default entry.
 
 `vp check` reports the same findings as `Vault registry` rows (also selectable with `--check vault-registry`
 and through the MCP `vp_check`): a duplicate id (both paths named), a binding whose target is a mirror, a mirror
 whose head differs from its primary's while both hold a directory for one project, an unreachable vault, a
 binding whose target has no `Projects/<slug>` directory (a directory-presence proxy, not proof of content), a
 label collision, and a manifest with no usable id. All are Info rows: a duplicate id is not a failure.
+
+### `vp vault register`, `unregister`, `default`: the registry writers
+
+```sh
+vp vault register ~/vaults/quantum --label quantum --dry-run   # show the change
+vp vault register ~/vaults/quantum --label quantum             # record it
+vp vault register ~/vaults/quantum-gitlab --mirror             # a second clone of one vault
+vp vault register ~/new/place --relocate quantum               # the vault an entry names moved
+vp vault default quantum                                       # make it the host default
+vp vault unregister quantum-gitlab
+```
+
+They write the **host** config's `[vaults.<label>]` entries and nothing else: no vault file, no git, no index, no
+network. They take no `--vault` and are not vault mutators, so they work against a vault a newer vp wrote.
+
+- **`register <path>`** records the vault's path and caches its id (read from `.vibe-palace/vault.toml`). The label
+  is `--label`, else the vault's `name`, else its directory name, the same label `vp vault list` already showed, so
+  registering does not rename anything. A vault with no id registers without one and says so; run `register` on the
+  same path again after the vault has an id to cache it. A path that is already registered is **verified, not
+  rewritten**: a cached id that no longer matches the vault is a swapped mount and refuses.
+- **The default.** Once any entry exists the registry holds exactly one default, and `vault_path` is kept equal to
+  it, so the first registration on a host also writes the default entry for the existing `vault_path`, in the same
+  write. `--default` makes the new entry the default and rewrites `vault_path`; `vp vault default <label>` does the
+  same for an existing entry and prints how many projects are bound to the old and the new default, because every
+  project without a binding of its own then resolves elsewhere.
+- **One primary per id.** A second path holding an id that is already registered (or is the default `vault_path`, or a
+  binding target) is **refused** unless it is a mirror. `--mirror` needs a vault id and a registered primary; a mirror
+  is never the default, never a binding target, and is reported, not routed. The report shows both clones' redacted
+  remotes and heads so you can confirm which is which.
+- **`--relocate <label>`** records that the vault an entry names moved on disk: the new path must hold the same id and
+  the old path must be gone (if it still holds the vault it was copied, not moved: register the copy `--mirror`). One
+  write rewrites the entry, `vault_path` if it is the default, and every `[project_vaults]` value that named the old
+  path.
+- **`unregister <label>`** refuses the default, a primary that still has registered mirrors, and an entry that
+  projects are bound to. It deletes no vault and no binding.
+
+Every command takes `--dry-run` (check everything, print the change, write nothing) and `--json`.
+
+**The quantum vault: GitHub is canonical** (operator ruling, 2026-11-29). On each host, the clone whose remote is
+`github.com:suykerbuyk/quantum-vibe-palace-vault` is the quantum vault's primary, and any clone of the GitLab
+repository (`gitlab.mdh.quantum.com`) is a mirror. Both clones must carry the same id first (the vault's id back-fill
+has run), and levelling their heads is operational work that `vp vault list` shows (`mirror-behind`, `diverged`).
+
+1. If this host's `[project_vaults]` bindings point at the **GitLab** clone, re-point them to the GitHub clone by hand
+   first. A mirror is never a binding target, and a registration that would turn a bound vault into a mirror is
+   refused; `config.toml.bak` keeps the previous bytes of any vp write.
+2. `vp vault register <github clone> --label quantum --dry-run`, read it, then run it without `--dry-run`.
+3. `vp vault register <gitlab clone> --mirror --dry-run`, read the two clones' remotes, then run it.
+4. `vp vault list` now shows the GitHub clone as primary and the GitLab clone as its mirror, with no ambiguous group.
+
+**`vp config bind`, `vp vault clone --bind`, `vp vault migrate-to` and `vp init --vault-path` register the vault they
+use**, in the **same write** as their binding (the report prints a `registry:` line), when that is unambiguous. The
+first registration on a host also writes the default entry. They **refuse**, writing nothing, when the target is a
+registered mirror, its cached id does not match the vault, or it holds an id that another path this host knows also
+holds (it is a clone of a known vault, and a bind cannot choose which clone is the primary: register it yourself,
+`--mirror` if it is one, then bind to the primary). A host that already binds two projects to two paths holding one id
+therefore cannot bind a third project to either until you have made that choice with `vp vault register`. `vp vault
+clone --bind` and `migrate-to --delete` refuse **before** they clone or delete. `vp init` registers a vault it created
+in a second write after the vault exists (the id does not exist earlier), and **only when the Vault row is not FAIL**:
+a vault whose init commit failed is not registered. A vault with no manifest is reported as "not registered", not a
+failure. A bind refuses when the host's default vault cannot be read, because the registry must name the default.
+
+**Rollback.** Delete the `[vaults.*]` tables from the global config (or restore `config.toml.bak`). `vault_path` is
+always kept equal to the default entry, so it stays valid, `[project_vaults]` is unchanged, and the schema minor 3 is
+harmless to older vp.
+
+**A vault whose id was dropped.** If an old writer dropped the `id` from a vault's `vault.toml` while the registry
+caches one, the vault is refused when opened (from the release that checks ids at open). `vp vault register --adopt-id`
+is a separate task (`vault-register-adopt-id`); until it exists, restore the manifest from the vault's own history:
+`git -C <vault> log --oneline -- .vibe-palace/vault.toml`, then `git -C <vault> checkout <sha> -- .vibe-palace/vault.toml`,
+check that `vp vault id` prints the cached id, and commit and publish it as any vault change. If no commit has the id,
+`vp vault unregister <label>` then `vp vault register <path>` once you accept the vault as the one it was.
+
+**A race to know about.** Every registry write is **one compare-then-replace write** of the global config, the same one
+`vp config bind` uses: it re-reads the file, compares the bytes, then writes a `.bak` and replaces the file. It is
+**not** an atomic compare-and-set. A `vp config bind`, `vp config upgrade` or hand edit that lands in the instant
+between the compare and the rename is silently overwritten, and the verification that follows checks only the keys
+this write set. Every host-config writer shares this window; closing it takes one lock that all of them take (task
+`host-config-writers-share-one-lock`). Until then, do not run two host-config writers at once.
 
 ### `vp vault copy`: bring projects into this vault
 

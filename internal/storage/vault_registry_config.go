@@ -76,6 +76,13 @@ func readHostState() (hostState, error) {
 	if err != nil {
 		return hostState{}, err
 	}
+	return hostStateFromBytes(cfgPath, bindings, data)
+}
+
+// hostStateFromBytes builds the state from bytes a caller already read (and from
+// whose [project_vaults] it already parsed bindings), so a writer's checks, its
+// splice and its write all work on the same bytes.
+func hostStateFromBytes(cfgPath string, bindings map[string]string, data []byte) (hostState, error) {
 	st := hostState{CfgPath: cfgPath, Bytes: data, Bindings: bindings}
 	if data == nil {
 		return st, nil

@@ -244,7 +244,12 @@ func TestBindChangesOnlyItsKey(t *testing.T) {
 		if _, err := BindProjectVault(movedReq("qa")); err != nil {
 			t.Fatal(err)
 		}
-		if got, want := bindRead(t, cfg), base+"\n[project_vaults]\nqa = \"~/quantum-vault\"\n"; got != want {
+		// The bind also registers the vault it binds to (ADR-018 Decision 7), in the same
+		// write: the host default first (D3), then the target, both before the
+		// [project_vaults] table, which stays last.
+		reg := "\n[vaults.default]\npath = \"" + global + "\"\ndefault = true\n" +
+			"\n[vaults.quantum-vault]\npath = \"~/quantum-vault\"\n"
+		if got, want := bindRead(t, cfg), base+reg+"\n[project_vaults]\nqa = \"~/quantum-vault\"\n"; got != want {
 			t.Errorf("config =\n%s\nwant\n%s", got, want)
 		}
 	})
@@ -256,14 +261,18 @@ func TestBindChangesOnlyItsKey(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := strings.Replace(base, "bee = \""+other+"\"\n", "bee = \""+other+"\"\nqa = \"~/quantum-vault\"\n", 1)
+		want = strings.Replace(want, "\n[project_vaults]\n",
+			"\n[vaults.default]\npath = \""+global+"\"\ndefault = true\n\n[vaults.quantum-vault]\npath = \"~/quantum-vault\"\n\n[project_vaults]\n", 1)
 		if got := bindRead(t, cfg); got != want {
 			t.Errorf("config =\n%s\nwant\n%s", got, want)
 		}
 	})
 }
 
-// Test 12: the write is a compare-and-set on bytes — a change between the read
-// and the write refuses and leaves the other writer's bytes in place.
+// Test 12: the write compares bytes before it replaces the file — a change between
+// the read and that compare refuses and leaves the other writer's bytes in place.
+// This does NOT prove atomicity: a change after the compare is the inherited
+// lost-update window (see casWriteHostConfig).
 func TestBindRefusesConcurrentConfigChange(t *testing.T) {
 	home := rebindEnv(t)
 	splitHost(t, home, "qa")

@@ -59,10 +59,13 @@ func ConfigBindTool() mcp.Tool {
 			"for a project born in another vault (mode new). It refuses a target vault that holds any departure record " +
 			"for the project, whatever its directory still holds. It never writes a checkout — a committed " +
 			".vibe-palace.toml never carries vault_path — never re-points an existing binding, and never creates " +
-			"the global config. The write is compare-and-set on the file's bytes and is verified through the " +
+			"the global config. It also REGISTERS the vault in the host registry ([vaults.<label>], ADR-018) in the same " +
+			"write when that is unambiguous, and REFUSES, writing nothing, when the vault is a registered mirror, its cached id " +
+			"does not match, or it holds an id another known path holds. The write compares the file's bytes before it " +
+			"replaces the file (it is not an atomic compare-and-set; a concurrent host-config writer can be overwritten) and is verified through the " +
 			"resolver from every named checkout; any failure restores the file. A running MCP server resolved " +
 			"its vault at startup, so after a bind it refuses writes until the AI host reloads it. Returns " +
-			"{config_path, change, backup_path, vault, checkouts[], grep_hits[], grep_total, warnings[], dry_run}.",
+			"{config_path, change, registry[], backup_path, vault, checkouts[], grep_hits[], grep_total, warnings[], dry_run}.",
 		Schema:  configBindSchema,
 		Handler: configBindHandler,
 	}
