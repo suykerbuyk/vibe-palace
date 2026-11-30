@@ -266,6 +266,12 @@ func registerAll(reg *cli.Registry, info cli.BuildInfo) {
 	// writes nothing but shares the registration (a read-only mode that a newer
 	// vault refuses is cheaper than a second command).
 	reg.Register(mutates(cmdVaultID()))
+	// `vault list` is UNWRAPPED (no mutates()) and takes no --vault: it is host-wide
+	// and read-only. It derives the host's vault registry in memory, writes no
+	// config and no vault file, runs no `git fetch` and opens no stack, so it
+	// reaches no vault-write funnel sink and must stay usable against a vault
+	// written by a newer binary (ADR-003 amendment 2026-10-27).
+	reg.Register(cmdVaultList())
 	reg.Register(cmdVaultStatus())
 	reg.Register(cmdVaultRead())
 	reg.Register(mutates(cmdVaultWrite()))

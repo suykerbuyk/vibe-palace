@@ -145,17 +145,10 @@ func boundVaultRoot(cfgPath, name, target string) (string, error) {
 		return fmt.Errorf("%w: %s binds project %q to %s, which %s. Refusing to resolve a vault that is not there; "+
 			"fix or remove the [%s] entry", ErrVaultBindingRejected, cfgPath, name, target, why, projectVaultsKey)
 	}
-	expanded, err := expandTilde(target)
+	abs, err := bindingTargetPath(target)
 	if err != nil {
-		return "", rejected(fmt.Sprintf("cannot be expanded (%v)", err))
+		return "", rejected(err.Error())
 	}
-	// A relative target would resolve against whatever directory the process
-	// happens to run in, so one binding would name a different vault from
-	// every checkout. Only an absolute path (after ~ expansion) is a binding.
-	if !filepath.IsAbs(expanded) {
-		return "", rejected("is not an absolute path (write it absolute, or starting with ~/)")
-	}
-	abs := filepath.Clean(expanded)
 	st, err := os.Stat(abs)
 	if err != nil {
 		return "", rejected(fmt.Sprintf("cannot be read (%v)", err))
@@ -168,6 +161,25 @@ func boundVaultRoot(cfgPath, name, target string) (string, error) {
 		return "", rejected("holds no vault manifest (.vibe-palace/vault.toml)")
 	}
 	return abs, nil
+}
+
+// bindingTargetPath is the PURE half of boundVaultRoot: it expands a tier-2
+// target and requires an absolute path, touching no file. boundVaultRoot adds
+// the existence checks a resolver needs; the host registry (an inventory, which
+// lists a missing target as unreachable) uses this alone. The error text is the
+// clause boundVaultRoot embeds in its refusal.
+func bindingTargetPath(target string) (string, error) {
+	expanded, err := expandTilde(target)
+	if err != nil {
+		return "", fmt.Errorf("cannot be expanded (%v)", err)
+	}
+	// A relative target would resolve against whatever directory the process
+	// happens to run in, so one binding would name a different vault from
+	// every checkout. Only an absolute path (after ~ expansion) is a binding.
+	if !filepath.IsAbs(expanded) {
+		return "", errors.New("is not an absolute path (write it absolute, or starting with ~/)")
+	}
+	return filepath.Clean(expanded), nil
 }
 
 // ErrStaleProjectBinding marks a [project_vaults] binding whose target no

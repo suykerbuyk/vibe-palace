@@ -322,6 +322,16 @@ func gatherCheckResults() []check.Result {
 		}
 	}
 
+	// --- Host vault registry (host-wide, read-only) ---
+	//
+	// The vaults this host knows (vault_path plus the [project_vaults] targets),
+	// derived in memory: duplicate ids, mirror divergence, unreachable vaults.
+	// It reads local state only and writes nothing, so it runs whenever the
+	// global config row is not a Fail, whichever vault the cwd resolves to.
+	if globalOK {
+		results = append(results, check.CheckVaultRegistry()...)
+	}
+
 	// --- VaultSettings + Embedder + project scaffold ---
 	if globalOK {
 		if !vaultOK || vault == nil {

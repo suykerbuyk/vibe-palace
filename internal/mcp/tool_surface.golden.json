@@ -39,7 +39,7 @@
     {
       "name": "vp_check",
       "mutating": false,
-      "schema_sha256": "33ce0975bf67bb4d71e111d0a8be593c9ea7d41e9a53ffdf95e6ec2668a5e9fe"
+      "schema_sha256": "d422f2269d232e0855acab71c6493cb452dffaee8614c44b6be72908c840c48c"
     },
     {
       "name": "vp_check_summarization_queue",

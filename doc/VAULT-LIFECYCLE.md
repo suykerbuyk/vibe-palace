@@ -208,6 +208,48 @@ is configured, because a published id is the vault's identity.
 and name and returns `Audits/.surface` to what it held before (both files are in that one commit). Once the
 stamp is reverted an older `vp` is no longer refused, so revert only while no older binary can write.
 
+### `vp vault list`: the vaults this host knows
+
+```sh
+vp vault list            # one block per vault, then any findings
+vp vault list --json     # the versioned report (version 1)
+```
+
+A host can bind projects to several vaults, and nothing used to say which vaults it uses.
+`vp vault list` answers: the registry is **derived in memory** from the global `vault_path` (the default)
+and the distinct `[project_vaults]` targets ([ADR-018](adr/018-host-vault-registry-and-vault-identity.md)).
+It is read-only and host-wide: it takes no `--vault`, writes **no config and no vault file** (`.git`
+included), never runs `git fetch`, opens no index and loads no embedder. It does not change where any
+project resolves: routing is still the three tiers of ADR-012.
+
+For each vault it shows:
+
+- **label**: host-local and derived (the vault's `name`, else `default` for the default vault, else the
+  directory name); nothing persists it yet, and two different vaults deriving one label are suffixed `-2`,
+  `-3` and reported;
+- **path**, **id** and **name** (`id unknown` for a vault with none: everything still works);
+- whether it is the **default**, whether it is **reachable** (a directory holding `.vibe-palace/vault.toml`);
+- a **project count**: `Projects/<slug>` directories without a departure record. It is a directory count,
+  not proof that a project's content is present;
+- the clone's **HEAD** and branch, and its **remotes** with credentials redacted (userinfo other than
+  `git` becomes `***`; a URL's query and fragment are dropped). Ahead and behind counts come from the
+  **cached** remote-tracking ref and can be stale: run `vp vault status` on a vault for live counts. There is
+  no `--fetch`, because a fetch writes into the vault.
+
+**One id is one vault.** Two paths holding one id are two clones of one vault (for example the github and
+gitlab clones). When the default vault is one of them it is the **primary** and the others are **mirrors**,
+listed under it and only reported: a mirror is never a routing, write, default or binding target. A mirror at a
+different head from its primary is shown with how they relate (`mirror-ahead`, `mirror-behind`, `diverged`, or
+`heads-differ` when neither clone holds the other's head: vp never fetches to find out). When the default is
+**not** among them the group is **ambiguous**: no primary is chosen, and it stays so until the operator rules on
+which clone is canonical. A vault with no id is never grouped.
+
+`vp check` reports the same findings as `Vault registry` rows (also selectable with `--check vault-registry`
+and through the MCP `vp_check`): a duplicate id (both paths named), a binding whose target is a mirror, a mirror
+whose head differs from its primary's while both hold a directory for one project, an unreachable vault, a
+binding whose target has no `Projects/<slug>` directory (a directory-presence proxy, not proof of content), a
+label collision, and a manifest with no usable id. All are Info rows: a duplicate id is not a failure.
+
 ### `vp vault copy`: bring projects into this vault
 
 It acts on the **receiving** vault: your default vault, or the one

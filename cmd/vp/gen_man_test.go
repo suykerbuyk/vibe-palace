@@ -99,7 +99,7 @@ func knownCommands() []string {
 		"search", "sessions",
 		"skills", "skills list", "skills show", "skills upgrade", "skills reset",
 		"status", "tasks", "tasks epics", "tasks edit", "tasks read",
-		"vault", "vault id", "vault pull", "vault push", "vault status", "vault sync", "vault tidy",
+		"vault", "vault id", "vault list", "vault pull", "vault push", "vault status", "vault sync", "vault tidy",
 		"version",
 		"worktree", "worktree create", "worktree remove", "worktree list", "worktree reconcile",
 	}
