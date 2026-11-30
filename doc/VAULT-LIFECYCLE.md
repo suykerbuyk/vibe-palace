@@ -217,16 +217,18 @@ vp vault list --json     # the versioned report (version 1)
 
 A host can bind projects to several vaults, and nothing used to say which vaults it uses.
 `vp vault list` answers: the registry is **derived in memory** from the global `vault_path` (the default)
-and the distinct `[project_vaults]` targets ([ADR-018](adr/018-host-vault-registry-and-vault-identity.md)).
+the distinct `[project_vaults]` targets and, when the host config has them, the explicit `[vaults.<label>]`
+entries ([ADR-018](adr/018-host-vault-registry-and-vault-identity.md)).
 It is read-only and host-wide: it takes no `--vault`, writes **no config and no vault file** (`.git`
 included), never runs `git fetch`, opens no index and loads no embedder. It does not change where any
 project resolves: routing is still the three tiers of ADR-012.
 
 For each vault it shows:
 
-- **label**: host-local and derived (the vault's `name`, else `default` for the default vault, else the
-  directory name); nothing persists it yet, and two different vaults deriving one label are suffixed `-2`,
-  `-3` and reported;
+- **label**: host-local. An explicit `[vaults.<label>]` entry fixes it (shown as `registered`); otherwise it is
+  derived (the vault's `name`, else `default` for the default vault, else the directory name), and two different
+  vaults deriving one label are suffixed `-2`, `-3` and reported. An explicit label always wins a collision, and
+  registering a vault does not change the label it already had;
 - **path**, **id** and **name** (`id unknown` for a vault with none: everything still works);
 - whether it is the **default**, whether it is **reachable** (a directory holding `.vibe-palace/vault.toml`);
 - a **project count**: `Projects/<slug>` directories without a departure record. It is a directory count,
@@ -243,6 +245,33 @@ different head from its primary is shown with how they relate (`mirror-ahead`, `
 `heads-differ` when neither clone holds the other's head: vp never fetches to find out). When the default is
 **not** among them the group is **ambiguous**: no primary is chosen, and it stays so until the operator rules on
 which clone is canonical. A vault with no id is never grouped.
+
+**The explicit registry (schema 1.3).** A host config may carry a `[vaults.<label>]` table per vault:
+
+```toml
+vault_path = "~/vibe-palace-vault"     # unchanged: the default entry's mirror, which older vp reads
+
+[vaults.personal]
+path    = "~/vibe-palace-vault"
+id      = "<uuid>"                     # cached from the vault's vault.toml; absent means "id unknown"
+default = true                         # exactly one entry
+
+[vaults.quantum-gitlab]
+path   = "~/vaults/quantum-gitlab"
+id     = "<uuid>"                      # the same id as its primary
+mirror = true
+```
+
+When a registered (non-mirror) entry holds an id, it is that id's **primary** and every other path holding the
+id is a mirror: this is how the operator's ruling on which clone is canonical is recorded, and the ambiguous
+group above disappears. `vp vault list` and `vp check` report an entry whose cached id differs from the id its
+path now holds (a swapped mount, or an old writer dropped the id), an entry with no cached id whose vault now has
+one, a `vault_path` that is not the default entry's path, and a registry that breaks a rule (not exactly one
+default, a mirror that is the default or has no primary, two primaries for one id, two entries on one path).
+A table that is malformed (a bad label, a relative path, an id that is not a UUID) makes `vp vault list` refuse
+with the user exit code. **In this release the table is read only by `vp vault list` and `vp check`:** nothing
+writes it yet, and no resolution reads it, so it changes where no project resolves. An older vp ignores the
+table and still reads `vault_path`.
 
 `vp check` reports the same findings as `Vault registry` rows (also selectable with `--check vault-registry`
 and through the MCP `vp_check`): a duplicate id (both paths named), a binding whose target is a mirror, a mirror

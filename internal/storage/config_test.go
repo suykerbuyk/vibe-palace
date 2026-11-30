@@ -403,9 +403,10 @@ func TestConfigSummarizationEmpty(t *testing.T) {
 }
 
 func TestCurrentVersionMinor(t *testing.T) {
-	// 2: [project_vaults] (ADR-012).
-	if CurrentVersionMinor != 2 {
-		t.Errorf("CurrentVersionMinor = %d, want 2", CurrentVersionMinor)
+	// 2: [project_vaults] (ADR-012). 3: [vaults.<label>], the host vault
+	// registry (ADR-018). Both are additive tables an older binary ignores.
+	if CurrentVersionMinor != 3 {
+		t.Errorf("CurrentVersionMinor = %d, want 3", CurrentVersionMinor)
 	}
 }
 

@@ -16,6 +16,11 @@ const vaultRegistryRow = "Vault registry"
 // registryRowNames maps a finding code to the row that reports it. The order is
 // the order the rows are emitted in.
 var registryRowNames = []struct{ code, name string }{
+	{storage.FindingRegistryInvalid, vaultRegistryRow + ": invalid registry"},
+	{storage.FindingTwoPrimaries, vaultRegistryRow + ": two primaries for one id"},
+	{storage.FindingDefaultDisagrees, vaultRegistryRow + ": vault_path disagrees with the default entry"},
+	{storage.FindingIdentityMismatch, vaultRegistryRow + ": identity mismatch"},
+	{storage.FindingCachedIDMissing, vaultRegistryRow + ": cached id missing"},
 	{storage.FindingDuplicateID, vaultRegistryRow + ": duplicate id"},
 	{storage.FindingMirrorBinding, vaultRegistryRow + ": mirror binding target"},
 	{storage.FindingMirrorDivergence, vaultRegistryRow + ": mirror divergence"},
@@ -43,7 +48,7 @@ func CheckVaultRegistry() []Result {
 	if err != nil {
 		kind := "the host config cannot be read"
 		if errors.Is(err, storage.ErrVaultBindingRejected) {
-			kind = "the host config's [project_vaults] is malformed"
+			kind = "the host config's [project_vaults] or [vaults] is malformed"
 		}
 		return []Result{{Name: vaultRegistryRow, Status: Skip,
 			Summary: kind + "; see the Config rows", Details: []string{err.Error()}}}

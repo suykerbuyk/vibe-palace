@@ -259,3 +259,58 @@ func TestVaultList_ReadOnlyAndUnwrapped(t *testing.T) {
 		t.Errorf("vault list wrote: %v", diff)
 	}
 }
+
+// R3 slice 1: `vp vault list` shows explicit registry entries, so it can be tested
+// against a hand-written config before any writer exists.
+func TestVaultList_ExplicitRegistryEntries(t *testing.T) {
+	h := newVLHost(t)
+	personal := h.vault("personal", "personal", true, "alpha")
+	github := h.vault("quantum-github", "quantum", true, "gamma")
+	gitlab := filepath.Join(h.home, "vaults", "quantum-gitlab")
+	h.git(h.home, "clone", "-q", github, gitlab)
+	id := func(root string) string {
+		m, err := surface.ReadVaultManifest(root)
+		if err != nil || m.ID == "" {
+			t.Fatalf("no id at %s: %v", root, err)
+		}
+		return m.ID
+	}
+	h.config("vault_path = \"" + personal + "\"\n\n" +
+		"[vaults.home]\npath = \"" + personal + "\"\nid = \"" + id(personal) + "\"\ndefault = true\n\n" +
+		"[vaults.quantum]\npath = \"" + github + "\"\nid = \"" + id(github) + "\"\n\n" +
+		"[vaults.quantum-gitlab]\npath = \"" + gitlab + "\"\nid = \"" + id(github) + "\"\nmirror = true\n")
+	var code int
+	out := captureStdout(t, func() { code = cmdVaultList().Run(nil) })
+	if code != cli.ExitOK {
+		t.Fatalf("exit %d\n%s", code, out)
+	}
+	for _, want := range []string{"home  " + personal, "registered", "default", "quantum  " + github, "  quantum-gitlab  " + gitlab, "mirror of " + github} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "ambiguous") || strings.Contains(out, "Findings:") {
+		t.Errorf("a registered pair is neither ambiguous nor a finding:\n%s", out)
+	}
+
+	var rep storage.HostRegistry
+	js := captureStdout(t, func() { cmdVaultList().Run([]string{"--json"}) })
+	if err := json.Unmarshal([]byte(js), &rep); err != nil {
+		t.Fatal(err)
+	}
+	reg := 0
+	for _, v := range rep.Vaults {
+		if v.Registered {
+			reg++
+		}
+	}
+	if reg != 3 {
+		t.Errorf("--json must mark all three entries registered: %s", js)
+	}
+
+	// A malformed [vaults] table is a refusal with the user exit code.
+	h.config("vault_path = \"" + personal + "\"\n[vaults.x]\npath = 3\n")
+	if code := cmdVaultList().Run(nil); code != cli.ExitUser {
+		t.Errorf("malformed [vaults]: exit %d, want ExitUser", code)
+	}
+}

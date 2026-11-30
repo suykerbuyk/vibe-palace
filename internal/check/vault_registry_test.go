@@ -280,3 +280,92 @@ func TestCheckVaultRegistry_ImportsNoStackOrEmbedder(t *testing.T) {
 		}
 	}
 }
+
+func regCheckEntry(label, path, id string, flags ...string) string {
+	s := "[vaults." + label + "]\npath = \"" + path + "\"\n"
+	if id != "" {
+		s += "id = \"" + id + "\"\n"
+	}
+	for _, f := range flags {
+		s += f + " = true\n"
+	}
+	return s + "\n"
+}
+
+func regCheckID(t *testing.T, root string) string {
+	t.Helper()
+	m, err := surface.ReadVaultManifest(root)
+	if err != nil || m.ID == "" {
+		t.Fatalf("no id at %s: %v", root, err)
+	}
+	return m.ID
+}
+
+// R3 slice 1: the explicit-registry findings reach `vp check` as their own rows,
+// each firing only on its condition, none a Fail.
+func TestCheckVaultRegistry_ExplicitRegistryRows(t *testing.T) {
+	h := newRegCheckHost(t)
+	a := h.vault("a", true, "alpha")
+	b := h.vault("b", true, "beta")
+	a2 := h.copyVault(a, "a2")
+
+	// Healthy: a registered primary and its registered mirror raise no row.
+	h.config("vault_path = \"" + a + "\"\n\n" + regCheckEntry("p", a, regCheckID(t, a), "default") +
+		regCheckEntry("m", a2, regCheckID(t, a), "mirror") + regCheckEntry("b", b, regCheckID(t, b)))
+	if rows := CheckVaultRegistry(); len(rows) != 1 || rows[0].Status != Pass {
+		t.Fatalf("a healthy explicit registry is one Pass row: %+v", rows)
+	}
+
+	// A swapped mount: the cached id is not the vault's.
+	h.config("vault_path = \"" + a + "\"\n\n" + regCheckEntry("p", a, regCheckID(t, a), "default") +
+		regCheckEntry("b", b, regCheckID(t, a)))
+	rows := CheckVaultRegistry()
+	r, ok := rowNamed(rows, "Vault registry: identity mismatch")
+	if !ok || r.Status != Info || len(r.Details) != 1 || !strings.Contains(r.Details[0], b) {
+		t.Fatalf("identity mismatch row: %+v", rows)
+	}
+
+	// vault_path and the default entry disagree.
+	h.config("vault_path = \"" + a + "\"\n\n" + regCheckEntry("p", a, regCheckID(t, a)) +
+		regCheckEntry("b", b, regCheckID(t, b), "default"))
+	if _, ok := rowNamed(CheckVaultRegistry(), "Vault registry: vault_path disagrees with the default entry"); !ok {
+		t.Errorf("default-disagrees row missing: %+v", CheckVaultRegistry())
+	}
+
+	// An invalid registry (no default) and a cached id that is missing.
+	h.config("vault_path = \"" + a + "\"\n\n" + regCheckEntry("p", a, ""))
+	rows = CheckVaultRegistry()
+	if _, ok := rowNamed(rows, "Vault registry: invalid registry"); !ok {
+		t.Errorf("invalid registry row missing: %+v", rows)
+	}
+	if _, ok := rowNamed(rows, "Vault registry: cached id missing"); !ok {
+		t.Errorf("cached id missing row missing: %+v", rows)
+	}
+
+	// Two primaries for one id.
+	h.config("vault_path = \"" + a + "\"\n\n" + regCheckEntry("p", a, regCheckID(t, a), "default") +
+		regCheckEntry("q", a2, regCheckID(t, a)))
+	if _, ok := rowNamed(CheckVaultRegistry(), "Vault registry: two primaries for one id"); !ok {
+		t.Errorf("two primaries row missing: %+v", CheckVaultRegistry())
+	}
+	for _, r := range CheckVaultRegistry() {
+		if r.Status == Fail {
+			t.Errorf("no registry row is a Fail: %+v", r)
+		}
+		for _, d := range r.Details {
+			if strings.Contains(d, "\n") || strings.Contains(d, "vp vault ") {
+				t.Errorf("details are one prose line, with no pasteable command: %q", d)
+			}
+		}
+	}
+}
+
+func TestCheckVaultRegistry_MalformedVaultsTableIsSkipNotFail(t *testing.T) {
+	h := newRegCheckHost(t)
+	a := h.vault("a", true)
+	h.config("vault_path = \"" + a + "\"\n\n[vaults.x]\npath = 3\n")
+	rows := CheckVaultRegistry()
+	if len(rows) != 1 || rows[0].Status != Skip || !strings.Contains(rows[0].Summary, "[vaults]") {
+		t.Fatalf("%+v", rows)
+	}
+}

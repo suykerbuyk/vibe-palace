@@ -30,7 +30,7 @@ import (
 // forward-compatible. See the [meta] block in defaults.toml.
 const (
 	CurrentVersionMajor = 1
-	CurrentVersionMinor = 2
+	CurrentVersionMinor = 3
 )
 
 // MetaKind values identify which config-file schema a [meta] block belongs to.

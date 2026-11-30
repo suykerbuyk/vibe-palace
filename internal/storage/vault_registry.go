@@ -20,12 +20,14 @@ import (
 )
 
 // The read-side host vault registry (ADR-018 Decisions 3, 4, 6, 7; task
-// host-vault-registry-read-side, R2).
+// host-vault-registry-read-side, R2, and R3 slice 1).
 //
-// The registry is DERIVED IN MEMORY from the two inputs the host config already
-// has: the global vault_path (the default entry) and the distinct values of
-// [project_vaults]. Nothing here is persisted, and nothing here writes: no
-// config, no vault file, no .git entry. It opens no stack, builds no embedder,
+// The registry is DERIVED IN MEMORY from what the host config already has: the
+// global vault_path (the default entry), the distinct values of [project_vaults],
+// and, since R3, the explicit [vaults.<label>] entries (vault_registry_config.go),
+// which fix a label, a cached id, the default and any mirror. A host with no
+// [vaults] table derives exactly what R2 derived. Nothing here is persisted, and
+// nothing here writes: no config, no vault file, no .git entry. It opens no stack, builds no embedder,
 // runs no `git fetch`, and never reads a remote.
 //
 // It is an INVENTORY, not a resolver. Routing is still ResolveVaultBinding and
@@ -68,6 +70,13 @@ const (
 	FindingBindingNoProject = "binding-target-has-no-project-directory"
 	FindingLabelCollision   = "label-collision"
 	FindingManifest         = "manifest-unusable"
+	// Explicit-registry findings (R3 slice 1). They are reported, never
+	// resolved: nothing on a resolution path reads [vaults] yet.
+	FindingRegistryInvalid  = InvariantRegistryInvalid // a broken registry invariant
+	FindingTwoPrimaries     = InvariantTwoPrimaries    // two non-mirror entries cache one id
+	FindingIdentityMismatch = "identity-mismatch"      // a cached id differs from, or is missing in, the manifest
+	FindingCachedIDMissing  = "cached-id-missing"      // an entry caches no id and its vault now has one
+	FindingDefaultDisagrees = "default-disagrees"      // vault_path is not the default entry's path
 )
 
 // Divergence relations between a mirror and its primary.
@@ -109,6 +118,12 @@ type RegistryVault struct {
 	Name    string       `json:"name,omitempty"`
 	Default bool         `json:"default"`
 	Role    RegistryRole `json:"role"`
+	// Registered is true for an explicit [vaults.<label>] entry (its Label is then
+	// the written one, not derived). CachedID is that entry's cached id; Mirror is
+	// its written `mirror` flag.
+	Registered bool   `json:"registered"`
+	CachedID   string `json:"cached_id,omitempty"`
+	Mirror     bool   `json:"mirror,omitempty"`
 	// MirrorOf is the primary's path, set on a mirror.
 	MirrorOf        string `json:"mirror_of,omitempty"`
 	Reachable       bool   `json:"reachable"`
@@ -164,6 +179,10 @@ type registryInputs struct {
 	cfgPath     string
 	defaultPath string
 	bindings    map[string]string // slug -> target as written
+	// explicit is the parsed [vaults] table, sorted by label; nil when absent.
+	explicit []RegistryConfigEntry
+	// vaultPathRaw is the top-level vault_path as written; "" when absent.
+	vaultPathRaw string
 }
 
 // registryRelate classifies mirrorHead against primaryHead using a repository
@@ -176,15 +195,16 @@ type registryRelate func(primaryPath, mirrorPath, primaryHead, mirrorHead string
 // local git state. It never writes, fetches or opens a stack.
 //
 // An absent host config is an empty registry with no error. An unreadable
-// config is ErrHostConfigUnreadable and a malformed [project_vaults] is
-// ErrVaultBindingRejected: a partial inventory of a broken config is never
-// returned.
+// config is ErrHostConfigUnreadable and a malformed [project_vaults] or [vaults]
+// is ErrVaultBindingRejected: a partial inventory of a broken config is never
+// returned. A registry that parses but breaks an invariant IS returned, with the
+// violation as a finding, so the diagnostic is not locked out by what it reports.
 func DeriveHostRegistry() (HostRegistry, error) {
-	bindings, cfgPath, err := readProjectVaults()
+	st, err := readHostState()
 	if err != nil {
 		return HostRegistry{}, err
 	}
-	in := registryInputs{cfgPath: cfgPath, bindings: bindings}
+	in := registryInputs{cfgPath: st.CfgPath, bindings: st.Bindings, explicit: st.Registry, vaultPathRaw: st.VaultPathRaw}
 	if p, _, derr := ResolveGlobalVaultPath(); derr == nil {
 		in.defaultPath = p
 	}
@@ -212,11 +232,61 @@ func deriveRegistry(in registryInputs, probe func(path string) registryProbe, re
 		}
 		return nil
 	}
-	if in.defaultPath != "" {
-		entries = append(entries, &RegistryVault{Path: in.defaultPath, Default: true})
-	} else {
+	for _, v := range registryInvariantViolations(in.explicit) {
+		add(v.Code, "warn", strings.Join(v.Labels, ","), nil, "%s", v.Message)
+	}
+	// Explicit entries first, with their written label. The default is the
+	// explicit default when there is exactly one; with none or several (an
+	// invariant violation, reported above) the vault_path vault stays the default,
+	// as it is for a host with no [vaults].
+	explicitDefaults := 0
+	for _, x := range in.explicit {
+		if x.Default {
+			explicitDefaults++
+		}
+	}
+	defaultPath := in.defaultPath
+	for _, x := range in.explicit {
+		p, err := bindingTargetPath(x.Path)
+		if err != nil {
+			continue // parseVaultRegistry refuses this; defensive only
+		}
+		if e := find(p); e != nil {
+			continue // a duplicate root is already reported as an invariant violation
+		}
+		e := &RegistryVault{Path: p, Label: x.Label, Registered: true, CachedID: x.ID, Mirror: x.Mirror,
+			Default: x.Default && !x.Mirror && explicitDefaults == 1}
+		entries = append(entries, e)
+		if e.Default {
+			defaultPath = p
+			if in.defaultPath == "" || !sameVaultRoot(in.defaultPath, p) {
+				what := "has no global vault_path"
+				if in.defaultPath != "" {
+					what = "has vault_path " + in.defaultPath
+				}
+				add(FindingDefaultDisagrees, "warn", "vault_path", []string{p},
+					"this host %s, but the default entry %q is %s; they must name the same vault (the registry writer keeps them equal)",
+					what, x.Label, p)
+			}
+		}
+	}
+	switch {
+	case defaultPath != "":
+		if e := find(defaultPath); e != nil {
+			if explicitDefaults != 1 && !e.Mirror {
+				e.Default = true
+			}
+		} else {
+			entries = append(entries, &RegistryVault{Path: defaultPath, Default: true})
+		}
+	default:
 		add(FindingNoDefault, "info", "vault_path", nil,
 			"this host has no global vault_path, so there is no default vault (a host that works only from per-checkout overrides has none)")
+	}
+	// vault_path differing from the explicit default is still a vault the
+	// resolver reaches today (tier 3), so it is listed too, not as the default.
+	if explicitDefaults == 1 && in.defaultPath != "" && find(in.defaultPath) == nil {
+		entries = append(entries, &RegistryVault{Path: in.defaultPath})
 	}
 
 	slugs := make([]string, 0, len(in.bindings))
@@ -257,6 +327,22 @@ func deriveRegistry(in registryInputs, probe func(path string) registryProbe, re
 		if p.ManifestNote != "" {
 			add(FindingManifest, "info", e.Path, []string{e.Path}, "the vault at %s has no usable id: %s", e.Path, p.ManifestNote)
 		}
+		if e.Registered && p.Reachable {
+			switch {
+			case e.CachedID != "" && e.ID != e.CachedID:
+				found := e.ID
+				if found == "" {
+					found = "none"
+				}
+				add(FindingIdentityMismatch, "warn", e.Label, []string{e.Path},
+					"the entry %q caches vault id %s, but %s now holds id %s (a swapped mount, or an old writer dropped the id)",
+					e.Label, e.CachedID, e.Path, found)
+			case e.CachedID == "" && e.ID != "":
+				add(FindingCachedIDMissing, "info", e.Label, []string{e.Path},
+					"the entry %q caches no vault id, and %s now holds id %s; registering the path again would cache it",
+					e.Label, e.Path, e.ID)
+			}
+		}
 	}
 
 	assignRoles(entries, add)
@@ -266,7 +352,7 @@ func deriveRegistry(in registryInputs, probe func(path string) registryProbe, re
 		}
 		var primary *RegistryVault
 		for _, o := range entries {
-			if o.Role == RolePrimary && o.ID == e.ID {
+			if o.Role == RolePrimary && roleID(o) == roleID(e) {
 				primary = o
 			}
 		}
@@ -303,25 +389,76 @@ func deriveRegistry(in registryInputs, probe func(path string) registryProbe, re
 	return reg
 }
 
+// roleID is the id an entry is grouped by: the id its vault holds now, else, for
+// an explicit entry whose vault cannot be read, the id it caches (so an
+// unreachable mirror still groups with its primary).
+func roleID(e *RegistryVault) string {
+	if e.ID != "" {
+		return e.ID
+	}
+	if e.Registered && !e.Reachable {
+		return e.CachedID
+	}
+	return ""
+}
+
 // assignRoles groups entries by known id and decides each group's roles.
+//
+// A group with an explicit (registered, non-mirror) entry takes its primary from
+// the registry: that entry is the primary, every other member is a mirror (a
+// registered one by its flag, an unregistered one, such as a binding target,
+// because the registry already names a primary for its id). Two explicit
+// non-mirror entries leave the group ambiguous (a hand-edited registry; reported
+// as an invariant violation). A group with no explicit primary is decided as it
+// was before R3: the default is the primary, else the group is ambiguous.
 func assignRoles(entries []*RegistryVault, add func(code, sev, subject string, paths []string, format string, a ...any)) {
 	groups := map[string][]*RegistryVault{}
 	var ids []string
 	for _, e := range entries {
-		if e.ID == "" {
+		id := roleID(e)
+		if id == "" {
 			e.Role = RoleUnidentified
 			continue
 		}
-		if _, ok := groups[e.ID]; !ok {
-			ids = append(ids, e.ID)
+		if _, ok := groups[id]; !ok {
+			ids = append(ids, id)
 		}
-		groups[e.ID] = append(groups[e.ID], e)
+		groups[id] = append(groups[id], e)
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
 		g := groups[id]
+		var explicit []*RegistryVault
+		for _, e := range g {
+			if e.Registered && !e.Mirror {
+				explicit = append(explicit, e)
+			}
+		}
+		switch {
+		case len(explicit) == 1:
+			for _, e := range g {
+				if e == explicit[0] {
+					e.Role = RolePrimary
+				} else {
+					e.Role = RoleMirror
+				}
+			}
+			continue
+		case len(explicit) > 1:
+			for _, e := range g {
+				e.Role = RoleAmbiguous
+				if e.Registered && e.Mirror {
+					e.Role = RoleMirror
+				}
+			}
+			continue
+		}
 		if len(g) == 1 {
-			g[0].Role = RolePrimary
+			if g[0].Registered && g[0].Mirror {
+				g[0].Role = RoleMirror // a mirror with no primary; the invariant finding says so
+			} else {
+				g[0].Role = RolePrimary
+			}
 			continue
 		}
 		var def *RegistryVault
@@ -334,6 +471,9 @@ func assignRoles(entries []*RegistryVault, add func(code, sev, subject string, p
 			paths := make([]string, 0, len(g))
 			for _, e := range g {
 				e.Role = RoleAmbiguous
+				if e.Registered && e.Mirror {
+					e.Role = RoleMirror
+				}
 				paths = append(paths, e.Path)
 			}
 			sort.Strings(paths)
@@ -397,17 +537,7 @@ func assignLabels(entries []*RegistryVault, add func(code, sev, subject string, 
 	}
 	used := map[string]*seen{}
 	var bases []string
-	for _, e := range order {
-		base := ""
-		switch {
-		case e.Name != "" && surface.ValidateVaultName(e.Name) == nil:
-			base = e.Name
-		case e.Default:
-			base = "default"
-		default:
-			base = surface.DefaultVaultName(e.Path)
-		}
-		e.LabelDerived = true
+	claim := func(base string, e *RegistryVault) *seen {
 		s := used[base]
 		if s == nil {
 			s = &seen{ident: map[string]bool{}}
@@ -421,6 +551,33 @@ func assignLabels(entries []*RegistryVault, add func(code, sev, subject string, 
 			s.ident["path:"+e.Path] = true
 		}
 		s.paths = append(s.paths, e.Path)
+		return s
+	}
+	// A registered entry's label is the written one; it claims that label before
+	// any derived label is chosen, so a derived label that equals it is suffixed.
+	for _, e := range order {
+		if e.Registered {
+			e.LabelDerived = false
+			if s := claim(e.Label, e); s.first == nil {
+				s.first = e
+			}
+		}
+	}
+	for _, e := range order {
+		if e.Registered {
+			continue
+		}
+		base := ""
+		switch {
+		case e.Name != "" && surface.ValidateVaultName(e.Name) == nil:
+			base = e.Name
+		case e.Default:
+			base = "default"
+		default:
+			base = surface.DefaultVaultName(e.Path)
+		}
+		e.LabelDerived = true
+		s := claim(base, e)
 		if s.n == 1 {
 			e.Label = base
 			s.first = e

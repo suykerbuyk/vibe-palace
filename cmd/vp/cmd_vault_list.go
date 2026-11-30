@@ -32,14 +32,15 @@ func cmdVaultList() *cli.Command {
 			"(\"id unknown\" for a vault that has none), whether it is the default, whether it is reachable, how many " +
 			"Projects/<slug> directories it holds (a directory count, not proof of content; a project with a departure " +
 			"record is not counted), its clone head and branch, and its remotes with credentials redacted. " +
-			"Two paths that hold one vault id are one vault: when the default is one of them it is the primary and the " +
+			"Two paths that hold one vault id are one vault: when a registered (non-mirror) entry is one of them, or " +
+			"else when the default is, it is the primary and the " +
 			"others are mirrors, reported only (a mirror is never a routing, write, default or binding target); when the " +
 			"default is not among them the group is ambiguous, with no primary, until the operator names the canonical " +
 			"clone. Ahead and behind counts come from the cached remote-tracking ref and may be stale; run `vp vault " +
 			"status` on a vault for live counts. The command is read-only: it writes no config and no vault file, " +
 			"never runs `git fetch`, opens no index and loads no embedder. Findings are the same ones `vp check` reports " +
-			"in its Vault registry rows. Label is host-local and derived (the vault's name, else its directory name); " +
-			"nothing persists it yet.",
+			"in its Vault registry rows. Label is host-local: the label written in an explicit [vaults.<label>] entry " +
+			"of the host config (shown as registered), else derived (the vault's name, else its directory name).",
 		Flags: vaultListFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp vault list", Comment: "Show every vault this host knows"},
@@ -120,10 +121,22 @@ func describeRegistryVault(v storage.RegistryVault) string {
 	switch v.Role {
 	case storage.RoleMirror:
 		role = "mirror of " + v.MirrorOf
+		if v.MirrorOf == "" {
+			role = "mirror with no primary"
+		}
 	case storage.RoleAmbiguous:
 		role = "ambiguous: several paths hold this id and none is the default; no primary"
 	case storage.RoleUnidentified:
 		role = ""
+	}
+	if v.Registered {
+		parts = append(parts, "registered")
+		switch {
+		case v.CachedID == "":
+			parts = append(parts, "no cached id")
+		case v.ID != v.CachedID:
+			parts = append(parts, "cached id "+v.CachedID+" does not match")
+		}
 	}
 	if v.Default {
 		parts = append(parts, "default")

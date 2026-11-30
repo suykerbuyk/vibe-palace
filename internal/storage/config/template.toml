@@ -34,10 +34,12 @@ log_level = "info"
 
 # Managed by vp. The version fields drive schema migration — do not
 # hand-edit unless you know what you're doing. Run 'vp config upgrade'
-# to add missing keys when vp is updated.
+# to add missing keys when vp is updated. Schema 1.3 adds the optional
+# [vaults.<label>] host vault registry (ADR-018), written only by vp's
+# register commands; older vp releases ignore it.
 [meta]
 version_major = 1
-version_minor = 2
+version_minor = 3
 # kind identifies which schema this file follows ("global", "cwd-project",
 # or "host-project"). Do not change for an existing file.
 # kind = "global"
