@@ -857,40 +857,7 @@ func checkCompatibleAs(vaultPath string, binarySurface int) error {
 		return &VaultUnreachableError{Path: vaultPath, Err: err}
 	}
 
-	// Every root ResolveStampDir can return MUST appear here. A stamp this scan
-	// does not read is a stamp that gates nothing: the vault's version floor
-	// would ignore it, and an older binary would be told `pass` for a vault only
-	// a newer one can safely write.
-	patterns := []string{
-		filepath.Join(vaultPath, "Projects", "*", stampFilename),
-		filepath.Join(vaultPath, "palace", "*", stampFilename),
-		filepath.Join(vaultPath, "Templates", stampFilename),
-		filepath.Join(vaultPath, "Audits", stampFilename),
-	}
-
-	maxSurface := 0
-	worstDir := ""
-	worstWriter := ""
-
-	for _, pat := range patterns {
-		matches, err := filepath.Glob(pat)
-		if err != nil {
-			continue
-		}
-		for _, m := range matches {
-			stampDir := filepath.Dir(m)
-			s, err := ReadStamp(stampDir)
-			if err != nil {
-				// Malformed stamps are not gating events; skip silently.
-				continue
-			}
-			if s.Surface > maxSurface {
-				maxSurface = s.Surface
-				worstDir = stampDir
-				worstWriter = s.LastWriter
-			}
-		}
-	}
+	maxSurface, worstDir, worstWriter := scanMaxStamp(vaultPath)
 
 	if maxSurface > binarySurface {
 		return &IncompatibleError{
@@ -901,4 +868,63 @@ func checkCompatibleAs(vaultPath string, binarySurface int) error {
 		}
 	}
 	return nil
+}
+
+// stampScanPatterns is every root ResolveStampDir can return. A stamp this scan
+// does not read is a stamp that gates nothing: the vault's version floor would
+// ignore it, and an older binary would be told `pass` for a vault only a newer
+// one can safely write. It is the ONE list: CheckCompatible and MaxStampSurface
+// both read it.
+func stampScanPatterns(vaultPath string) []string {
+	return []string{
+		filepath.Join(vaultPath, "Projects", "*", stampFilename),
+		filepath.Join(vaultPath, "palace", "*", stampFilename),
+		filepath.Join(vaultPath, "Templates", stampFilename),
+		filepath.Join(vaultPath, "Audits", stampFilename),
+	}
+}
+
+// scanMaxStamp returns the highest surface any stamp under vaultPath records,
+// the directory that holds it and its last writer. Malformed stamps are not
+// gating events and are skipped.
+func scanMaxStamp(vaultPath string) (maxSurface int, worstDir, worstWriter string) {
+	for _, pat := range stampScanPatterns(vaultPath) {
+		matches, err := filepath.Glob(pat)
+		if err != nil {
+			continue
+		}
+		for _, m := range matches {
+			stampDir := filepath.Dir(m)
+			s, err := ReadStamp(stampDir)
+			if err != nil {
+				continue
+			}
+			if s.Surface > maxSurface {
+				maxSurface = s.Surface
+				worstDir = stampDir
+				worstWriter = s.LastWriter
+			}
+		}
+	}
+	return maxSurface, worstDir, worstWriter
+}
+
+// IdentityFloorSurface is the surface at which vault ids exist (ADR-018). `vp
+// init` back-fills an id only into a vault already stamped at or above it: every
+// older binary is then already refused writes by CheckCompatible, so the
+// back-fill strands no host. It is deliberately NOT MCPSurfaceVersion, which
+// moves.
+const IdentityFloorSurface = 12
+
+// MaxStampSurface returns the highest surface recorded by any stamp the vault
+// scan reads (the same roots CheckCompatible reads). 0 means no stamp.
+func MaxStampSurface(vaultPath string) (int, error) {
+	if vaultPath == "" {
+		return 0, ErrNoVault
+	}
+	if _, err := os.Stat(vaultPath); err != nil {
+		return 0, &VaultUnreachableError{Path: vaultPath, Err: err}
+	}
+	m, _, _ := scanMaxStamp(vaultPath)
+	return m, nil
 }

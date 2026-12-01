@@ -273,15 +273,18 @@ func TestInitVaultPathRegistersTheVaultItCreates(t *testing.T) {
 	}
 }
 
-func TestInitWithoutVaultPathRegistersNothing(t *testing.T) {
+// Plain `vp init` registers the vault it uses too (task
+// vp-init-converges-vault-identity-and-registration, ruling O-4): a fresh host's
+// default vault is registered, as the default entry.
+func TestInitWithoutVaultPathRegistersTheDefaultVault(t *testing.T) {
 	configDir, _ := initTestEnv(t, false)
 	cfg := filepath.Join(configDir, "vibe-palace", "config.toml")
 	code, out := runInit(t, newProject(t), "--name", "plain")
 	if code != cli.ExitOK {
 		t.Fatalf("exit %d\n%s", code, out)
 	}
-	if len(registryLabelsIn(t, cfg)) != 0 || strings.Contains(out, "Vault registry") {
-		t.Errorf("plain `vp init` names no vault and registers nothing:\n%s", out)
+	if got := registryLabelsIn(t, cfg); len(got) != 1 || !strings.Contains(out, "Vault registry") {
+		t.Errorf("plain `vp init` registers the default vault (labels %v):\n%s", got, out)
 	}
 }
 

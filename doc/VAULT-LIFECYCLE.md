@@ -209,6 +209,59 @@ is configured, because a published id is the vault's identity.
 and name and returns `Audits/.surface` to what it held before (both files are in that one commit). Once the
 stamp is reverted an older `vp` is no longer refused, so revert only while no older binary can write.
 
+### `vp init`: the one-command path
+
+`vp init` converges a host onto its vault. It first **preflights everything read-only**, then writes, in this
+order: the vault's identity, the host config, the vault step, the registration, the project binding, and the
+onboarding. Each step is checked first and is a no-op when it is already done, so **a second `vp init` on a
+converged host changes nothing** (host config, `local.toml`, project files and vault) and needs no network.
+
+```sh
+# a fresh host, and a vault that is already stamped surface 12 but has no id yet
+vp init --vault-path ~/my-vault --vault-name personal --dry-run   # the whole plan, writing nothing
+vp init --vault-path ~/my-vault --vault-name personal             # then the same line without --dry-run
+```
+
+- **The target vault** is `--vault-path`, else (on a first install) `~/vibe-palace-vault`, else the vault the
+  project already resolves to (its `local.toml` override, its `[project_vaults]` binding, or the host default).
+  Only that one vault is converged.
+- **The identity is back-filled** through the same machinery as `vp vault id --backfill` (the surface stamp
+  first, then the id, in one published commit, with every safeguard), but ONLY when the vault is already stamped
+  at surface 12 or later, so no older host can be stranded, and ONLY with `--vault-name NAME`. The name is
+  shared and permanent, so init never guesses it, not even from a name the manifest already holds. A vault with
+  no id and no `--vault-name` is refused before anything is written. A vault stamped below 12 is not refused:
+  init reports that it was not back-filled, names `vp vault id --backfill`, and carries on (the vault is
+  registered without an id, and a later `vp init` caches the id once it exists). For a vault that already has an
+  id, `--vault-name` must be absent or equal to its name: a different name is refused (init never renames). A
+  vault init itself creates takes `--vault-name` as its name (default: the directory's basename).
+- **Refusals write nothing.** An identity refusal (a dirty vault, a vault behind or ahead of a remote, an
+  unreachable remote, a remote that already holds an id, a symbolic-linked `Audits` or `.vibe-palace`)
+  stops init before the host config, the vault step, the registration, the binding and the onboarding. The
+  same proof (clean, level with every remote, reachable) runs whenever init will WRITE the vault: the identity
+  back-fill, and the vault step's `.gitignore` top-up, which is re-derived under the vault lock at the write and
+  committed under that same lock. A converged re-run writes nothing, so it does not run it: a dirty or behind
+  vault is reported as an Info row (`run vp vault sync`, from local state and the last fetch) and an unreachable
+  remote does not matter. vp's own lock sidecars (`.vp-locks/.gc` and `.vp-locks/<hash>.lock`) never count as
+  dirt, even on a vault whose `.gitignore` predates them; any other file under `.vp-locks/` does.
+- **An interrupted back-fill is finished by re-running `vp init`.** If one remote accepted the back-fill commit
+  and another refused it, the id and R1's marker stay on this host. The next `vp init` (with or without
+  `--vault-name`) publishes the SAME id to the remaining remotes before it registers or binds anything. Until it
+  does, init registers and binds nothing.
+- **Two hosts racing** produce one id: the second publish is refused, rolled back, and init says to pull and
+  re-run.
+- **The registration** is the same single write as `vp vault register` (and a plain `vp init` now registers the
+  vault it uses too). A tier-2 bind registers in its own write.
+- **`--dry-run`** prints the identity plan (name, branch, HEAD, remotes, files, digest) or the refusal, the
+  registration and binding previews with their refusals, and the onboarding steps with the paths each may
+  write (their effects are not previewed). It exits non-zero when any row is a refusal. Nothing is written.
+- **Restart your AI hosts.** When init changed the host config or a vault identity it prints a notice (and the
+  stale-`vp mcp` row when a running server is stale): a running MCP server resolved its vault at startup and
+  refuses writes until the AI host reloads it. vp cannot restart an AI host. A no-op re-run prints neither.
+
+Exit codes: 0 converged (including "not back-filled, stamped below 12"); 1 a refusal the operator can fix;
+2 an I/O failure or a publication whose state could not be read back. `vp init` does not close the host-config
+write race that every host-config writer has; do not run two of them at once.
+
 ### `vp vault list`: the vaults this host knows
 
 ```sh

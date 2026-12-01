@@ -21,7 +21,10 @@ import (
 type VaultSeed struct {
 	VaultPath  string
 	GitEnabled bool
-	seedSet    bool
+	// Name is the shared name a vault THIS run creates is born with (`vp init
+	// --vault-name`); empty keeps the directory-derived default.
+	Name    string
+	seedSet bool
 }
 
 func (s VaultSeed) WithCreate() VaultSeed { s.seedSet = true; return s }
@@ -333,7 +336,7 @@ func (r *VaultReconciler) Apply(_ context.Context, p Plan) (Report, error) {
 				// here, like the format stamp, never on opening an existing vault.
 				// Non-fatal for the same reason; the vault then reads as id unknown
 				// and `vp vault id` backfills it.
-				if _, err := surface.EnsureVaultIdentity(a.Target, ""); err != nil {
+				if _, err := surface.EnsureVaultIdentity(a.Target, r.seed.Name); err != nil {
 					rep.Errors = append(rep.Errors, vaultApplyErr(VaultArtifactFormatStamp, "mint the vault identity", err))
 				}
 			}

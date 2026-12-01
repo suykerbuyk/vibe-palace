@@ -192,25 +192,41 @@ func TestInitLeavesTheVaultCleanOnEveryPath(t *testing.T) {
 		})
 	}
 
-	t.Run("F-dirty: an operator's uncommitted .gitignore edit is never committed", func(t *testing.T) {
+	t.Run("F-dirty: an operator's uncommitted .gitignore edit stops init before it writes the vault", func(t *testing.T) {
+		// The vault step would write (a canonical top-up), so the write-time proof
+		// applies and a dirty vault is refused: nothing is written, the operator's
+		// edit is untouched and never committed. (Before the identity-convergence
+		// change init topped the file up and left it uncommitted.)
 		initTestEnv(t, false)
 		vault := clonedVault(t)
 		before := gitIn(t, vault, "rev-parse", "HEAD:.gitignore")
-		if err := os.WriteFile(filepath.Join(vault, ".gitignore"), []byte(".DS_Store\nmine/\n"), 0o644); err != nil {
+		mine := []byte(".DS_Store\nmine/\n")
+		if err := os.WriteFile(filepath.Join(vault, ".gitignore"), mine, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		code, out := runInit(t, newProject(t), "--name", "newp", "--vault-path", vault)
-		if code != cli.ExitOK {
-			t.Fatalf("exit %d\n%s", code, out)
+		if code != cli.ExitUser {
+			t.Fatalf("exit %d, want %d\n%s", code, cli.ExitUser, out)
 		}
-		if st := porcelain(t, vault); st != "M .gitignore" {
-			t.Errorf("porcelain = %q, want only the operator's own ` M .gitignore`", st)
+		// The lock the write-time proof took leaves its own sidecars (".vp-locks/"),
+		// which the cleanliness proof does not count; nothing else may differ.
+		var st []string
+		for _, l := range strings.Split(porcelain(t, vault), "\n") {
+			if !strings.HasPrefix(l, "?? .vp-locks/") {
+				st = append(st, l)
+			}
+		}
+		if got := strings.Join(st, "\n"); got != "M .gitignore" {
+			t.Errorf("porcelain = %q, want only the operator's own ` M .gitignore` (plus vp's lock sidecars)", got)
+		}
+		if got, _ := os.ReadFile(filepath.Join(vault, ".gitignore")); string(got) != string(mine) {
+			t.Errorf("init touched the operator's .gitignore: %q", got)
 		}
 		if after := gitIn(t, vault, "rev-parse", "HEAD:.gitignore"); after != before {
 			t.Errorf("init committed a .gitignore carrying an edit it did not make")
 		}
-		if !strings.Contains(foldSpace(out), "left uncommitted") {
-			t.Errorf("the Vault row does not name the file it left:\n%s", out)
+		if !strings.Contains(foldSpace(out), "uncommitted changes") {
+			t.Errorf("the Vault row does not say why it refused:\n%s", out)
 		}
 	})
 

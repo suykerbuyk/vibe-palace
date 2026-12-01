@@ -78,6 +78,14 @@ keys, which is the surface axis, not the format axis (ADR-010). The window is op
 ruling 3) and follows the standing rule that a live-vault migration is manual and rehearsed first.
 *Delivered by:* R1.
 
+*Amendment, 2026-12-01 (operator ruling, task `vp-init-converges-vault-identity-and-registration`).* For the
+`vp init` path ONLY, init may back-fill a vault's identity itself, through R1's `BackfillVaultIdentity` and every
+one of its safeguards, when the vault is already stamped at surface 12 or later and the operator passes
+`--vault-name` (a shared, permanent name is never guessed; an id-bearing vault is never renamed). Below that
+surface init does not back-fill: it reports an Info row, exits 0, and names the manual procedure (`vp vault id
+--backfill`); this is not a refusal. `vp vault id --backfill` is unchanged, and hooks never back-fill. This amends operator
+ruling 3 ("explicit, manual, windowed") for the init path only.
+
 **3. The host config becomes a registry: `[vaults.<label>]`.**
 Each entry has `path` and a cached `id`, verified at open: a path that now holds a different id is refused
 (a swapped mount, the same posture as ADR-012's stale-binding refusal). One entry is the default. The

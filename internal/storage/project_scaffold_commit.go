@@ -18,6 +18,7 @@ import (
 	"github.com/suykerbuyk/vibe-palace/internal/slug"
 	"github.com/suykerbuyk/vibe-palace/internal/surface"
 	"github.com/suykerbuyk/vibe-palace/internal/templates"
+	"github.com/suykerbuyk/vibe-palace/internal/vaultlock"
 )
 
 // ScaffoldCommit is what CommitProjectScaffold did.
@@ -266,6 +267,34 @@ type VaultInitCommitOptions struct {
 // in Skipped only when opts.Wrote is set. The check-then-commit window is the
 // same, and so is its bound.
 func CommitVaultInit(vaultRoot string, opts VaultInitCommitOptions) (ScaffoldCommit, error) {
+	return commitVaultInitWith(vaultRoot, opts, func(msg string, paths []string) (string, error) {
+		res, err := CommitAndPushPaths(vaultRoot, msg, paths, false)
+		if err != nil || res == nil {
+			return "", err
+		}
+		return res.CommitSHA, nil
+	})
+}
+
+// CommitVaultInitHeld is CommitVaultInit for a caller that ALREADY HOLDS the
+// vault root lock (held, from vaultlock.AcquireHeld(root, root)): it commits
+// through the lock-held path and never re-acquires, because the lock is
+// non-reentrant. `vp init` holds one lock from its write-time level proof
+// through this commit, so no other writer can move HEAD between the proof and
+// the commit (see ApplyVaultInitStep).
+func CommitVaultInitHeld(held *vaultlock.Held, opts VaultInitCommitOptions) (ScaffoldCommit, error) {
+	if err := held.RequireRoot(); err != nil {
+		return ScaffoldCommit{}, err
+	}
+	root := held.Root()
+	return commitVaultInitWith(root, opts, func(msg string, paths []string) (string, error) {
+		return commitPathsHeldLocal(held, msg, paths)
+	})
+}
+
+// commitVaultInitWith is the gate-and-select body of CommitVaultInit and
+// CommitVaultInitHeld: they differ only in how the chosen paths are committed.
+func commitVaultInitWith(vaultRoot string, opts VaultInitCommitOptions, commit func(msg string, paths []string) (string, error)) (ScaffoldCommit, error) {
 	var eligible, kept []string
 	if err := RefuseIfGitDisabled(vaultRoot, "commit the vault's .gitignore and data-format stamp"); err != nil {
 		return ScaffoldCommit{}, err
@@ -312,13 +341,9 @@ func CommitVaultInit(vaultRoot string, opts VaultInitCommitOptions) (ScaffoldCom
 		return ScaffoldCommit{Kept: kept}, nil
 	}
 
-	res, err := CommitAndPushPaths(vaultRoot, vaultInitCommitMessage(vaultRoot, eligible), eligible, false)
+	sha, err := commit(vaultInitCommitMessage(vaultRoot, eligible), eligible)
 	if err != nil {
 		return ScaffoldCommit{Paths: eligible, Kept: kept}, err
-	}
-	var sha string
-	if res != nil {
-		sha = res.CommitSHA
 	}
 	return ScaffoldCommit{Committed: sha != "", SHA: sha, Paths: eligible, Kept: kept}, nil
 }

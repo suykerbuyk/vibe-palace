@@ -428,6 +428,35 @@ func commitAndPushPathsCore(vaultPath, message string, paths []string, push bool
 	return result, nil
 }
 
+// commitPathsHeldLocal is a local-only (push=false) commitAndPushPathsCore for a
+// caller that already holds the vault root lock as held: the same prologue,
+// pending-departure guard and stage-and-commit, WITHOUT acquiring the lock, so
+// a caller that proved the vault's state under the lock can commit under that
+// same lock. It returns the short SHA of the commit it made ("" for a no-op).
+func commitPathsHeldLocal(held *vaultlock.Held, message string, paths []string) (string, error) {
+	if err := held.RequireRoot(); err != nil {
+		return "", err
+	}
+	vaultPath := held.Root()
+	if err := RefuseIfGitDisabled(vaultPath, "commit"); err != nil {
+		return "", err
+	}
+	surface.GuardTestVaultCommit(vaultPath, "commitPathsHeldLocal")
+	_, keep, err := prepareCommitPaths(vaultPath, paths)
+	if err != nil || len(keep) == 0 {
+		return "", err
+	}
+	if err := refuseOnPendingDepartures(vaultPath); err != nil {
+		return "", err
+	}
+	committed, _, err := stageAndCommitLocked(vaultPath, nil, defaultCommitLimits, message, "", keep)
+	if err != nil || !committed {
+		return "", err
+	}
+	sha, _ := gitCmd(vaultPath, 10*time.Second, "rev-parse", "--short", "HEAD")
+	return sha, nil
+}
+
 // prepareCommitPaths is the unlocked prologue every path committer shares:
 // refuse an empty path list and a nested vault git, drop paths git cannot
 // stage, and check the commit identity. An empty keep with a nil error is the

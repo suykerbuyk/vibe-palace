@@ -496,10 +496,15 @@ func TestInitSkipsExistingConfig(t *testing.T) {
 	cmd := cmdInit(cli.BuildInfo{Version: "test"})
 	cmd.Run([]string{projDir, "--name", "test"})
 
-	// Config must not have been overwritten.
+	// Config must not have been overwritten. Plain `vp init` now registers the
+	// vault the project resolves to (task vp-init-converges-vault-identity-and-
+	// registration), which appends a [vaults.*] entry; every line the operator
+	// already had must survive it.
 	after, _ := os.ReadFile(globalConfig)
-	if string(before) != string(after) {
-		t.Error("global config was overwritten, should have been skipped")
+	for _, l := range strings.Split(strings.TrimSpace(string(before)), "\n") {
+		if l != "" && !strings.Contains(string(after), l) {
+			t.Errorf("global config was overwritten: the line %q is gone:\n%s", l, after)
+		}
 	}
 }
 

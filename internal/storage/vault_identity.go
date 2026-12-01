@@ -130,12 +130,6 @@ func planVaultIdentityLocked(held *vaultlock.Held, req VaultIdentityRequest, che
 	} else if m.ID != "" {
 		refuse("%s already carries the vault id %s: the id is minted once", vaultManifestRel, m.ID)
 	}
-	if dirty, err := HasUncommittedChanges(root); err != nil {
-		refuse("cannot tell whether the vault is clean: %v", err)
-	} else if dirty {
-		refuse("the vault has uncommitted changes; commit or tidy them first (`vp vault tidy`), so the backfill commit holds exactly the stamp and the id")
-	}
-
 	plan.Branch = branchOrMain(root)
 	head, herr := gitCmd(root, 10*time.Second, "rev-parse", "--verify", "HEAD^{commit}")
 	if herr != nil {
@@ -143,11 +137,12 @@ func planVaultIdentityLocked(held *vaultlock.Held, req VaultIdentityRequest, che
 	}
 	plan.Head = head
 
-	remotes, rerr := lifecycleRemoteOrder(root)
-	if rerr != nil {
-		refuse("%v", rerr)
-	}
+	// The shared proof (clean, level with every remote, reachable), the same one
+	// `vp init` runs before it writes the vault. The cleanliness half excludes
+	// vp's own lock sidecars: the lock this plan holds creates one.
+	remotes, tips, levelRefusals := VaultLevelRefusals(root, plan.Branch, head)
 	plan.Remotes = remotes
+	plan.Refusals = append(plan.Refusals, levelRefusals...)
 	switch {
 	case len(remotes) == 0 && !req.Rehearsal:
 		refuse("%s has no remote: a live vault must have its remotes, because the backfill is a published commit. "+
@@ -155,18 +150,10 @@ func planVaultIdentityLocked(held *vaultlock.Held, req VaultIdentityRequest, che
 	case len(remotes) > 0 && req.Rehearsal:
 		refuse("--rehearsal is only for a vault with no remote; %s has: %s", root, strings.Join(remotes, ", "))
 	}
-	tips := make([]string, 0, len(remotes))
-	for _, r := range remotes {
-		tip, terr := liveTip(root, r, plan.Branch)
-		if terr != nil {
-			refuse("%v", terr)
-			continue
-		}
-		tips = append(tips, r+"="+tip)
-		if head != "" && tip != head {
-			refuse("%s/%s is %s, HEAD is %s: pull or push first, so that nothing unseen or unpushed exists",
-				r, plan.Branch, shortSHA(tip), shortSHA(head))
-			continue
+	for _, rt := range tips {
+		r, tip, _ := strings.Cut(rt, "=")
+		if head == "" || tip != head {
+			continue // already refused above as unlevel
 		}
 		if err := remoteTipHasNoIdentity(root, r, plan.Branch, tip); err != nil {
 			refuse("%v", err)

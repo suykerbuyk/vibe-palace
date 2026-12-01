@@ -29,13 +29,15 @@ var initFlags = []cli.FlagDef{
 	{Name: "--tags", Short: "-t", Arg: "TAGS", Help: "Comma-separated tags"},
 	{Name: "--vault-path", Short: "-V", Arg: "PATH", Help: "Vault directory (default: ~/vibe-palace-vault)"},
 	{Name: "--no-git", Help: "Disable git version tracking for the vault"},
+	{Name: "--vault-name", Arg: "NAME", Help: "The vault's shared, permanent name (a slug). REQUIRED when init would back-fill the identity of an existing vault that has none"},
+	{Name: "--dry-run", Help: "Print the whole plan, including refusals, and write nothing"},
 }
 
 func cmdInit(info cli.BuildInfo) *cli.Command {
 	return &cli.Command{
 		Name:        "init",
 		Synopsis:    "vp init [path] [flags]",
-		Description: "Initialize vibe-palace. The positional argument is the project directory (defaults to cwd); vault location is set via --vault-path. Creates global config and vault if needed, then initializes the project.",
+		Description: "Initialize vibe-palace. The positional argument is the project directory (defaults to cwd); vault location is set via --vault-path. Creates global config and vault if needed, then initializes the project. It converges the host onto its vault: it back-fills a vault's identity (id and name) when the vault is already stamped surface 12 or later and --vault-name is given, registers the vault, binds the project when it is not on the default vault, and refuses before writing anything if the vault is not clean and level with its remotes. A re-run on a converged host changes nothing.",
 		Flags:       initFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp init", Comment: "Initialize global config (if needed) and project in current directory"},
@@ -43,6 +45,7 @@ func cmdInit(info cli.BuildInfo) *cli.Command {
 			{Cmd: "vp init --vault-path ~/my-vault", Comment: "Use a custom vault location"},
 			{Cmd: "vp init ./myapp --vault-path ~/my-vault", Comment: "Custom project directory AND custom vault"},
 			{Cmd: "vp init --no-git", Comment: "Initialize without git version tracking"},
+			{Cmd: "vp init --vault-path ~/my-vault --vault-name personal --dry-run", Comment: "Show the whole plan (identity back-fill, registration, binding), writing nothing"},
 		},
 		Run: func(args []string) int {
 			fv, err := cli.ParseFlags(initFlags, args)
@@ -61,7 +64,39 @@ func cmdInit(info cli.BuildInfo) *cli.Command {
 				return code
 			}
 
+			if vn := fv.Get("--vault-name"); vn != "" {
+				if err := surface.ValidateVaultName(vn); err != nil {
+					fmt.Fprintf(os.Stderr, "vp init: --vault-name: %v\n", err)
+					return cli.ExitUser
+				}
+			}
+			dry := fv.Bool("--dry-run")
+
 			var results []check.Result
+
+			// --- Phases P and I: preflight everything, then the vault identity ---
+			// Before ANY write: the host config, the vault step, registration, binding
+			// and onboarding all come after it, and an identity refusal stops init
+			// here with nothing written.
+			firstInstall := initFirstInstall()
+			target, hasTarget := initTargetVault(fv)
+			if hasTarget {
+				idRows, idCode, stop := initIdentityPhase(fv, target, firstInstall, dry)
+				if stop {
+					results = append(results, idRows...)
+					printInitStatus(os.Stdout, info.Version, results)
+					return idCode
+				}
+				results = append(results, idRows...)
+			}
+			if dry {
+				results = initDryRun(fv, target, hasTarget, firstInstall, results)
+				printInitStatus(os.Stdout, info.Version, results)
+				if anyFailed(results) {
+					return cli.ExitUser
+				}
+				return cli.ExitOK
+			}
 
 			// --- Phase 1: Global init (config + vault directory) ---
 			globalResults, globalCode := initGlobal(fv)
@@ -74,6 +109,7 @@ func cmdInit(info cli.BuildInfo) *cli.Command {
 					Status:  check.Skip,
 					Summary: "skipped — global init failed",
 				})
+				results = append(results, restartRows(results)...)
 				printInitStatus(os.Stdout, info.Version, results)
 				return globalCode
 			}
@@ -143,6 +179,7 @@ func cmdInit(info cli.BuildInfo) *cli.Command {
 			if exitWorthyFailure(res) != "" || anyFailed(globalResults) {
 				projectCode = cli.ExitSystem
 			}
+			results = append(results, restartRows(results)...)
 
 			printInitStatus(os.Stdout, info.Version, results)
 			return projectCode
@@ -228,16 +265,16 @@ func initGlobal(fv *cli.FlagValues) ([]check.Result, int) {
 			if r, ok := noGitInertRow(fv); ok {
 				results = append(results, r)
 			}
-			// An explicit --vault-path naming a vault that already exists is the
-			// operator naming the vault this project uses: register it, unless the
-			// tier-2 bind that follows will (it registers in the same write).
-			if x, tier2 := tier2BindApplies(fv); fv.Get("--vault-path") != "" && !tier2 {
-				if abs, aerr := expandAndAbsPath(fv.Get("--vault-path")); aerr == nil {
-					x = abs
+			// The vault this project uses is registered: the one an explicit
+			// --vault-path names, else the one the project resolves to (task
+			// vp-init-converges-vault-identity-and-registration). The tier-2 bind
+			// that follows registers in its own write, so it is skipped here.
+			if _, tier2 := tier2BindApplies(fv); !tier2 {
+				if x, ok := initTargetVault(fv); ok {
+					var regCode int
+					results, regCode = registerInitVault(x, results)
+					return results, regCode
 				}
-				var regCode int
-				results, regCode = registerInitVault(x, results)
-				return results, regCode
 			}
 			return results, cli.ExitOK
 		}
@@ -257,7 +294,7 @@ func initGlobal(fv *cli.FlagValues) ([]check.Result, int) {
 		// via the marker's vault_path. The tier-2 git-vault bind — and its
 		// git-vault requirement — lives in maybeBindProjectVault, which only
 		// engages a standalone stamped git vault differing from the default.
-		vaultResults, code := initVault(cwd, newVault, gitEnabled)
+		vaultResults, code := initVault(cwd, newVault, gitEnabled, fv.Get("--vault-name"))
 		if gitNote != "" && len(vaultResults) > 0 {
 			vaultResults[0].Details = append(vaultResults[0].Details, gitNote)
 		}
@@ -323,11 +360,10 @@ func initGlobal(fv *cli.FlagValues) ([]check.Result, int) {
 	results = append(results, check.Result{Name: "Global config", Status: check.Pass, Summary: configPath})
 
 	// --- Vault reconciler ---
-	vaultResults, code := initVault(cwd, vaultPath, gitEnabled)
-	// An explicit --vault-path is the operator naming the vault: register it (it is
-	// the default on a first install). Plain `vp init` names no vault and registers
-	// nothing.
-	if fv.Get("--vault-path") != "" {
+	vaultResults, code := initVault(cwd, vaultPath, gitEnabled, fv.Get("--vault-name"))
+	// The vault this install uses is registered (it is the default on a first
+	// install), whether --vault-path named it or it is the default location.
+	{
 		var regCode int
 		vaultResults, regCode = registerInitVault(vaultPath, vaultResults)
 		code = max(code, regCode)
@@ -382,7 +418,9 @@ func registerInitVault(path string, rows []check.Result) ([]check.Result, int) {
 	if !rep.Changed {
 		row.Status, row.Summary = check.Info, "already registered as "+rep.Label
 	}
-	row.Details = append(row.Details, rep.Lines...)
+	if rep.Changed {
+		row.Details = append(row.Details, rep.Lines...) // a no-op's line repeats the summary
+	}
 	return append(rows, row), cli.ExitOK
 }
 
@@ -392,7 +430,7 @@ func registerInitVault(path string, rows []check.Result) ([]check.Result, int) {
 // first-install path calls it after writing the global config, and the
 // existing-install path calls it for an explicit --vault-path that does not
 // exist yet, so both produce the same fully formed vault.
-func initVault(cwd, vaultPath string, gitEnabled bool) ([]check.Result, int) {
+func initVault(cwd, vaultPath string, gitEnabled bool, vaultName string) ([]check.Result, int) {
 	var results []check.Result
 	ctx := context.Background()
 
@@ -404,21 +442,73 @@ func initVault(cwd, vaultPath string, gitEnabled bool) ([]check.Result, int) {
 		vaultRow.Details = append(vaultRow.Details, "git not found in PATH — vault version tracking disabled")
 	}
 	v := reconcile.NewVault(cwd, reconcile.VaultSeed{
-		VaultPath: vaultPath, GitEnabled: gitWanted && gitOK,
+		VaultPath: vaultPath, GitEnabled: gitWanted && gitOK, Name: vaultName,
 	}.WithCreate())
-	vPlan, err := v.Plan(ctx)
-	if err != nil {
-		results = append(results, check.Result{Name: "Vault", Status: check.Fail, Summary: err.Error()})
-		return results, cli.ExitSystem
+
+	var (
+		vPlan reconcile.Plan
+		rep   reconcile.Report
+		out   vaultStepOutcome
+	)
+	// errVaultStepFailed stops ApplyVaultInitStep before its commit: a failed
+	// vault step commits nothing (the rows below say why).
+	errVaultStepFailed := errors.New("the vault step failed")
+	step := storage.VaultInitStep{
+		Plan: func() (bool, error) {
+			p, err := v.Plan(ctx)
+			if err != nil {
+				return false, err
+			}
+			vPlan = p
+			return planWritesVault(p), nil
+		},
+		Apply: func() (bool, error) {
+			r, err := v.Apply(ctx, vPlan)
+			if err != nil {
+				return false, fmt.Errorf("create vault: %w", err)
+			}
+			rep = r
+			out = classifyVaultStep(vPlan, rep)
+			if out.mkdirErr != "" || len(out.failures) > 0 {
+				return false, errVaultStepFailed
+			}
+			return rep.Created+rep.Updated > 0, nil
+		},
+		Created: func() bool { return planCreatesVault(vPlan, vaultPath) },
 	}
-	rep, err := v.Apply(ctx, vPlan)
-	if err != nil {
-		results = append(results, check.Result{Name: "Vault", Status: check.Fail, Summary: fmt.Sprintf("create vault: %v", err)})
-		return results, cli.ExitSystem
+
+	created := false
+	var vc storage.ScaffoldCommit
+	var cerr error
+	if gitWanted && gitOK {
+		// The vault root lock is held from the plan through the commit for an
+		// EXISTING vault (storage.ApplyVaultInitStep): the level proof runs on the
+		// plan that is actually applied, under the same lock the commit uses.
+		vc, cerr = storage.ApplyVaultInitStep(vaultPath, step, storage.VaultInitCommitOptions{CreatedVault: false})
+		created = planCreatesVault(vPlan, vaultPath)
+	} else {
+		if _, perr := step.Plan(); perr != nil {
+			cerr = perr
+		} else if _, aerr := step.Apply(); aerr != nil {
+			cerr = aerr
+		}
 	}
-	out := classifyVaultStep(vPlan, rep)
-	if out.mkdirErr != "" {
-		results = append(results, check.Result{Name: "Vault", Status: check.Fail, Summary: out.mkdirErr})
+	switch {
+	case storage.IsVaultInitRefusal(cerr):
+		results = append(results, check.Result{Name: "Vault", Status: check.Fail, Summary: cerr.Error(),
+			Details: []string{"nothing was written to the vault; fix that, then re-run `vp init`"}})
+		return results, cli.ExitUser
+	case errors.Is(cerr, errVaultStepFailed):
+		if out.mkdirErr != "" {
+			results = append(results, check.Result{Name: "Vault", Status: check.Fail, Summary: out.mkdirErr})
+			return results, cli.ExitSystem
+		}
+		vaultRow.Status = check.Fail
+		vaultRow.Details = append(vaultRow.Details, out.failures...)
+		results = append(results, vaultRow)
+		return results, cli.ExitSystem
+	case cerr != nil && !(gitWanted && gitOK):
+		results = append(results, check.Result{Name: "Vault", Status: check.Fail, Summary: cerr.Error()})
 		return results, cli.ExitSystem
 	}
 	if len(out.failures) == 0 {
@@ -435,21 +525,38 @@ func initVault(cwd, vaultPath string, gitEnabled bool) ([]check.Result, int) {
 				}
 			}
 		}
-	}
-	if len(out.failures) > 0 {
-		vaultRow.Status = check.Fail
-		vaultRow.Details = append(vaultRow.Details, out.failures...)
-		results = append(results, vaultRow)
-		return results, cli.ExitSystem
-	}
-	if gitWanted && gitOK {
-		vaultRow = commitVaultInit(vaultPath, vPlan, rep, vaultRow)
+		vaultRow = vaultCommitRow(vaultPath, created, vc, cerr, vaultRow)
+	} else if out.gitInitErr != "" {
+		vaultRow.Details = append(vaultRow.Details, "git init failed: "+out.gitInitErr)
 	}
 	results = append(results, vaultRow)
 	return results, cli.ExitOK
 }
 
-// commitVaultInit commits what the vault step just wrote — the vault
+// planWritesVault reports whether the vault reconciler's plan would write
+// anything (a create or an update), as opposed to a plan of no-ops.
+func planWritesVault(p reconcile.Plan) bool {
+	for _, a := range p.Actions {
+		if a.Kind == reconcile.ActionCreate || a.Kind == reconcile.ActionUpdate {
+			return true
+		}
+	}
+	return false
+}
+
+// planCreatesVault reports whether the plan creates the vault directory itself.
+func planCreatesVault(p reconcile.Plan, vaultPath string) bool {
+	for _, a := range p.Actions {
+		if a.Kind == reconcile.ActionCreate && a.Target == vaultPath {
+			return true
+		}
+	}
+	return false
+}
+
+// vaultCommitRow renders the outcome of the vault step's commit (made by
+// storage.ApplyVaultInitStep) on the Vault row. It is the former commitVaultInit,
+// which committed what the vault step just wrote — the vault
 // .gitignore and, on a vault this plan created, its data-format stamp —
 // through storage.CommitVaultInit, and renders the outcome on the Vault row the
 // way the project scaffold's commit renders on its own.
@@ -460,17 +567,7 @@ func initVault(cwd, vaultPath string, gitEnabled bool) ([]check.Result, int) {
 // config and a vault that is not its own repository are Details lines, as for
 // the scaffold. Dirty files whose bytes vp cannot vouch for are left exactly as
 // they are and named.
-func commitVaultInit(vaultPath string, p reconcile.Plan, rep reconcile.Report, row check.Result) check.Result {
-	created := false
-	for _, a := range p.Actions {
-		if a.Kind == reconcile.ActionCreate && a.Target == vaultPath {
-			created = true
-			break
-		}
-	}
-	vc, err := storage.CommitVaultInit(vaultPath, storage.VaultInitCommitOptions{
-		CreatedVault: created, Wrote: rep.Created+rep.Updated > 0,
-	})
+func vaultCommitRow(vaultPath string, created bool, vc storage.ScaffoldCommit, err error, row check.Result) check.Result {
 	switch {
 	case errors.Is(err, storage.ErrGitDisabled) || errors.Is(err, storage.ErrGitConfigUnreadable):
 		row.Details = append(row.Details, "not committed: "+err.Error())
@@ -669,9 +766,13 @@ func maybeBindProjectVault(fv *cli.FlagValues, req onboard.Request) (rows []chec
 	if err != nil {
 		return fail(err.Error() + " — bind manually with `vp config bind " + req.Slug + " --vault " + x + "`")
 	}
+	status := check.Pass
+	if rep.Change == "already bound" && len(rep.Registry) == 0 {
+		status = check.Info // a re-run: nothing was written
+	}
 	return []check.Result{{
 		Name:    "Project binding",
-		Status:  check.Pass,
+		Status:  status,
 		Summary: "[project_vaults]." + req.Slug + " = " + rep.Vault,
 	}}, true, true
 }
@@ -714,6 +815,14 @@ func maybeWriteLocalOverride(fv *cli.FlagValues, req onboard.Request) ([]check.R
 		"# A path is a fact about one host, so this file is gitignored and never committed;\n" +
 		"# the tracked .vibe-palace.toml stays identity-only. Managed by `vp init`.\n" +
 		fmt.Sprintf("vault_path = %q\n", x)
+	if cur, rerr := os.ReadFile(overridePath); rerr == nil && string(cur) == body {
+		// A re-run: the file already says exactly this, so it is not rewritten.
+		return []check.Result{{
+			Name:    "Project binding",
+			Status:  check.Info,
+			Summary: "tier-1 override " + project.LocalOverrideName + " = " + x + " (already set)",
+		}}, true
+	}
 	if err := os.WriteFile(overridePath, []byte(body), 0o644); err != nil {
 		return []check.Result{{Name: "Project binding", Status: check.Fail, Summary: "write " + project.LocalOverrideName + ": " + err.Error()}}, false
 	}
