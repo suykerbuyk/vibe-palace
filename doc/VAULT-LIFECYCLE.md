@@ -342,6 +342,60 @@ whose head differs from its primary's while both hold a directory for one projec
 binding whose target has no `Projects/<slug>` directory (a directory-presence proxy, not proof of content), a
 label collision, and a manifest with no usable id. All are Info rows: a duplicate id is not a failure.
 
+### `vp vault where`: which vault is a project placed in
+
+```sh
+vp vault where chimera          # the vault routing sends it to, or why it is refused
+vp vault where chimera --json   # the versioned report (version 1)
+```
+
+`vp vault where <slug>` prints the answer `--project <slug>` and the MCP `project` parameter get. It is not a
+second implementation: routing (`storage.RouteSlug`) and this command are both `storage.PlaceProject`, so they
+cannot disagree ([ADR-018](adr/018-host-vault-registry-and-vault-identity.md) Decision 6). Like `vp vault list` it
+is read-only and host-wide: it writes no config and no vault file, opens no stack and loads no embedder, and
+discovery's probe runs no git (validating a stored binding may inspect the project tree with git, as every
+resolution does). A checkout whose own vault resolution is refused makes it refuse with the resolver's error. Discovery lists `Projects/` and `Audits/departures/` of each vault of the effective registry **once, when
+the command starts** (each read bounded, so a missing or hung vault delays it and does not fail it). It is as fresh as
+that start: a long-running `vp mcp serve` placed a project by its own startup inventory, so a project created in
+another vault after it started is invisible to that server until it is reloaded.
+
+How a project is placed, in order:
+
+1. A stored `[project_vaults]` binding is **authoritative**. It is the disambiguator for everything below.
+2. Otherwise, with two or more vaults known, any vault whose inventory is unknown (offline, or `Projects/`
+   unreadable), mirrors included, **refuses**: it cannot be ruled out as the holder.
+3. More than one vault holds `Projects/<slug>/` (a departure record means a vault does not hold it), or a vault of
+   ambiguous role does, **refuses** and names every holder.
+4. Exactly one vault holds it: it goes there.
+5. Only a mirror holds it: **refuses** (a mirror is never a routing target, and the default would start a duplicate).
+6. Only this checkout's own `local.toml` `vault_path` vault holds it and that vault is not registered: **refuses**
+   (`vp vault register <path>`, or bind the project).
+7. Nobody holds it: a **new project** goes to the **default** vault, from every startup tier.
+
+A refusal exits 1, prints the vaults and what each holds on stdout and the reason and remedy on stderr, and always
+names `vp config bind`. For each vault the report shows its label, path, role, whether it holds the project and
+whether a departure record names it.
+
+`vp check` reports the same discovery as `Vault registry` rows, and none of them changes where anything routes:
+
+- **project live in two vaults**: a project held by two or more non-mirror vaults, **whether or not it is bound**
+  (a bound-and-duplicated project names its binding target);
+- **binding disagrees with the data**: the binding's target holds no live copy while another vault does;
+- **project only in a mirror**: routing refuses it;
+- **new project placement** (a warning): the project in the current directory is not bound, no vault holds it, and
+  the host has two or more **registered** vaults (a primary and its mirror count as two), so it will be created in the
+  default vault. If it belongs elsewhere, bind it first.
+
+These rows are computed by the same discovery build `vp mcp serve` uses: no stack, no git in the probe, bounded.
+The git probing in the stale-binding refusal (`staleProjectBinding`) is unchanged: the rows sit beside it. The
+binding-versus-data row also fires when `staleProjectBinding` refuses the binding, naming the refusal.
+
+**These four rows appear in `vp check` only, not in `vp vault list`.** `vp vault list` derives its registry with
+git (remotes and heads) and with R2's lenient project count, which treats an unreadable `Projects/` as empty; the
+rows need git-free, bounded discovery that tells an unreadable inventory from an empty one, so they are computed from
+the routing snapshot instead. The **new project placement** row is contextual: the CLI `vp check` adds it for the
+project in the current directory; the MCP `vp_check` has no caller directory and reports only the host-wide rows.
+
 ### `vp vault register`, `unregister`, `default`: the registry writers
 
 ```sh

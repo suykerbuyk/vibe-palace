@@ -66,6 +66,9 @@ type snapVault struct {
 type discovery struct {
 	vaults []snapVault
 	built  bool
+	// registered counts the entries of the EFFECTIVE registry (primaries and mirrors;
+	// not the unregistered startup root). The new-project warning counts these.
+	registered int
 }
 
 func (v snapVault) holds(slug string) bool {
@@ -217,7 +220,7 @@ func buildDiscovery(ctx context.Context, hs hostState, defaultRoot, startupRoot 
 	if err := ctx.Err(); err != nil {
 		return discovery{}, err
 	}
-	return discovery{vaults: vaults, built: true}, nil
+	return discovery{vaults: vaults, built: true, registered: len(reg.Vaults)}, nil
 }
 
 // placeStartupOnlyHolder is the E1 branch (operator ruling, 2026-12-01): the single
@@ -229,6 +232,17 @@ func buildDiscovery(ctx context.Context, hs hostState, defaultRoot, startupRoot 
 func placeStartupOnlyHolder(slug string, v snapVault) (string, error) {
 	return "", &CrossVaultRouteError{Kind: RouteUnregisteredHolder, Slug: slug, Holders: []string{v.name()}}
 }
+
+// placeHow says which arm of placeUnbound decided, so PlaceProject can report why.
+type placeHow int
+
+const (
+	howRefused     placeHow = iota // a refusal (the error says which)
+	howHeld                        // exactly one vault holds the slug
+	howNew                         // nobody holds it: the default vault
+	howOneVault                    // a one-vault host: the only vault
+	howNoDiscovery                 // the snapshot carries no discovery: the pre-R4 rule
+)
 
 // placeUnbound decides where an UNBOUND slug goes (ADR-018 Decision 6). It is only
 // called for a slug with no stored binding. Order, first match decides:
@@ -244,25 +258,25 @@ func placeStartupOnlyHolder(slug string, v snapVault) (string, error) {
 //  5. only a mirror holds it: refuse (the default would scaffold a duplicate).
 //  6. nobody holds it (a new project): the DEFAULT vault, whatever tier the session
 //     started from; the startup root only when the host has no default at all.
-func placeUnbound(slug, startupRoot string, snap ProjectVaultSnapshot) (string, error) {
+func placeUnbound(slug, startupRoot string, snap ProjectVaultSnapshot) (string, placeHow, error) {
 	if !snap.disc.built {
 		if snap.startupFromBinding && snap.defaultRoot != "" && !sameVaultRoot(snap.defaultRoot, startupRoot) {
-			return snap.defaultRoot, nil
+			return snap.defaultRoot, howNoDiscovery, nil
 		}
-		return startupRoot, nil
+		return startupRoot, howNoDiscovery, nil
 	}
 	if len(snap.disc.vaults) <= 1 {
 		// One vault is known to this host: there is nothing to tell apart, so whatever its
 		// inventory says (even unreadable), the slug can only go there. Discovery's
 		// refusals protect against ANOTHER vault being the holder.
 		if snap.defaultRoot != "" {
-			return snap.defaultRoot, nil
+			return snap.defaultRoot, howOneVault, nil
 		}
-		return startupRoot, nil
+		return startupRoot, howOneVault, nil
 	}
 	for _, v := range snap.disc.vaults {
 		if !v.Available || !v.InventoryKnown {
-			return "", &CrossVaultRouteError{Kind: RouteVaultUnavailable, Slug: slug, Holders: []string{v.name()}, Info: v.Why}
+			return "", howRefused, &CrossVaultRouteError{Kind: RouteVaultUnavailable, Slug: slug, Holders: []string{v.name()}, Info: v.Why}
 		}
 	}
 	var holders []snapVault
@@ -288,12 +302,13 @@ func placeUnbound(slug, startupRoot string, snap ProjectVaultSnapshot) (string, 
 			names = append(names, h.name())
 		}
 		sort.Strings(names)
-		return "", &CrossVaultRouteError{Kind: RouteAmbiguousSlug, Slug: slug, Holders: names}
+		return "", howRefused, &CrossVaultRouteError{Kind: RouteAmbiguousSlug, Slug: slug, Holders: names}
 	case len(holders) == 1:
 		if holders[0].Startup {
-			return placeStartupOnlyHolder(slug, holders[0])
+			root, err := placeStartupOnlyHolder(slug, holders[0])
+			return root, howRefused, err
 		}
-		return holders[0].Root, nil
+		return holders[0].Root, howHeld, nil
 	case mirrorHolds:
 		var names []string
 		for _, v := range snap.disc.vaults {
@@ -301,10 +316,10 @@ func placeUnbound(slug, startupRoot string, snap ProjectVaultSnapshot) (string, 
 				names = append(names, v.name())
 			}
 		}
-		return "", &CrossVaultRouteError{Kind: RouteMirrorOnly, Slug: slug, Holders: names}
+		return "", howRefused, &CrossVaultRouteError{Kind: RouteMirrorOnly, Slug: slug, Holders: names}
 	}
 	if snap.defaultRoot != "" {
-		return snap.defaultRoot, nil
+		return snap.defaultRoot, howNew, nil
 	}
-	return startupRoot, nil
+	return startupRoot, howNew, nil
 }

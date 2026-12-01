@@ -4,9 +4,11 @@
 package check
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
+	"github.com/suykerbuyk/vibe-palace/internal/project"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
 )
 
@@ -29,6 +31,11 @@ var registryRowNames = []struct{ code, name string }{
 	{storage.FindingBindingNoProject, vaultRegistryRow + ": binding target has no project directory"},
 	{storage.FindingLabelCollision, vaultRegistryRow + ": label collision"},
 	{storage.FindingManifest, vaultRegistryRow + ": vault without a usable id"},
+	// Routing discovery rows (R4b); see discoveryFindings in internal/storage.
+	{storage.FindingSlugInTwoVaults, vaultRegistryRow + ": project live in two vaults"},
+	{storage.FindingBindingDataDisagree, vaultRegistryRow + ": binding disagrees with the data"},
+	{storage.FindingMirrorOnlySlug, vaultRegistryRow + ": project only in a mirror"},
+	{storage.FindingNewProjectPlacement, vaultRegistryRow + ": new project placement"},
 }
 
 // CheckVaultRegistry reports problems in this host's derived vault registry
@@ -43,7 +50,11 @@ var registryRowNames = []struct{ code, name string }{
 //
 // Details carry prose only, never a pasteable command: writeEntry word-wraps
 // Details with real newlines (check-row-renderer-mangles-command-shaped-entries).
-func CheckVaultRegistry() []Result {
+func CheckVaultRegistry(opts ...VaultRegistryOption) []Result {
+	var o vaultRegistryOptions
+	for _, f := range opts {
+		f(&o)
+	}
 	reg, err := storage.DeriveHostRegistry()
 	if err != nil {
 		kind := "the host config cannot be read"
@@ -54,11 +65,19 @@ func CheckVaultRegistry() []Result {
 			Summary: kind + "; see the Config rows", Details: []string{err.Error()}}}
 	}
 
+	findings := append([]storage.RegistryFinding(nil), reg.Findings...)
+	disc, derr := discoveryRows(o.cwd)
+	findings = append(findings, disc...)
+
 	var rows []Result
+	if derr != nil {
+		rows = append(rows, Result{Name: vaultRegistryRow + ": routing discovery", Status: Skip,
+			Summary: "the routing snapshot could not be built; see the rows above", Details: []string{derr.Error()}})
+	}
 	flagged := 0
 	for _, rn := range registryRowNames {
 		var details []string
-		for _, f := range reg.Findings {
+		for _, f := range findings {
 			if f.Code == rn.code {
 				details = append(details, f.Message)
 			}
@@ -92,4 +111,41 @@ func CheckVaultRegistry() []Result {
 		}
 	}
 	return append([]Result{summary}, rows...)
+}
+
+// VaultRegistryOption configures CheckVaultRegistry.
+type VaultRegistryOption func(*vaultRegistryOptions)
+
+type vaultRegistryOptions struct{ cwd string }
+
+// WithCwd gives the check a working directory: its project (if it is a checkout) is the
+// subject of the contextual "new project placement" row, and its resolved vault is where
+// discovery starts. Without it the check is host-wide only. The CLI passes its cwd; the
+// MCP check has no caller cwd and passes nothing, so it never answers for the server's
+// launch directory.
+func WithCwd(cwd string) VaultRegistryOption { return func(o *vaultRegistryOptions) { o.cwd = cwd } }
+
+// discoveryRows runs routing discovery for the host (R4b), and, when cwd is given, for
+// its project. It is the same build `vp mcp serve` does: no stack, no git in the discovery
+// probe, each probe and listing bounded. With a cwd the startup root is that checkout's
+// resolved vault, and a refused resolution is reported, not papered over with the
+// default; without one it is the host default and the contextual row is omitted.
+func discoveryRows(cwd string) ([]storage.RegistryFinding, error) {
+	slug, startup := "", ""
+	if cwd != "" {
+		if m, merr := project.LocateMarker(cwd); merr == nil && m.Path != "" && m.NameErr == nil {
+			slug = m.Name
+		}
+		res, rerr := storage.ResolveVaultBinding(cwd)
+		if rerr != nil {
+			return nil, rerr
+		}
+		startup = res.Path
+	} else if root, _, gerr := storage.ResolveGlobalVaultPath(); gerr == nil {
+		startup = root
+	}
+	if startup == "" {
+		return nil, nil // no vault to start from: nothing to place; the Config rows say why
+	}
+	return storage.DiscoverHostFindings(context.Background(), startup, slug)
 }

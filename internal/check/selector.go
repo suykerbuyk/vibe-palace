@@ -134,7 +134,7 @@ var Producers = map[string]func(vaultRoot string) []Result{
 	// vault-registry is host-wide: it derives the effective vault registry from
 	// the host config and reads each known vault's manifest, Projects/ listing
 	// and local git state. It ignores vaultRoot and writes nothing.
-	"vault-registry": func(string) []Result { return CheckVaultRegistry() },
+	"vault-registry": func(string) []Result { return CheckVaultRegistry() }, // no caller cwd: host-wide rows only
 	// stale-mcp inspects this machine's process table, not the vault.
 	"stale-mcp": func(string) []Result { return []Result{CheckStaleMCP()} },
 	// release-version inspects the running binary's own stamped version, not

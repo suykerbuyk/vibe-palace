@@ -196,18 +196,6 @@ func RouteForRequest(params json.RawMessage, startupRoot string, snap ProjectVau
 //   - A broken binding or an unbuilt snapshot is a *CrossVaultRouteError
 //     (RouteBrokenOrUnbuilt); the cause of an unbuilt snapshot rides in Info.
 func RouteSlug(slug, startupRoot string, snap ProjectVaultSnapshot) (string, error) {
-	verdict, info, _ := ClassifyProjectVault(slug, startupRoot, snap)
-	switch verdict {
-	case VaultBoundHere:
-		return startupRoot, nil
-	case VaultUnbound:
-		return placeUnbound(slug, startupRoot, snap)
-	case VaultBoundElsewhere:
-		return info, nil // info = the resolved bound root
-	default: // VaultBindingBroken, VaultVerdictInvalid (unbuilt snapshot)
-		if verdict == VaultVerdictInvalid && snap.buildErr != nil {
-			info = snap.buildErr.Error()
-		}
-		return "", &CrossVaultRouteError{Kind: RouteBrokenOrUnbuilt, Slug: slug, Verdict: verdict, Info: info}
-	}
+	p := PlaceProject(slug, startupRoot, snap)
+	return p.Root, p.Err
 }

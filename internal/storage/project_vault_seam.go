@@ -71,6 +71,10 @@ type snapEntry struct {
 	root   string // canonical-ish bound root (filepath.Clean'd by boundVaultRoot); "" iff broken
 	broken bool   // true => known-but-unresolvable binding (state 3)
 	reason string // why it is broken (= err.Error()); surfaced as classify info
+	// boundTo is the bound target when it resolved to a root even though the entry is
+	// broken for another reason (a stale binding, a mirror or a swapped id). Routing never
+	// reads it; the binding-versus-data finding does.
+	boundTo string
 }
 
 // ProjectVaultSnapshot is the startup-time resolution of this host's
@@ -226,17 +230,17 @@ func BuildProjectVaultSnapshot(ctx context.Context, opts ...SnapshotOption) (Pro
 			continue
 		}
 		if serr := staleProjectBinding(cfgPath, slug, root); serr != nil {
-			entries[slug] = snapEntry{broken: true, reason: serr.Error()}
+			entries[slug] = snapEntry{broken: true, reason: serr.Error(), boundTo: root}
 			continue
 		}
 		// A bound vault that is a registered mirror, or whose id is not the cached one
 		// (a swapped mount), is a known-but-broken binding: routing refuses it, so
 		// `--project <slug>` and the MCP per-request router never reach it.
 		if verr := verifyAgainstRegistry(hs, root); verr != nil {
-			entries[slug] = snapEntry{broken: true, reason: verr.Error()}
+			entries[slug] = snapEntry{broken: true, reason: verr.Error(), boundTo: root}
 			continue
 		}
-		entries[slug] = snapEntry{root: root}
+		entries[slug] = snapEntry{root: root, boundTo: root}
 	}
 	var disc discovery
 	if cfg.discovery {

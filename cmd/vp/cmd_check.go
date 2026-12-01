@@ -329,7 +329,9 @@ func gatherCheckResults() []check.Result {
 	// It reads local state only and writes nothing, so it runs whenever the
 	// global config row is not a Fail, whichever vault the cwd resolves to.
 	if globalOK {
-		results = append(results, check.CheckVaultRegistry()...)
+		// The CLI has a cwd: it adds the contextual new-project row. The MCP check has none.
+		cwd, _ := os.Getwd()
+		results = append(results, check.CheckVaultRegistry(check.WithCwd(cwd))...)
 	}
 
 	// --- VaultSettings + Embedder + project scaffold ---

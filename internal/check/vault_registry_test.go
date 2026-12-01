@@ -30,6 +30,8 @@ func newRegCheckHost(t *testing.T) *regCheckHost {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	// The check reads the cwd's project marker (R4b new-project row): stand outside any checkout.
+	t.Chdir(home)
 	cfg, err := storage.VaultConfigFilePath()
 	if err != nil {
 		t.Fatal(err)
