@@ -6,6 +6,7 @@ package storage
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // U5b of the mcp-vault-routing-per-project epic: the single routing authority.
@@ -30,6 +31,18 @@ const (
 	// source from one stack, write dest into the other, two commits) is deferred
 	// work, not lost — this refusal preserves U2's loud failure.
 	RouteTwoRoots
+	// RouteAmbiguousSlug: an UNBOUND slug is held by more than one vault (or by a vault
+	// whose role is ambiguous), so discovery cannot say where it belongs. Bind it.
+	RouteAmbiguousSlug
+	// RouteMirrorOnly: an unbound slug is held only by a mirror, and a mirror is never a
+	// routing target. Routing it to the default would scaffold a duplicate.
+	RouteMirrorOnly
+	// RouteVaultUnavailable: a vault of the registry (primary or mirror) has an unknown
+	// inventory, so it cannot be ruled out as a holder of an unbound slug.
+	RouteVaultUnavailable
+	// RouteUnregisteredHolder: an unbound slug is held only by the checkout's own tier-1
+	// vault_path vault, which is not a registered vault (E1).
+	RouteUnregisteredHolder
 )
 
 // CrossVaultRouteError is the typed, fail-closed result of RouteForRequest. It
@@ -47,6 +60,21 @@ type CrossVaultRouteError struct {
 	// RouteTwoRoots fields:
 	SlugA, RootA string
 	SlugB, RootB string
+
+	// RouteAmbiguousSlug, RouteMirrorOnly, RouteVaultUnavailable and RouteUnregisteredHolder carry Slug, the vaults
+	// concerned in Holders, and (for RouteVaultUnavailable) the cause in Info.
+	Holders []string
+}
+
+// Unwrap makes the discovery refusals ErrVaultBindingRejected, for the callers of
+// RouteSlug (the CLI --project path and the MCP router). The older kinds keep the
+// behaviour they had. Hooks do not call RouteSlug: they resolve from cwd alone.
+func (e *CrossVaultRouteError) Unwrap() error {
+	switch e.Kind {
+	case RouteAmbiguousSlug, RouteMirrorOnly, RouteVaultUnavailable, RouteUnregisteredHolder:
+		return ErrVaultBindingRejected
+	}
+	return nil
 }
 
 func (e *CrossVaultRouteError) Error() string {
@@ -55,6 +83,25 @@ func (e *CrossVaultRouteError) Error() string {
 		return fmt.Sprintf("refusing a cross-vault move: project %q is bound to vault %s but %q is bound to vault %s on this host; "+
 			"a move cannot span two vaults (one stack cannot serve both ends). Move within one vault, or fix the "+
 			"[project_vaults] bindings so both sides share a vault", e.SlugA, e.RootA, e.SlugB, e.RootB)
+	case RouteAmbiguousSlug:
+		cause := ""
+		if e.Info != "" {
+			cause = " (" + e.Info + ")"
+		}
+		return fmt.Sprintf("cannot place project %q: it is not bound on this host and more than one vault could hold it: %s%s. "+
+			"Refusing to guess; bind it with `vp config bind` (a stored binding is authoritative)", e.Slug, strings.Join(e.Holders, ", "), cause)
+	case RouteMirrorOnly:
+		return fmt.Sprintf("cannot place project %q: it is not bound on this host and only a mirror holds it: %s. A mirror is never a "+
+			"routing or write target and the default vault would start a duplicate; use the mirror's primary, or bind the project with `vp config bind`",
+			e.Slug, strings.Join(e.Holders, ", "))
+	case RouteUnregisteredHolder:
+		return fmt.Sprintf("cannot place project %q: it is not bound on this host and the only vault holding it is %s, this checkout's own vault_path override, "+
+			"which is not a registered vault. Refusing to route through an unregistered vault: register it with `vp vault register <path>`, "+
+			"or bind the project with `vp config bind`", e.Slug, strings.Join(e.Holders, ", "))
+	case RouteVaultUnavailable:
+		return fmt.Sprintf("cannot place project %q: it is not bound on this host, and the vault %s has an unknown inventory (%s), "+
+			"so it cannot be ruled out as the holder. Refusing rather than start a duplicate in another vault; bring the vault back "+
+			"or bind the project with `vp config bind`", e.Slug, strings.Join(e.Holders, ", "), e.Info)
 	default: // RouteBrokenOrUnbuilt
 		if e.Verdict == VaultBindingBroken {
 			return fmt.Sprintf("cannot route project %q: its [project_vaults] binding will not resolve (%s); "+
@@ -140,11 +187,12 @@ func RouteForRequest(params json.RawMessage, startupRoot string, snap ProjectVau
 //
 //   - A slug bound by [project_vaults] routes to its bound root (BoundHere is the
 //     startup root).
-//   - An UNBOUND slug is the host default (tier 3, ADR-012 Amendment 2026-11-28)
-//     when ALL hold: the startup vault came from a tier-2 binding
-//     (WithStartupSource), the default resolved at snapshot build, and it differs
-//     from the startup root. Otherwise it stays on the startup root (tier-1 and
-//     global-started sessions, tables that bind nothing).
+//   - An UNBOUND slug is placed by placeUnbound. With discovery in the snapshot
+//     (WithDiscovery, ADR-018 Decision 6) it goes to the one vault that holds it, the
+//     default when nothing holds it (every startup tier), and is refused when it is
+//     ambiguous, mirror-only or could be in a vault whose inventory is unknown. Without
+//     discovery it is the pre-R4 rule (ADR-012 Amendment 2026-11-28): the host default
+//     when the startup vault came from a tier-2 binding, else the startup root.
 //   - A broken binding or an unbuilt snapshot is a *CrossVaultRouteError
 //     (RouteBrokenOrUnbuilt); the cause of an unbuilt snapshot rides in Info.
 func RouteSlug(slug, startupRoot string, snap ProjectVaultSnapshot) (string, error) {
@@ -153,10 +201,7 @@ func RouteSlug(slug, startupRoot string, snap ProjectVaultSnapshot) (string, err
 	case VaultBoundHere:
 		return startupRoot, nil
 	case VaultUnbound:
-		if snap.startupFromBinding && snap.defaultRoot != "" && !sameVaultRoot(snap.defaultRoot, startupRoot) {
-			return snap.defaultRoot, nil
-		}
-		return startupRoot, nil
+		return placeUnbound(slug, startupRoot, snap)
 	case VaultBoundElsewhere:
 		return info, nil // info = the resolved bound root
 	default: // VaultBindingBroken, VaultVerdictInvalid (unbuilt snapshot)

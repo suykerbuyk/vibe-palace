@@ -94,6 +94,11 @@ type ProjectVaultSnapshot struct {
 	// buildErr is why an UNBUILT snapshot did not build, so a refusal can name
 	// the cause. built stays false; every consumer still fails closed on it.
 	buildErr error
+
+	// disc is the startup inventory of every vault the host knows (routing discovery,
+	// project_vault_discovery.go). It is built only when the caller passed WithDiscovery;
+	// otherwise disc.built is false and an unbound slug routes by the pre-R4 rule.
+	disc discovery
 }
 
 // SnapshotOption configures BuildProjectVaultSnapshot.
@@ -101,6 +106,8 @@ type SnapshotOption func(*snapshotConfig)
 
 type snapshotConfig struct {
 	startupFromBinding bool
+	discovery          bool
+	discoveryStartup   string
 }
 
 // bindingSourcePrefix is the Resolution.Source prefix of a tier-2 resolution
@@ -114,6 +121,18 @@ const bindingSourcePrefix = "binding:"
 func WithStartupSource(source string) SnapshotOption {
 	return func(c *snapshotConfig) {
 		c.startupFromBinding = strings.HasPrefix(source, bindingSourcePrefix)
+	}
+}
+
+// WithDiscovery asks the build to also run routing discovery (ADR-018 Decision 6): an
+// inventory of every vault of the EFFECTIVE registry, plus startupRoot when it is not
+// a registry entry (an unregistered tier-1 vault_path). Only a caller that routes
+// requests passes it (startupRoutingSnapshot). The hook/guard snapshot never does, so a
+// hook never enumerates vaults. Discovery opens no stack and runs no git.
+func WithDiscovery(startupRoot string) SnapshotOption {
+	return func(c *snapshotConfig) {
+		c.discovery = true
+		c.discoveryStartup = startupRoot
 	}
 }
 
@@ -168,7 +187,7 @@ func BuildProjectVaultSnapshot(ctx context.Context, opts ...SnapshotOption) (Pro
 		return unbuilt(err)
 	}
 	bindings, cfgPath := hs.Bindings, hs.CfgPath
-	if len(bindings) == 0 {
+	if len(bindings) == 0 && !cfg.discovery {
 		// No bindings: a valid, built, allow-all snapshot. The global root is
 		// irrelevant (staleProjectBinding never runs), so it is NOT resolved —
 		// a tier-1-only host has no global vault_path and must stay allow-all.
@@ -180,7 +199,13 @@ func BuildProjectVaultSnapshot(ctx context.Context, opts ...SnapshotOption) (Pro
 	// detector.
 	defaultRoot, _, err := ResolveGlobalVaultPath()
 	if err != nil {
-		return unbuilt(fmt.Errorf("resolve global vault: %w", err))
+		// With bindings a missing default is fatal, as before. With discovery on a host
+		// that binds nothing, a host with no default at all (tier-1 only) is legitimate,
+		// but a registry or id refusal is still a refusal.
+		if len(bindings) > 0 || errors.Is(err, ErrVaultBindingRejected) {
+			return unbuilt(fmt.Errorf("resolve global vault: %w", err))
+		}
+		defaultRoot = ""
 	}
 	// ADR-018: a registry that is invalid, or whose default is not vault_path, builds
 	// no snapshot (fail closed), as it refuses every other resolution.
@@ -213,11 +238,18 @@ func BuildProjectVaultSnapshot(ctx context.Context, opts ...SnapshotOption) (Pro
 		}
 		entries[slug] = snapEntry{root: root}
 	}
+	var disc discovery
+	if cfg.discovery {
+		if disc, err = buildDiscovery(ctx, hs, defaultRoot, cfg.discoveryStartup); err != nil {
+			return unbuilt(err)
+		}
+	}
 	return ProjectVaultSnapshot{
 		entries:            entries,
 		built:              true,
 		defaultRoot:        defaultRoot,
 		startupFromBinding: cfg.startupFromBinding,
+		disc:               disc,
 	}, nil
 }
 

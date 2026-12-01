@@ -170,6 +170,13 @@ type serverStack struct {
 // engines share one resident model), and builds the engine with that SAME handle
 // as its embedder — the engine is the handle's sole owner, so Engine.Close is the
 // single decrement. The engine options match the pre-U4 bootstrap exactly.
+// newStackRegistry is the ONE constructor of the process's stack registry. It is a
+// variable so a test can observe every stack build from before the routing snapshot is
+// constructed (TestR4a_DiscoveryOpensNoStack): routing discovery must never open one.
+var newStackRegistry = func(models *embedder.SharedModelCache) *vaultstack.Registry {
+	return vaultstack.NewRegistry(vaultStackBuilder(models), models)
+}
+
 func vaultStackBuilder(models *embedder.SharedModelCache) vaultstack.BuildFunc {
 	return func(ctx context.Context, root string) (*vaultstack.VaultStack, error) {
 		if err := ctx.Err(); err != nil {
@@ -253,7 +260,7 @@ func bootstrap() (*serverStack, error) {
 	// One shared model cache for the whole process; the registry builds stacks
 	// lazily and shares the model across them.
 	models := embedder.NewSharedModelCache()
-	reg := vaultstack.NewRegistry(vaultStackBuilder(models), models)
+	reg := newStackRegistry(models)
 
 	// context.Background(): bootstrap takes no signal ctx; on `vp mcp serve` no
 	// request ctx exists until after this runs.
@@ -314,9 +321,10 @@ func bootstrap() (*serverStack, error) {
 // startupRoutingSnapshot builds the [project_vaults] routing snapshot from the
 // SAME Resolution that supplied the startup vault, recording its origin. It is
 // the one place that passes WithStartupSource: dropping it silently disables the
-// unbound-slug rule, so a test pins it.
+// unbound-slug rule, so a test pins it. It is also the one place that asks for
+// discovery (WithDiscovery): routing a request is the only job that enumerates vaults.
 func startupRoutingSnapshot(ctx context.Context, startup storage.Resolution) (storage.ProjectVaultSnapshot, error) {
-	return storage.BuildProjectVaultSnapshot(ctx, storage.WithStartupSource(startup.Source))
+	return storage.BuildProjectVaultSnapshot(ctx, storage.WithStartupSource(startup.Source), storage.WithDiscovery(startup.Path))
 }
 
 // routedStackResolver is the per-request stack resolver both MCP transports

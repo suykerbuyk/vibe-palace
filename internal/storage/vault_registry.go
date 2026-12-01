@@ -204,15 +204,23 @@ func DeriveHostRegistry() (HostRegistry, error) {
 	if err != nil {
 		return HostRegistry{}, err
 	}
-	in := registryInputs{cfgPath: st.CfgPath, bindings: st.Bindings, explicit: st.Registry, vaultPathRaw: st.VaultPathRaw}
+	defaultPath := ""
 	if p, _, derr := resolveGlobalVaultPathRaw(); derr == nil {
-		in.defaultPath = p
+		defaultPath = p
 	}
+	in := registryInputsFrom(st, defaultPath)
 	// git_enabled has ONE reader, RefuseIfGitDisabled (the git-enabled-owner
 	// audit). A refusal, or a config that cannot say, means no git is run: the
 	// listing still works from the manifest and the Projects/ listing.
 	gitOK := GitAvailable() && RefuseIfGitDisabled("", "list the vault registry") == nil
 	return deriveRegistry(in, func(path string) registryProbe { return probeRegistryVault(path, gitOK) }, relateRegistryHeads), nil
+}
+
+// registryInputsFrom builds the derivation's inputs from one read of the host config
+// and the default vault path. It is shared by the diagnostics (DeriveHostRegistry)
+// and routing discovery, so both derive the same effective registry.
+func registryInputsFrom(st hostState, defaultPath string) registryInputs {
+	return registryInputs{cfgPath: st.CfgPath, defaultPath: defaultPath, bindings: st.Bindings, explicit: st.Registry, vaultPathRaw: st.VaultPathRaw}
 }
 
 // deriveRegistry is the pure derivation: inputs and a probe in, registry out.
@@ -662,8 +670,11 @@ func registryGitExit1(err error) bool {
 	return errors.As(err, &ee) && ee.ExitCode() == 1
 }
 
-// probeRegistryVault learns what it can about one vault path, locally.
-func probeRegistryVault(path string, gitOK bool) registryProbe {
+// probeRegistryIdentity is the git-free, listing-free part of probeRegistryVault: one
+// stat of the path, one stat and read of its manifest. Routing discovery uses it so
+// that its inventory is read exactly once, by discoverInventory (a listing error there
+// must stay distinguishable from an empty listing, which liveProjectSlugs is not).
+func probeRegistryIdentity(path string) registryProbe {
 	var p registryProbe
 	st, err := os.Stat(path)
 	switch {
@@ -695,7 +706,15 @@ func probeRegistryVault(path string, gitOK bool) registryProbe {
 	if merr == nil && m.Name != "" && surface.ValidateVaultName(m.Name) == nil {
 		p.Name = m.Name
 	}
+	return p
+}
 
+// probeRegistryVault learns what it can about one vault path, locally.
+func probeRegistryVault(path string, gitOK bool) registryProbe {
+	p := probeRegistryIdentity(path)
+	if !p.Reachable {
+		return p
+	}
 	p.Projects = liveProjectSlugs(path)
 
 	if !gitOK {
