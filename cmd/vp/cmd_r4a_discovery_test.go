@@ -10,6 +10,7 @@ import (
 	"go/parser"
 	"go/token"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -176,9 +177,13 @@ func TestR4a_DiscoveryOpensNoStack(t *testing.T) {
 }
 
 // The other door: a registry built anywhere but the newStackRegistry seam would be
-// invisible to the counting test above. Only the seam may call vaultstack.NewRegistry in
-// cmd/vp production code.
+// invisible to the counting test above. The guard resolves vaultstack by import PATH, so
+// an aliased import, a dot import or a differently named local cannot hide a call, and
+// it also pins vaultStackBuilder (the BuildFunc that opens a stack): it may be declared
+// and handed to NewRegistry inside the seam, and referenced nowhere else, so
+// vaultStackBuilder(m)(ctx, root), or a copy of its result, opens no stack past the seam.
 func TestR4a_OnlyTheSeamBuildsAStackRegistry(t *testing.T) {
+	const stackPkg = "github.com/suykerbuyk/vibe-palace/internal/vaultstack"
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -192,21 +197,48 @@ func TestR4a_OnlyTheSeamBuildsAStackRegistry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Local names under which this file can reach internal/vaultstack.
+		locals, dot := map[string]bool{}, false
+		for _, imp := range f.Imports {
+			if p, _ := strconv.Unquote(imp.Path.Value); p != stackPkg {
+				continue
+			}
+			switch {
+			case imp.Name == nil:
+				locals["vaultstack"] = true
+			case imp.Name.Name == ".":
+				dot = true
+			case imp.Name.Name != "_":
+				locals[imp.Name.Name] = true
+			}
+		}
 		for _, d := range f.Decls {
-			ast.Inspect(d, func(n ast.Node) bool {
-				sel, ok := n.(*ast.SelectorExpr)
-				if !ok || sel.Sel.Name != "NewRegistry" {
-					return true
-				}
-				if x, ok := sel.X.(*ast.Ident); !ok || x.Name != "vaultstack" {
-					return true
-				}
-				if gd, ok := d.(*ast.GenDecl); ok && len(gd.Specs) == 1 {
-					if vs, ok := gd.Specs[0].(*ast.ValueSpec); ok && len(vs.Names) == 1 && vs.Names[0].Name == "newStackRegistry" {
-						return true
+			inSeam, isBuilder := false, false
+			switch dd := d.(type) {
+			case *ast.GenDecl:
+				for _, sp := range dd.Specs {
+					if vs, ok := sp.(*ast.ValueSpec); ok && len(vs.Names) == 1 && vs.Names[0].Name == "newStackRegistry" {
+						inSeam = true
 					}
 				}
-				t.Errorf("%s builds a stack registry outside newStackRegistry", fset.Position(sel.Pos()))
+			case *ast.FuncDecl:
+				isBuilder = dd.Recv == nil && dd.Name.Name == "vaultStackBuilder"
+			}
+			ast.Inspect(d, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.SelectorExpr:
+					if id, ok := x.X.(*ast.Ident); ok && locals[id.Name] && x.Sel.Name == "NewRegistry" && !inSeam {
+						t.Errorf("%s builds a stack registry outside newStackRegistry", fset.Position(x.Pos()))
+					}
+				case *ast.Ident:
+					// A dot import brings NewRegistry in bare; the builder is a package-level func.
+					if x.Name == "NewRegistry" && dot && !inSeam {
+						t.Errorf("%s builds a stack registry outside newStackRegistry (dot import)", fset.Position(x.Pos()))
+					}
+					if x.Name == "vaultStackBuilder" && !inSeam && !isBuilder {
+						t.Errorf("%s references vaultStackBuilder outside newStackRegistry: it opens a stack past the seam", fset.Position(x.Pos()))
+					}
+				}
 				return true
 			})
 		}
