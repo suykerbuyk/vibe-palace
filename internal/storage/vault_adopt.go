@@ -63,14 +63,13 @@ func ResolveVaultAdopt(root string, req VaultIdentityRequest) (VaultIdentityRequ
 	return req, nil
 }
 
-// registryCachedID selects, by PATH, the id the registry caches for the vault at
-// root. It is pure over the host state it is given (facts reads other known
-// vaults' manifests for the shared-id census and nothing else). A refusal says
-// what is wrong and what to do; warnings are findings that do not refuse.
-func registryCachedID(st hostState, root string, facts factsFunc) (id, label string, warnings []string, err error) {
-	refuse := func(format string, a ...any) (string, string, []string, error) {
-		return "", "", nil, fmt.Errorf("refusing to adopt the vault id of %s: %s", root, fmt.Sprintf(format, a...))
-	}
+// registryEntriesAt is the one definition of "the registry entries for this
+// path": an entry matches when its path (a `~/` spelling expanded, an absolute
+// path required) names root, compared by sameVaultRoot. An entry whose path is
+// not absolute never matches. It is pure over st: no vault file, no git. Adopt
+// (registryCachedID) and the backfill guard (refuseBackfillOverRegistryID) share
+// it, so they cannot disagree about which entry owns a vault.
+func registryEntriesAt(st hostState, root string) []RegistryConfigEntry {
 	var matches []RegistryConfigEntry
 	for _, e := range st.Registry {
 		er, perr := bindingTargetPath(e.Path)
@@ -79,6 +78,18 @@ func registryCachedID(st hostState, root string, facts factsFunc) (id, label str
 		}
 		matches = append(matches, e)
 	}
+	return matches
+}
+
+// registryCachedID selects, by PATH, the id the registry caches for the vault at
+// root. It is pure over the host state it is given (facts reads other known
+// vaults' manifests for the shared-id census and nothing else). A refusal says
+// what is wrong and what to do; warnings are findings that do not refuse.
+func registryCachedID(st hostState, root string, facts factsFunc) (id, label string, warnings []string, err error) {
+	refuse := func(format string, a ...any) (string, string, []string, error) {
+		return "", "", nil, fmt.Errorf("refusing to adopt the vault id of %s: %s", root, fmt.Sprintf(format, a...))
+	}
+	matches := registryEntriesAt(st, root)
 	switch {
 	case len(matches) == 0:
 		return refuse("the registry has no entry for this path, so there is no cached id to adopt (register it first with `vp vault register`, " +
