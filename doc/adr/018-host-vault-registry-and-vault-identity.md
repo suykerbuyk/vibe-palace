@@ -97,6 +97,12 @@ vault whose path is a registry entry that caches one (a guard in the backfill's 
 all pass through, plus init's preflight); the refusal writes nothing and points at `vp vault register <path> --adopt-id`.
 An entry that caches no id, or no entry, leaves the backfill unchanged. There is no override: unregister the entry first.
 
+*Amendment (task `identity-digest-binds-publish-destinations`).* The `--expect` digest of the backfill and the adopt also binds
+WHERE the commit is published: each remote's effective fetch and push URL(s), after `url`, `pushurl`, `insteadOf` and
+`pushInsteadOf` (layout `vault-id/2`; a vault with no remote, a rehearsal, keeps `vault-id/1`). A tip says what a remote holds,
+not where `git push <remote>` goes, so an edited `url` or `pushurl` with an unchanged tip is now refused. A destination holding a
+literal control character is refused before it is hashed, so the digest's encoding stays unambiguous.
+
 **3. The host config becomes a registry: `[vaults.<label>]`.**
 Each entry has `path` and a cached `id`, verified at open: a path that now holds a different id is refused
 (a swapped mount, the same posture as ADR-012's stale-binding refusal). One entry is the default. The

@@ -195,6 +195,22 @@ unless `--rehearsal` is passed, which only permits a local commit and is itself 
 remote. If `Audits/.surface` is already committed at this surface or higher, the commit is the manifest alone
 (the published stamp already refuses an older binary).
 
+**What the digest binds.** The HEAD, the name, the branch, the manifest bytes, every remote's tip, and every remote's
+effective FETCH and PUSH URL(s) as git resolves them (`git remote get-url --all` and `--push --all`, so `url`, `pushurl`,
+`insteadOf` and `pushInsteadOf` are applied exactly as `git push <remote>` applies them; a remote with several push URLs
+binds them all). The dry run prints them under `Destinations`, with credentials redacted; the digest hashes the unredacted
+values. A destination changed between the dry run and the real run, with the tip unchanged, makes the digest differ, and the
+refusal names each remote's CURRENT destinations (a digest is a hash, so it cannot show the dry run's: compare with your dry
+run's `Destinations` lines). The real run also re-reads a remote's destinations immediately before pushing to it and refuses,
+naming the planned and the current destination, if they changed; a git-config edit in the last milliseconds between that read
+and the push is outside what can be checked, because the push goes by remote name. Any URL, `pushurl` or `url.*.insteadOf` /
+`pushInsteadOf` value that holds a literal control character (a newline, carriage return, NUL, tab or any other byte below
+0x20, or DEL) is refused before it is hashed, so two different destinations can never hash alike; the rewrite-rule scan covers
+every rule in every scope, including one that does not apply to this remote, on purpose. Percent escapes are not decoded: they are
+ordinary bytes. The delete, copy and rename digests and the interrupted-run redo do not yet bind publish destinations (follow-on
+`lifecycle-digests-bind-publish-destinations`). A vault with no remote (`--rehearsal`) has no destination and keeps its earlier
+digest layout.
+
 **Rollout order, before the first backfill:** install this release on EVERY host and restart every AI
 harness first. The first write by a v12 binary anywhere raises the floor for every older binary, vault-wide.
 Then back-fill one vault at a time, from one host, in a window. On every other clone, `vp vault pull`.
