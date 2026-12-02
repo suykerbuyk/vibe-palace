@@ -92,6 +92,11 @@ writer: it is the backfill with the id supplied (a distinct marker command and `
 pending backfill and a pending adopt from resuming each other), it requires evidence in the vault's own history
 that the id lived there, and it never writes the host config.
 
+*Amendment (task `backfill-refuses-over-a-cached-registry-id`).* The backfill and `vp init` refuse to mint an id for a
+vault whose path is a registry entry that caches one (a guard in the backfill's plan, which dry run, real run and init
+all pass through, plus init's preflight); the refusal writes nothing and points at `vp vault register <path> --adopt-id`.
+An entry that caches no id, or no entry, leaves the backfill unchanged. There is no override: unregister the entry first.
+
 **3. The host config becomes a registry: `[vaults.<label>]`.**
 Each entry has `path` and a cached `id`, verified at open: a path that now holds a different id is refused
 (a swapped mount, the same posture as ADR-012's stale-binding refusal). One entry is the default. The

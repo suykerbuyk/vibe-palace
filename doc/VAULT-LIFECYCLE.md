@@ -175,6 +175,13 @@ vp vault id --backfill --name personal --dry-run
 # then paste the "To run:" line: it names the vault (--vault) and carries --expect <digest>
 ```
 
+**A backfill never mints over a registered id.** If the vault's path is a host-registry entry that caches an id (and the
+vault holds none), `vp vault id --backfill` (dry run and real run) and `vp init` refuse and WRITE NOTHING (no marker,
+manifest, stamp, commit or push; the refusal is reached under the vault-root lock after read-only git and manifest
+probes), and name the remedy: `vp vault register <path> --adopt-id --dry-run`. A mirror entry gets its own text (unregister
+the mirror or use its primary). There is no override flag; the escape hatch is to unregister the entry, then back-fill. A
+pending backfill's redo is not guarded: it only completes a run that already minted its id.
+
 **The backfill is an explicit, manual operation, and it has an order.** It writes the surface stamp
 `Audits/.surface` at version 12 FIRST, then the id and name in `vault.toml`, and commits exactly those two
 files as ONE commit, published to every remote. The stamp comes first so that an older `vp` is refused by the
@@ -230,7 +237,8 @@ vp init --vault-path ~/my-vault --vault-name personal             # then the sam
   first, then the id, in one published commit, with every safeguard), but ONLY when the vault is already stamped
   at surface 12 or later, so no older host can be stranded, and ONLY with `--vault-name NAME`. The name is
   shared and permanent, so init never guesses it, not even from a name the manifest already holds. A vault with
-  no id and no `--vault-name` is refused before anything is written. A vault stamped below 12 is not refused:
+  no id and no `--vault-name` is refused before anything is written. A vault whose path is a registry entry that
+  caches an id is refused too (the Vault identity row FAILS, nothing is written) and pointed at `--adopt-id`. A vault stamped below 12 is not refused:
   init reports that it was not back-filled, names `vp vault id --backfill`, and carries on (the vault is
   registered without an id, and a later `vp init` caches the id once it exists). For a vault that already has an
   id, `--vault-name` must be absent or equal to its name: a different name is refused (init never renames). A
@@ -477,6 +485,9 @@ registry must pass the open-time checks first. The name is the manifest's own, o
 shallow clone that shows no occurrence of the id is refused (`git fetch --unshallow`), a partial (promisor) clone is
 refused on git older than 2.45, and no object is ever fetched for the check. A plain `vp vault register <path>` (no
 `--adopt-id`) remains a host-config-only write and works on a vault of a newer surface. Reload your AI host afterwards.
+
+A plain `vp vault id --backfill` and `vp init` do NOT pre-empt this repair: over a registered entry that caches an id
+they refuse, write nothing, and point here.
 
 **Adopt BEFORE moving the vault.** The registry entry is found by the vault's current path, and `--relocate` needs the new
 path's manifest to hold the cached id, so a vault that lost its id AND moved cannot be adopted or relocated. Adopt it at its

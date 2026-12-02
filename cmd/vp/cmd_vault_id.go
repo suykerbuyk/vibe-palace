@@ -15,7 +15,7 @@ import (
 
 var vaultIDFlags = []cli.FlagDef{
 	vaultRootFlag,
-	{Name: "--backfill", Help: "Give a vault that has no id its id and name: write the surface stamp, then the id, in one published commit"},
+	{Name: "--backfill", Help: "Give a vault that has no id its id and name: write the surface stamp, then the id, in one published commit. Refused (no marker, manifest, stamp, commit or push is written) when the host registry caches an id for the vault: use `vp vault register <path> --adopt-id`"},
 	{Name: "--name", Arg: "NAME", Help: "With --backfill: the vault's shared name, a slug (lowercase letters, digits, hyphens), for example personal"},
 	{Name: "--expect", Arg: "DIGEST", Help: "With --backfill: the digest a dry run printed. REQUIRED for a real run; it refuses on a mismatch"},
 	{Name: "--rehearsal", Help: "With --backfill: permit a vault that has no remote (a remote-stripped rehearsal copy), committing locally. Refused on a vault that has a remote"},
@@ -51,6 +51,8 @@ func cmdVaultID() *cli.Command {
 			"FIRST, so an older vp is refused before it could drop the id, then the id and name, and commits exactly those two files " +
 			"and publishes the commit to every remote. It refuses unless the vault is its own clean repository, HEAD equals every remote, " +
 			"and no remote already carries an id; it refuses when Audits or .vibe-palace is a symbolic link (it would write outside the vault). " +
+			"It also refuses (writing nothing) a vault whose path is a host-registry entry that caches an id: a new id would make this host refuse the vault as a different one, " +
+			"so re-adopt the cached id with `vp vault register <path> --adopt-id --dry-run` instead; to back-fill it anyway, unregister the entry first. " +
 			"Run it only after every host runs this release and every AI harness has restarted. " +
 			"A live vault must have its remotes: a vault with none is refused unless --rehearsal is passed, which is for a remote-stripped copy and commits locally. " +
 			"--dry-run prints the plan and a digest; a real run REQUIRES that digest as --expect. " +
