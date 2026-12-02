@@ -49,8 +49,12 @@ func TestExplicit_EntriesFixTheLabelAndAreRegistered(t *testing.T) {
 	if reg.Vaults[0].Label != "home" {
 		t.Errorf("the default is listed first, got %q", reg.Vaults[0].Label)
 	}
-	if len(reg.Findings) != 0 {
-		t.Errorf("a healthy explicit registry has no findings: %+v", reg.Findings)
+	// The one path-valued binding is reported as the deprecated-path advisory
+	// (ADR-018 Decision 12) and nothing else.
+	for _, f := range reg.Findings {
+		if f.Code != FindingPathBindings || f.Severity != "info" {
+			t.Errorf("a healthy explicit registry has no findings but the path-binding advisory: %+v", reg.Findings)
+		}
 	}
 }
 

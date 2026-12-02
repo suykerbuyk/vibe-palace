@@ -119,7 +119,9 @@ func TestBindRefusals(t *testing.T) {
 		{"relative_target", func(t *testing.T, home, global, quantum, cfg string) BindRequest {
 			t.Chdir(home)
 			r := movedReq("qa")
-			r.VaultPath = "quantum-vault"
+			// A bare word is a registry LABEL since ADR-018 Decision 12 (see
+			// project_bind_labels_test.go); a relative PATH still refuses.
+			r.VaultPath = "rel/quantum-vault"
 			return r
 		}, "not an absolute path"},
 		{"missing_target", func(t *testing.T, home, global, quantum, cfg string) BindRequest {

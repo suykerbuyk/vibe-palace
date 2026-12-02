@@ -31,6 +31,7 @@ var registryRowNames = []struct{ code, name string }{
 	{storage.FindingBindingNoProject, vaultRegistryRow + ": binding target has no project directory"},
 	{storage.FindingLabelCollision, vaultRegistryRow + ": label collision"},
 	{storage.FindingManifest, vaultRegistryRow + ": vault without a usable id"},
+	{storage.FindingPathBindings, vaultRegistryRow + ": path-valued bindings"},
 	// Routing discovery rows (R4b); see discoveryFindings in internal/storage.
 	{storage.FindingSlugInTwoVaults, vaultRegistryRow + ": project live in two vaults"},
 	{storage.FindingBindingDataDisagree, vaultRegistryRow + ": binding disagrees with the data"},

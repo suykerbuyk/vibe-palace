@@ -185,9 +185,31 @@ func BindProjectVaults(req BindVaultsRequest) (BindReport, error) {
 		return refuseAll("there is no global config at %s; run `vp init` first — a bind never creates it", cfgPath)
 	}
 
-	// The target: the written path, and the tree the checks inspect.
+	// The state the target and every later check are computed from: parsed from the
+	// SAME bytes the splice edits and the compare-and-set compares against.
+	st, err := hostStateFromBytes(cfgPath, bindings, old)
+	if err != nil {
+		return refuseAll("the host config cannot be used: %v", err)
+	}
+
+	// The target: the written value, and the tree the checks inspect.
+	//
+	// ADR-018 Decision 12: req.VaultPath may be a registry LABEL. It is resolved
+	// through the registry in st BEFORE any target validation (a bare label is
+	// refused by the path-only boundVaultRoot), and every vault check below uses the
+	// resolved root. The label is kept only for the config splice (req.VaultPath).
+	label := ""
 	var target string
-	if req.CheckRoot == "" {
+	if isBindingLabel(req.VaultPath) {
+		if req.CheckRoot != "" {
+			return refuseAll("a label names a registered vault; CheckRoot is for an unregistered scratch path")
+		}
+		target, err = boundVaultRootSt(st, bindSubject(req.Slugs), req.VaultPath)
+		if err != nil {
+			return refuseAll("%v", err)
+		}
+		label = req.VaultPath
+	} else if req.CheckRoot == "" {
 		target, err = boundVaultRoot(cfgPath, bindSubject(req.Slugs), req.VaultPath)
 		if err != nil {
 			return refuseAll("%v", err)
@@ -218,15 +240,11 @@ func BindProjectVaults(req BindVaultsRequest) (BindReport, error) {
 	if sameVaultRoot(global, target) {
 		return refuseAll("%s is this host's default vault (vault_path); a binding names a DIFFERENT vault", target)
 	}
-	st, err := hostStateFromBytes(cfgPath, bindings, old)
-	if err != nil {
-		return refuseAll("the host config cannot be used: %v", err)
-	}
 
 	var toWrite []string
 	var changes []string
 	for _, s := range req.Slugs {
-		already, err := checkBindSlug(&rep, req, s, cfgPath, bindings, target, global)
+		already, err := checkBindSlug(&rep, req, s, st, target, global)
 		if err != nil {
 			return rep, err
 		}
@@ -259,9 +277,17 @@ func BindProjectVaults(req BindVaultsRequest) (BindReport, error) {
 	// Registration (ADR-018 Decision 7): decided now, against the SAME bytes, so a
 	// refusal happens before anything is written and the plan is applied to the
 	// same text as the bindings.
-	regPlan, rerr := implicitRegistration(st, req.VaultPath, req.CheckRoot)
-	if rerr != nil {
-		return rep, fmt.Errorf("refusing to bind %s: %w", bindSubject(req.Slugs), rerr)
+	// A label names an entry that is already registered and was verified above, so
+	// there is nothing to register.
+	var regPlan registryPlan
+	if label != "" {
+		regPlan = registryPlan{Noop: true}
+	} else {
+		var rerr error
+		regPlan, rerr = implicitRegistration(st, req.VaultPath, req.CheckRoot)
+		if rerr != nil {
+			return rep, fmt.Errorf("refusing to bind %s: %w", bindSubject(req.Slugs), rerr)
+		}
 	}
 	if !regPlan.Noop {
 		rep.Registry = regPlan.Lines
@@ -339,7 +365,8 @@ func bindSubject(slugs []string) string {
 
 // checkBindSlug runs every per-slug precondition. already reports that the
 // host already binds s to target, so it needs no line.
-func checkBindSlug(rep *BindReport, req BindVaultsRequest, s, cfgPath string, bindings map[string]string, target, global string) (already bool, err error) {
+func checkBindSlug(rep *BindReport, req BindVaultsRequest, s string, st hostState, target, global string) (already bool, err error) {
+	cfgPath, bindings := st.CfgPath, st.Bindings
 	refuse := func(format string, a ...any) (bool, error) {
 		return false, fmt.Errorf("refusing to bind project %q: %s", s, fmt.Sprintf(format, a...))
 	}
@@ -401,7 +428,7 @@ func checkBindSlug(rep *BindReport, req BindVaultsRequest, s, cfgPath string, bi
 	}
 
 	if cur, ok := bindings[s]; ok {
-		curRoot, cerr := boundVaultRoot(cfgPath, s, cur)
+		curRoot, cerr := boundVaultRootSt(st, s, cur)
 		if cerr != nil || !sameVaultRoot(curRoot, target) {
 			return refuse("%s already binds it to %q; re-pointing a binding is refused — edit the config by hand "+
 				"if the old binding is wrong", cfgPath, cur)
@@ -415,16 +442,16 @@ func checkBindSlug(rep *BindReport, req BindVaultsRequest, s, cfgPath string, bi
 // slug's entry resolves to target, and each named checkout resolves target
 // through its own slug's binding.
 func verifyBind(rep *BindReport, cfgPath string, req BindVaultsRequest, target string, regPlan registryPlan, regWant hostWant) error {
-	bindings, _, err := readProjectVaults()
+	st, err := readHostState()
 	if err != nil {
 		return fmt.Errorf("verify: %w", err)
 	}
 	for _, s := range req.Slugs {
-		got, ok := bindings[s]
+		got, ok := st.Bindings[s]
 		if !ok {
 			return fmt.Errorf("verify: %s has no [project_vaults] entry for %q after the write", cfgPath, s)
 		}
-		if root, err := boundVaultRoot(cfgPath, s, got); err != nil || !sameVaultRoot(root, target) {
+		if root, err := boundVaultRootSt(st, s, got); err != nil || !sameVaultRoot(root, target) {
 			return fmt.Errorf("verify: the written entry for %q does not resolve to %s (err %v)", s, target, err)
 		}
 	}

@@ -70,6 +70,9 @@ const (
 	FindingBindingNoProject = "binding-target-has-no-project-directory"
 	FindingLabelCollision   = "label-collision"
 	FindingManifest         = "manifest-unusable"
+	// FindingPathBindings: a host with a registry still binds projects by path (ADR-018
+	// Decision 12: a path is deprecated, not removed). Informational.
+	FindingPathBindings = "path-valued-bindings"
 	// Explicit-registry findings (R3 slice 1). They are reported, never
 	// resolved: nothing on a resolution path reads [vaults] yet.
 	FindingRegistryInvalid  = InvariantRegistryInvalid // a broken registry invariant
@@ -178,7 +181,9 @@ type registryProbe struct {
 type registryInputs struct {
 	cfgPath     string
 	defaultPath string
-	bindings    map[string]string // slug -> target as written
+	bindings    map[string]string // slug -> target as written (a label is replaced by its entry's path)
+	// labelBound is the set of slugs whose binding was written as a label.
+	labelBound map[string]bool
 	// explicit is the parsed [vaults] table, sorted by label; nil when absent.
 	explicit []RegistryConfigEntry
 	// vaultPathRaw is the top-level vault_path as written; "" when absent.
@@ -220,7 +225,35 @@ func DeriveHostRegistry() (HostRegistry, error) {
 // and the default vault path. It is shared by the diagnostics (DeriveHostRegistry)
 // and routing discovery, so both derive the same effective registry.
 func registryInputsFrom(st hostState, defaultPath string) registryInputs {
-	return registryInputs{cfgPath: st.CfgPath, defaultPath: defaultPath, bindings: st.Bindings, explicit: st.Registry, vaultPathRaw: st.VaultPathRaw}
+	return registryInputs{cfgPath: st.CfgPath, defaultPath: defaultPath, bindings: pathBindings(st), labelBound: labelBoundSlugs(st), explicit: st.Registry, vaultPathRaw: st.VaultPathRaw}
+}
+
+// pathBindings is st.Bindings with every label-valued binding replaced by the path of
+// the registry entry it names (ADR-018 Decision 12), so the derivation and discovery
+// see one shape. A label that names no entry stays as written and is reported by
+// deriveRegistry as an invalid binding.
+func pathBindings(st hostState) map[string]string {
+	out := make(map[string]string, len(st.Bindings))
+	for s, v := range st.Bindings {
+		if isBindingLabel(v) {
+			if e, ok := entryByLabel(st, v); ok {
+				v = e.Path
+			}
+		}
+		out[s] = v
+	}
+	return out
+}
+
+// labelBoundSlugs is the set of slugs whose [project_vaults] value is a label.
+func labelBoundSlugs(st hostState) map[string]bool {
+	out := map[string]bool{}
+	for s, v := range st.Bindings {
+		if isBindingLabel(v) {
+			out[s] = true
+		}
+	}
+	return out
 }
 
 // deriveRegistry is the pure derivation: inputs and a probe in, registry out.
@@ -316,6 +349,12 @@ func deriveRegistry(in registryInputs, probe func(path string) registryProbe, re
 		}
 		e.BoundProjects = append(e.BoundProjects, s)
 		boundTo[s] = e
+	}
+
+	if paths := len(in.bindings) - len(in.labelBound); len(in.explicit) > 0 && paths > 0 {
+		add(FindingPathBindings, "info", "", nil, "%d of %d [project_vaults] binding(s) are path-valued, which is deprecated now that this host has a "+
+			"registry: a label follows its entry through a relocate. The convert-bindings command of vp config lists them (dry run) and converts them behind "+
+			"the label floor attestation", paths, len(in.bindings))
 	}
 
 	probes := map[*RegistryVault]registryProbe{}

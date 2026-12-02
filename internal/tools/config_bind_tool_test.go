@@ -169,3 +169,18 @@ func TestConfigBindToolSlugOrSlugs(t *testing.T) {
 		})
 	}
 }
+
+// ADR-018 Decision 12: a registry label would reach a binary that may predate label
+// resolution without the CLI's floor attestation, so MCP refuses one and points at
+// the CLI. A path still goes through.
+func TestConfigBindToolRefusesALabel(t *testing.T) {
+	_, err := configBindHandler(context.Background(), json.RawMessage(`{"slug":"qa","vault_path":"quantum"}`))
+	if !apperr.IsCaller(err) || !strings.Contains(err.Error(), "registry label") || !strings.Contains(err.Error(), "--floor-confirmed") {
+		t.Fatalf("err = %v, want a caller error naming the label and the CLI attestation", err)
+	}
+	// A path is not a label: it reaches the binder (which refuses a missing vault, not the label rule).
+	_, err = configBindHandler(context.Background(), json.RawMessage(`{"slug":"qa","vault_path":"/no/such/vault"}`))
+	if err != nil && strings.Contains(err.Error(), "registry label") {
+		t.Errorf("a path must not be treated as a label: %v", err)
+	}
+}

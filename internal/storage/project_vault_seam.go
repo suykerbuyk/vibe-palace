@@ -224,7 +224,7 @@ func BuildProjectVaultSnapshot(ctx context.Context, opts ...SnapshotOption) (Pro
 		if err := ctx.Err(); err != nil {
 			return unbuilt(err)
 		}
-		root, berr := boundVaultRoot(cfgPath, slug, target)
+		root, berr := boundVaultRootSt(hs, slug, target)
 		if berr != nil {
 			entries[slug] = snapEntry{broken: true, reason: berr.Error()}
 			continue

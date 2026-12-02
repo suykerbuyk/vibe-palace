@@ -31,6 +31,10 @@ type Marker struct {
 	Path string
 	// VaultPath is the top-level vault_path, "" when unset.
 	VaultPath string
+	// Vault is the top-level `vault` key — a registry LABEL (ADR-018 Decision 5
+	// and 12), read from the gitignored local.toml; "" when unset. A tracked
+	// identity marker never carries one (the resolver refuses it).
+	Vault string
 	// Name is [project].name with surrounding whitespace trimmed; "" when the
 	// key is absent, the [project] table is not a table, or name is not a
 	// string. NameErr says whether a non-empty Name is a valid slug.
@@ -40,6 +44,8 @@ type Marker struct {
 	// below a [table] header (so it overrides nothing); "" when none did. The
 	// caller decides what that means — the resolver refuses it.
 	SwallowedTable string
+	// SwallowedKey names which key SwallowedTable captured: "vault_path" or "vault".
+	SwallowedKey string
 }
 
 // FindMarker is the one marker walk: from the symlink-resolved cwd toward the
@@ -177,14 +183,23 @@ func ReadMarker(path string) (Marker, error) {
 	}
 	var top struct {
 		VaultPath string `toml:"vault_path"`
+		Vault     string `toml:"vault"`
 	}
 	md, err := toml.Decode(string(data), &top)
 	if err != nil {
 		return m, fmt.Errorf("parse config: %w", err)
 	}
 	m.VaultPath = top.VaultPath
+	m.Vault = top.Vault
 	if m.VaultPath == "" {
-		m.SwallowedTable = swallowedVaultPathTable(md)
+		if t := swallowedKeyTable(md, "vault_path"); t != "" {
+			m.SwallowedTable, m.SwallowedKey = t, "vault_path"
+		}
+	}
+	if m.SwallowedTable == "" && m.Vault == "" {
+		if t := swallowedKeyTable(md, "vault"); t != "" {
+			m.SwallowedTable, m.SwallowedKey = t, "vault"
+		}
 	}
 	var raw map[string]any
 	if _, err := toml.Decode(string(data), &raw); err == nil {
@@ -200,15 +215,16 @@ func ReadMarker(path string) (Marker, error) {
 	return m, nil
 }
 
-// swallowedVaultPathTable reports the table that captured a vault_path key,
+// swallowedKeyTable reports the table that captured a vault_path (or vault) key,
 // or "" when none did. TOML scopes every key after a [table] header into that
 // table, so vault_path written below [project] binds project.vault_path and
 // leaves the top-level key unset while the decode succeeds (iteration 210).
 // MetaData.Keys reports every key the document defined, so the case is
 // directly observable; the decode alone cannot see it.
-func swallowedVaultPathTable(md toml.MetaData) string {
+// The `vault` key carries the same hazard as vault_path, so this takes the key name.
+func swallowedKeyTable(md toml.MetaData, name string) string {
 	for _, key := range md.Keys() {
-		if len(key) < 2 || key[len(key)-1] != "vault_path" {
+		if len(key) < 2 || key[len(key)-1] != name {
 			continue
 		}
 		return strings.Join(key[:len(key)-1], ".")

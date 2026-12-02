@@ -408,13 +408,13 @@ func finishClone(rep *CloneReport, req CloneRequest, path, ownRun string) (*Clon
 // path (a concurrent bind), or its marker is gone or another run's. An
 // unreadable config counts as binding it.
 func cloneTakenOver(path, runID string) string {
-	bindings, cfgPath, err := readProjectVaults()
+	st, err := readHostState()
 	if err != nil {
 		return fmt.Sprintf("the host config cannot be read to rule out a binding to it (%v)", err)
 	}
-	for s, v := range bindings {
-		if abs, err := expandTilde(v); err == nil && sameVaultRoot(abs, path) {
-			return fmt.Sprintf("%s binds %s to it", cfgPath, s)
+	for s, v := range st.Bindings {
+		if abs, ok := bindingRoot(st, v); ok && sameVaultRoot(abs, path) {
+			return fmt.Sprintf("%s binds %s to it", st.CfgPath, s)
 		}
 	}
 	if m, found, err := readCloneMarker(path); err != nil || !found || m.RunID != runID {

@@ -98,6 +98,16 @@ func ResolveVaultBinding(cwd string) (Resolution, error) {
 	}
 	cwdFile := marker.Path
 
+	// ADR-018 Decision 5: NO vault reference lives in a tracked project file. The
+	// identity marker never carries a `vault` label, tracked or not: the key is new
+	// (there is no deprecation window to honour), and a label in a checked-in file
+	// drifts exactly as a path did. A HARD refusal.
+	if marker.Vault != "" {
+		return Resolution{}, fmt.Errorf("%w: %s sets vault = %q. The identity marker never names a vault (ADR-018 "+
+			"Decision 5): bind the project in this host's [project_vaults], or put the label in the gitignored %s",
+			ErrVaultBindingRejected, marker.Path, marker.Vault, project.LocalOverrideName)
+	}
+
 	// U4 (ADR-012 Option (b)): a git-TRACKED identity marker must NEVER carry
 	// vault_path — a committed host path is false on every other host sharing the
 	// repo. A HARD refusal, fail-closed: when the marker sets vault_path and git
@@ -155,7 +165,7 @@ func ResolveVaultBinding(cwd string) (Resolution, error) {
 	var bound string
 	if name != "" {
 		if target, ok := bindings[name]; ok {
-			bound, err = boundVaultRoot(cfgPath, name, target)
+			bound, err = boundVaultRootSt(hs, name, target)
 			if err != nil {
 				return Resolution{}, err
 			}
@@ -168,7 +178,7 @@ func ResolveVaultBinding(cwd string) (Resolution, error) {
 		}
 	}
 
-	tier1Path, tier1File, tier1Source, tier1Warnings, terr := resolveTier1(local, marker)
+	tier1Path, tier1File, tier1Source, tier1Warnings, terr := resolveTier1(local, marker, hs)
 	if terr != nil {
 		return Resolution{}, terr
 	}
@@ -260,7 +270,7 @@ func readCwdMarker(cwdAbs string) (project.Marker, error) {
 			ErrVaultBindingRejected, m.Path, err)
 	}
 	if m.SwallowedTable != "" {
-		return project.Marker{}, fmt.Errorf("parse %s: %w", m.Path, errSwallowedVaultPath(m.SwallowedTable))
+		return project.Marker{}, fmt.Errorf("parse %s: %w", m.Path, errSwallowedKey(m.SwallowedKey, m.SwallowedTable))
 	}
 	return m, nil
 }
@@ -294,7 +304,7 @@ func readLocalOverride(cwdAbs, markerPath string) (project.Marker, error) {
 			ErrVaultBindingRejected, where, err)
 	}
 	if m.SwallowedTable != "" {
-		return project.Marker{}, fmt.Errorf("parse %s: %w", m.Path, errSwallowedVaultPath(m.SwallowedTable))
+		return project.Marker{}, fmt.Errorf("parse %s: %w", m.Path, errSwallowedKey(m.SwallowedKey, m.SwallowedTable))
 	}
 	return m, nil
 }
@@ -340,9 +350,12 @@ func expandAbsVaultPath(vaultPath string) (string, error) {
 // with vault_path is still honored here (advisory, as today) — turning it into a
 // refusal is U4, which adds a fail-closed git-tracked check. U2 only changes
 // WHERE tier-1 reads and the legacy precedence.
-func resolveTier1(local, marker project.Marker) (path, srcFile, source string, warnings []string, err error) {
+func resolveTier1(local, marker project.Marker, hs hostState) (path, srcFile, source string, warnings []string, err error) {
 	newVP := local.VaultPath
 	legacyVP := marker.VaultPath
+	if local.Vault != "" {
+		return resolveTier1Label(local, marker, hs)
+	}
 
 	var absNew, absLegacy string
 	if newVP != "" {
@@ -380,6 +393,38 @@ func resolveTier1(local, marker project.Marker) (path, srcFile, source string, w
 	default:
 		return "", "", "", nil, nil
 	}
+}
+
+// resolveTier1Label is resolveTier1 for a local.toml that carries the label key
+// `vault` (ADR-018 Decisions 5 and 12). The label is resolved through the registry
+// and verified (boundVaultRootSt: a real vault, the cached id, never a mirror).
+//
+// local.toml is written DUAL-KEY: `vault_path` keeps a binary older than the label
+// floor on the right vault (it ignores `vault` altogether), and the label wins here.
+// When vault_path is also present it must name the SAME root, or the resolution is
+// refused: after a relocate the two disagree, and the fail-closed answer is to say
+// so, not to pick one. The legacy marker's vault_path is held to the same rule.
+func resolveTier1Label(local, marker project.Marker, hs hostState) (path, srcFile, source string, warnings []string, err error) {
+	root, err := boundVaultRootOpt(hs, local.Path, local.Vault, true)
+	if err != nil {
+		return "", "", "", nil, err
+	}
+	for _, other := range []struct{ file, raw string }{{local.Path, local.VaultPath}, {marker.Path, marker.VaultPath}} {
+		if other.raw == "" {
+			continue
+		}
+		abs, aerr := expandAbsVaultPath(other.raw)
+		if aerr != nil {
+			return "", "", "", nil, aerr
+		}
+		if !sameVaultRoot(abs, root) {
+			return "", "", "", nil, fmt.Errorf("%w: %s sets vault = %q (%s) but %s sets vault_path %s; they name different "+
+				"vaults. local.toml is written with both keys, so after a `vp vault register --relocate` or an edit they can "+
+				"disagree: re-run `vp config convert-bindings --floor-confirmed --checkout <this checkout>`, or fix the file",
+				ErrVaultBindingRejected, local.Path, local.Vault, root, other.file, abs)
+		}
+	}
+	return root, local.Path, "cwd-local:" + local.Path + "#" + local.Vault, nil, nil
 }
 
 // CwdMarker returns the IDENTITY marker (.vibe-palace.toml) the resolver would
@@ -485,18 +530,24 @@ var ErrSwallowedVaultPath = errors.New("vault_path swallowed by a table")
 // either: CheckConfigAt and `vp skills show` read that as "no config at all".
 var ErrVaultBindingRejected = errors.New("vault binding rejected")
 
-// errSwallowedVaultPath builds the refusal.
+// errSwallowedKey builds the swallowed-key refusal.
 //
 // The message carries the load-bearing facts rather than a token, because this
 // error IS the rule's delivery channel — it replaced the workflow.md paragraph
 // that used to ship in every bootstrap payload and was enforced by nothing.
 // A reader who never saw that paragraph must be able to act on this text alone.
-func errSwallowedVaultPath(owner string) error {
-	return fmt.Errorf("%w: %w: it is defined under table [%s], not at the top level, "+
+//
+// key is vault_path, or the tier-1 label key `vault` (ADR-018 Decision 12), which
+// has the same hazard.
+func errSwallowedKey(key, owner string) error {
+	if key == "" {
+		key = "vault_path"
+	}
+	return fmt.Errorf("%w: %w: %s is defined under table [%s], not at the top level, "+
 		"so it does NOT override the vault — TOML scopes every key after a [table] header "+
 		"into that table. Refusing to fall back to the global config, which is the LIVE vault: "+
 		"that fallback is silent, and it captures throwaway work into real project history "+
-		"(iteration 210). Fix: move vault_path ABOVE every table in the file, then confirm "+
+		"(iteration 210). Fix: move %s ABOVE every table in the file, then confirm "+
 		"with `vp check`, which prints the resolved vault_path and its source",
-		ErrVaultBindingRejected, ErrSwallowedVaultPath, owner)
+		ErrVaultBindingRejected, ErrSwallowedVaultPath, key, owner, key)
 }

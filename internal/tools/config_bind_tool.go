@@ -94,6 +94,12 @@ func configBindHandler(_ context.Context, params json.RawMessage) (any, error) {
 	case len(slugs) == 0:
 		return nil, apperr.Caller(fmt.Errorf("name a project: slug or slugs"))
 	}
+	// A label would reach a binary that may predate label resolution without the CLI's
+	// floor attestation and preflight (ADR-018 Decision 12); MCP never carries them.
+	if storage.IsBindingLabel(p.VaultPath) {
+		return nil, apperr.Caller(fmt.Errorf("vault_path %q is a registry label; binding by label needs the floor attestation, which MCP cannot carry. "+
+			"Run `vp config bind --vault %s --floor-confirmed` in a shell, or pass the vault's absolute path", p.VaultPath, p.VaultPath))
+	}
 	rep, err := storage.BindProjectVaults(storage.BindVaultsRequest{
 		Slugs: slugs, VaultPath: p.VaultPath, Mode: mode, Checkouts: p.Checkouts,
 		AllowUnlabelled: p.AllowUnlabelled, DryRun: p.DryRun,

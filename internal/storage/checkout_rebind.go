@@ -341,15 +341,16 @@ type rebindBinding struct {
 // bindings are parsed from the same bytes the splice edits and the
 // compare-and-set compares against.
 func rebindBindingPlan(r CheckoutRebind) (rebindBinding, error) {
-	bindings, cfgPath, old, err := readProjectVaultsBytes()
+	st, err := readHostState()
 	if err != nil {
 		return rebindBinding{}, fmt.Errorf("refusing: the host config cannot be used: %w", err)
 	}
+	bindings, cfgPath, old := st.Bindings, st.CfgPath, st.Bytes
 	fromVal, fromOK := bindings[r.FromSlug]
 	toVal, toOK := bindings[r.ToSlug]
 	if !fromOK {
 		if toOK {
-			root, berr := boundVaultRoot(cfgPath, r.ToSlug, toVal)
+			root, berr := boundVaultRootSt(st, r.ToSlug, toVal)
 			if berr != nil || !sameVaultRoot(root, r.VaultRoot) {
 				return rebindBinding{}, fmt.Errorf("refusing: %s binds %q to %q, not to %s where the rename landed", cfgPath, r.ToSlug, toVal, r.VaultRoot)
 			}
@@ -357,7 +358,7 @@ func rebindBindingPlan(r CheckoutRebind) (rebindBinding, error) {
 		}
 		return rebindBinding{}, nil
 	}
-	fromRoot, err := boundVaultRoot(cfgPath, r.FromSlug, fromVal)
+	fromRoot, err := boundVaultRootSt(st, r.FromSlug, fromVal)
 	if err != nil {
 		return rebindBinding{}, fmt.Errorf("refusing: %w", err)
 	}
@@ -365,7 +366,7 @@ func rebindBindingPlan(r CheckoutRebind) (rebindBinding, error) {
 		return rebindBinding{}, fmt.Errorf("refusing: %s binds %q to %s, but the rename landed in %s", cfgPath, r.FromSlug, fromRoot, r.VaultRoot)
 	}
 	if toOK {
-		if toRoot, berr := boundVaultRoot(cfgPath, r.ToSlug, toVal); berr != nil || !sameVaultRoot(toRoot, fromRoot) {
+		if toRoot, berr := boundVaultRootSt(st, r.ToSlug, toVal); berr != nil || !sameVaultRoot(toRoot, fromRoot) {
 			return rebindBinding{}, fmt.Errorf("refusing: %s already binds %q to %q, which is not %s; merge the two by hand", cfgPath, r.ToSlug, toVal, fromRoot)
 		}
 		return rebindBinding{verify: true, cfgPath: cfgPath}, nil

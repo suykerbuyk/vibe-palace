@@ -212,8 +212,8 @@ func knownPaths(st hostState, facts factsFunc) []*known {
 	}
 	sort.Strings(slugs)
 	for _, s := range slugs {
-		root, err := bindingTargetPath(st.Bindings[s])
-		if err != nil {
+		root, ok := bindingRoot(st, st.Bindings[s])
+		if !ok {
 			continue
 		}
 		k := find(root)
@@ -556,11 +556,25 @@ func entryLine(e RegistryConfigEntry) string {
 	return s
 }
 
-// boundTo lists the projects whose [project_vaults] value names root.
+// boundTo lists the projects whose [project_vaults] value names root, by path or by
+// the label of a registry entry at root.
 func boundTo(st hostState, root string) []string {
+	return boundToWhere(st, root, true)
+}
+
+// boundToByPath is boundTo over path-valued bindings only. A label follows its entry
+// (`--relocate` changes the entry's path), so it needs no rewrite.
+func boundToByPath(st hostState, root string) []string {
+	return boundToWhere(st, root, false)
+}
+
+func boundToWhere(st hostState, root string, labels bool) []string {
 	var out []string
 	for s, v := range st.Bindings {
-		if r, err := bindingTargetPath(v); err == nil && sameVaultRoot(r, root) {
+		if isBindingLabel(v) && !labels {
+			continue
+		}
+		if r, ok := bindingRoot(st, v); ok && sameVaultRoot(r, root) {
 			out = append(out, s)
 		}
 	}
@@ -704,7 +718,7 @@ func planRelocate(st hostState, e RegistryEdit, facts factsFunc) (registryPlan, 
 		p.VaultPath = &v
 		p.Lines = append(p.Lines, "~ vault_path = "+strconv.Quote(e.Path))
 	}
-	for _, s := range boundTo(st, oldRoot) {
+	for _, s := range boundToByPath(st, oldRoot) {
 		if p.Bindings == nil {
 			p.Bindings = map[string]string{}
 		}

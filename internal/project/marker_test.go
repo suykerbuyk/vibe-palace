@@ -289,3 +289,36 @@ func TestFindLocalOverride(t *testing.T) {
 		}
 	})
 }
+
+func TestReadMarkerReadsTheVaultLabelKey(t *testing.T) {
+	dir := t.TempDir()
+	write := func(body string) Marker {
+		t.Helper()
+		p := filepath.Join(dir, "local.toml")
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		m, err := ReadMarker(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	if m := write("vault_path = \"/a\"\nvault = \"work\"\n"); m.VaultPath != "/a" || m.Vault != "work" || m.SwallowedTable != "" {
+		t.Errorf("dual-key: %+v", m)
+	}
+	if m := write("vault = \"work\"\n"); m.Vault != "work" || m.VaultPath != "" {
+		t.Errorf("label alone: %+v", m)
+	}
+	// A `vault` swallowed by a table overrides nothing, exactly like vault_path.
+	if m := write("[x]\nvault = \"work\"\n"); m.Vault != "" || m.SwallowedTable != "x" || m.SwallowedKey != "vault" {
+		t.Errorf("swallowed label: %+v", m)
+	}
+	if m := write("[x]\nvault_path = \"/a\"\n"); m.SwallowedTable != "x" || m.SwallowedKey != "vault_path" {
+		t.Errorf("swallowed path: %+v", m)
+	}
+	// A top-level label with an unrelated table holding a `vault` key is not swallowed.
+	if m := write("vault = \"work\"\n[x]\nvault = \"other\"\n"); m.Vault != "work" || m.SwallowedTable != "" {
+		t.Errorf("top-level label wins: %+v", m)
+	}
+}

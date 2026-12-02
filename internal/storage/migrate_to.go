@@ -27,15 +27,15 @@ import (
 // uses it to preflight the re-point that checkBindSlug would otherwise refuse
 // only AFTER the irreversible delete.
 func ProjectVaultBinding(slug string) (root string, ok bool, err error) {
-	bindings, cfgPath, rerr := readProjectVaults()
+	st, rerr := readHostState()
 	if rerr != nil {
 		return "", false, rerr
 	}
-	target, has := bindings[slug]
+	target, has := st.Bindings[slug]
 	if !has {
 		return "", false, nil
 	}
-	root, verr := boundVaultRoot(cfgPath, slug, target)
+	root, verr := boundVaultRootSt(st, slug, target)
 	if verr != nil {
 		return "", true, verr
 	}
