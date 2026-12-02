@@ -115,3 +115,60 @@ func TestNoPreRunHookIsNoop(t *testing.T) {
 		t.Fatal("Run should execute with no pre-run hook")
 	}
 }
+
+// TestPreRunHookSeesAConditionalGateOnlyWhenItsFlagIsGiven pins
+// MutatesVaultWhenFlag: the hook receives a copy with MutatesVault set exactly for
+// an invocation carrying the flag (bare, with =value, even after "--"), never
+// otherwise, and the registered command is never modified.
+func TestPreRunHookSeesAConditionalGateOnlyWhenItsFlagIsGiven(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		args  []string
+		gated bool
+	}{
+		{"no flag", []string{"reg", "/p"}, false},
+		{"flag", []string{"reg", "/p", "--adopt-id"}, true},
+		{"flag with value", []string{"reg", "--adopt-id=1", "/p"}, true},
+		{"flag after --", []string{"reg", "--", "--adopt-id"}, true},
+		{"other flag", []string{"reg", "/p", "--dry-run"}, false},
+		{"prefix of the flag is not the flag", []string{"reg", "/p", "--adopt-identity"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reg, _, _ := newTestRegistry()
+			cmd := &Command{Name: "reg", MutatesVaultWhenFlag: "--adopt-id", Run: func([]string) int { return ExitOK }}
+			reg.Register(cmd)
+			var seen, ran bool
+			reg.SetPreRun(func(c *Command) int { seen = c.MutatesVault; return ExitOK })
+			cmd.Run = func([]string) int { ran = true; return ExitOK }
+			reg.Dispatch(tc.args)
+			if !ran {
+				t.Fatal("Run did not execute")
+			}
+			if seen != tc.gated {
+				t.Errorf("pre-run saw MutatesVault=%v, want %v", seen, tc.gated)
+			}
+			if cmd.MutatesVault {
+				t.Error("the registered command was modified: MutatesVault must stay false")
+			}
+		})
+	}
+}
+
+// A hook refusal for a gated invocation aborts before Run, as for mutates().
+func TestConditionalGateAbortsBeforeRun(t *testing.T) {
+	reg, _, _ := newTestRegistry()
+	ran := false
+	reg.Register(&Command{Name: "reg", MutatesVaultWhenFlag: "--adopt-id", Run: func([]string) int { ran = true; return ExitOK }})
+	reg.SetPreRun(func(c *Command) int {
+		if c.MutatesVault {
+			return ExitSystem
+		}
+		return ExitOK
+	})
+	if code := reg.Dispatch([]string{"reg", "--adopt-id"}); code != ExitSystem || ran {
+		t.Fatalf("gated invocation: code=%d ran=%v, want %d and not run", code, ran, ExitSystem)
+	}
+	if code := reg.Dispatch([]string{"reg"}); code != ExitOK || !ran {
+		t.Fatalf("plain invocation: code=%d ran=%v, want it to run", code, ran)
+	}
+}

@@ -169,6 +169,15 @@ func runVaultIDBackfill(root, name, expect string, dryRun, rehearsal, asJSON boo
 
 func printVaultIDPlan(p *storage.VaultIdentityPlan) {
 	fmt.Printf("Vault:   %s\nName:    %s\nBranch:  %s\nHEAD:    %s\n", p.Path, p.Name, p.Branch, p.Head)
+	if p.AdoptID != "" {
+		fmt.Printf("Adopt:   id %s, cached by the registry entry %q\n", p.AdoptID, p.AdoptFrom)
+		if p.AdoptSeen != "" {
+			fmt.Printf("History: %s\n", p.AdoptSeen)
+		}
+		for _, w := range p.Warnings {
+			fmt.Println("Warning: " + w)
+		}
+	}
 	fmt.Println("Files (one commit; the stamp is written first):")
 	for _, f := range p.Files {
 		fmt.Println("  " + f)

@@ -50,11 +50,29 @@ func (r *Registry) SetPreRun(fn func(*Command) int) {
 // before delegating to cmd.Run, so every leaf invocation is gated uniformly.
 func (r *Registry) runCmd(cmd *Command, args []string) int {
 	if r.preRun != nil {
-		if code := r.preRun(cmd); code != ExitOK {
+		if code := r.preRun(gatedFor(cmd, args)); code != ExitOK {
 			return code
 		}
 	}
 	return cmd.Run(args)
+}
+
+// gatedFor is the command as the pre-run hook must see this invocation: a copy
+// with MutatesVault set when the command is conditionally gated and its flag is
+// among args, else cmd itself. The registered command is never modified.
+func gatedFor(cmd *Command, args []string) *Command {
+	flag := cmd.MutatesVaultWhenFlag
+	if flag == "" || cmd.MutatesVault {
+		return cmd
+	}
+	for _, a := range args {
+		if a == flag || strings.HasPrefix(a, flag+"=") {
+			c := *cmd
+			c.MutatesVault = true
+			return &c
+		}
+	}
+	return cmd
 }
 
 // Register adds a command to the registry and maintains the parent/child link

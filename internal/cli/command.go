@@ -56,6 +56,14 @@ type Command struct {
 	// non-mutating commands are warn-only. The framework itself stays
 	// app-agnostic — cmd/vp injects the actual surface policy via SetPreRun.
 	MutatesVault bool
+	// MutatesVaultWhenFlag makes the command mutating only for an invocation that
+	// carries this flag (a command that is host-config-only without it, such as
+	// `vault register`, and a vault writer with `--adopt-id`). When the flag is among
+	// the args, the pre-run hook receives the command with MutatesVault set, so the
+	// surface gate sees exactly what mutates() would produce; without it the command
+	// is untouched. The scan can only over-gate: it does not stop at "--". "" means
+	// the command has no conditional gate. cmd/vp's mutatesWhenFlag sets it.
+	MutatesVaultWhenFlag string
 	// RoutesProject marks a command that takes --project and opens the vault
 	// that project routes to, not the global one. The pre-run surface gate
 	// exempts it (the global vault is not the one it acts on); the command gates

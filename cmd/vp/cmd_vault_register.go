@@ -32,6 +32,9 @@ var vaultRegisterFlags = []cli.FlagDef{
 	{Name: "--default", Help: "Make this vault the host's default (rewrites vault_path to it)"},
 	{Name: "--mirror", Help: "Register this path as a MIRROR of the primary that holds the same vault id: reported only, never a routing, write, default or binding target"},
 	{Name: "--relocate", Arg: "LABEL", Help: "The vault the entry LABEL names moved to this path (same id): rewrite the entry, vault_path if it is the default, and every binding that named the old path"},
+	{Name: "--adopt-id", Help: "Re-adopt the id this host's registry caches for the vault at <path> into a vault whose vault.toml LOST its id: the identity backfill with the cached id, one published commit, bound to a --dry-run digest (--expect). The only mode that writes the vault"},
+	{Name: "--name", Arg: "NAME", Help: "With --adopt-id: the vault's shared name, needed only when its manifest holds none (an existing name is kept, never renamed)"},
+	{Name: "--expect", Arg: "DIGEST", Help: "With --adopt-id: the digest a dry run printed. REQUIRED for a real run; it refuses on a mismatch"},
 	{Name: "--dry-run", Help: "Check everything and show the change; write nothing"},
 	{Name: "--json", Help: "Print the report as JSON"},
 }
@@ -39,7 +42,7 @@ var vaultRegisterFlags = []cli.FlagDef{
 func cmdVaultRegister() *cli.Command {
 	return &cli.Command{
 		Name:     "vault register",
-		Synopsis: "vp vault register <path> [--label L] [--default] [--mirror | --relocate LABEL] [--dry-run] [--json]",
+		Synopsis: "vp vault register <path> [--label L] [--default] [--mirror | --relocate LABEL | --adopt-id [--name N] [--expect DIGEST]] [--dry-run] [--json]",
 		Description: "Record a vault in this host's registry: a [vaults.<label>] entry in the global config with its path and its " +
 			"vault id cached (the id is read from the vault's .vibe-palace/vault.toml; a vault with no id registers without one and " +
 			"says so). Once any entry exists the registry holds exactly one default, and vault_path is kept equal to it, so the " +
@@ -52,14 +55,18 @@ func cmdVaultRegister() *cli.Command {
 			"`vp init --vault-path`, `vp vault clone --bind` and `vp config bind` register the vault they use in the same write as their " +
 			"binding when that is unambiguous, and refuse on a shared id, a mirror or an identity mismatch. " +
 			"Which clone of the quantum vault is primary: the GitHub clone (github.com:suykerbuyk/quantum-vibe-palace-vault), then any GitLab " +
-			"clone with --mirror. A vault whose vault.toml lost its id while the registry caches one is refused when opened; until " +
-			"`--adopt-id` exists (task vault-register-adopt-id), repair it by restoring vault.toml from the vault's git history. " +
+			"clone with --mirror. A vault whose vault.toml lost its id while the registry caches one is refused when opened; repair " +
+			"it with `--adopt-id <path> --dry-run`, read the plan (the cached id and the history evidence that it lived in this vault), then " +
+			"`--adopt-id <path> --expect <digest>`; adopt BEFORE moving the vault. If no commit of the vault ever assigned the id, restore " +
+			"nothing: unregister the entry and register the path again once you accept the vault as the one it was. " +
 			registryWriteNote,
 		Flags: vaultRegisterFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp vault register ~/code/quantum-vault-github --label quantum --dry-run", Comment: "Show the change before writing"},
 			{Cmd: "vp vault register ~/code/quantum-vault-gitlab --mirror --label quantum-gitlab", Comment: "Record the GitLab clone as a mirror of the registered GitHub primary"},
 			{Cmd: "vp vault register ~/new/place --relocate quantum", Comment: "The vault the entry 'quantum' names moved here"},
+			{Cmd: "vp vault register ~/code/quantum-vault --adopt-id --dry-run", Comment: "A registered vault lost its id: print the plan, every refusal and the digest, writing nothing"},
+			{Cmd: "vp vault register ~/code/quantum-vault --adopt-id --expect v1:0123456789abcdef", Comment: "Re-adopt the cached id, bound to the dry run's digest (the dry run prints this line)"},
 		},
 		Run: func(args []string) int { return runVaultRegister(args, os.Stdout, os.Stderr) },
 	}
@@ -73,6 +80,16 @@ func runVaultRegister(args []string, out, errOut io.Writer) int {
 	}
 	if len(fv.Args()) != 1 {
 		fmt.Fprintln(errOut, "vp vault register: name exactly one vault path")
+		return cli.ExitUser
+	}
+	// The ONLY branch that writes a vault goes first and goes through one function,
+	// runVaultAdoptID, which the sourceaudit conditionalGates row names. Nothing else
+	// in this file may reach a vault write.
+	if fv.Bool("--adopt-id") {
+		return runVaultAdoptIDFlags(fv, out, errOut)
+	}
+	if fv.Get("--name") != "" || fv.Get("--expect") != "" {
+		fmt.Fprintln(errOut, "vp vault register: --name and --expect belong to --adopt-id")
 		return cli.ExitUser
 	}
 	path, err := registerPathArg(fv.Args()[0])

@@ -142,12 +142,16 @@ func declaredCLIGate(pkgs []*packages.Package) map[string]bool {
 				}
 				arg := call.Args[0]
 				gated := false
-				// mutates(cmdX(...)) — unwrap ONE level, keeping whatever
-				// arguments the constructor takes.
+				// mutates(cmdX(...)) or mutatesWhenFlag(cmdX(...), "--flag") —
+				// unwrap ONE level, keeping whatever arguments the constructor
+				// takes. A conditional gate counts as gated: the vault write it
+				// guards is real, and ungatedVaultWriters holds the unflagged path
+				// to "writes no vault" (conditionalGates), so the declaration and
+				// the derivation agree without a baseline row.
 				if inner, ok := arg.(*ast.CallExpr); ok {
-					if id, ok := inner.Fun.(*ast.Ident); ok && id.Name == mutatesWrapper && len(inner.Args) == 1 {
+					if g, _, isGate := gateWrapper(inner); isGate {
 						gated = true
-						arg = inner.Args[0]
+						arg = g
 					}
 				}
 				if ctor, ok := arg.(*ast.CallExpr); ok {

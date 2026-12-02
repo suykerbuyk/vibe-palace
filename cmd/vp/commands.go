@@ -15,6 +15,18 @@ func mutates(c *cli.Command) *cli.Command {
 	return c
 }
 
+// mutatesWhenFlag marks a command as vault-mutating ONLY for an invocation that
+// carries flag: the dispatcher hands the surface gate a copy with MutatesVault
+// set when the flag is among the args (cli.Command.MutatesVaultWhenFlag). It is
+// for the one command that is a host-config writer without the flag and a vault
+// writer with it (`vault register --adopt-id`). The sourceaudit rules know this
+// shape and hold the unflagged path to "writes no vault" (conditionalGates in
+// internal/sourceaudit/ungated_writer.go): use it only with a reviewed row there.
+func mutatesWhenFlag(c *cli.Command, flag string) *cli.Command {
+	c.MutatesVaultWhenFlag = flag
+	return c
+}
+
 // registerAll registers every command with the registry.
 func registerAll(reg *cli.Registry, info cli.BuildInfo) {
 	reg.Register(mutates(cmdAbsorb()))
@@ -280,12 +292,16 @@ func registerAll(reg *cli.Registry, info cli.BuildInfo) {
 	// `vault where` is UNWRAPPED for the same reason: host-wide and read-only, it builds the
 	// routing snapshot with discovery (no stack, no git in the probe, no write).
 	reg.Register(cmdVaultWhere())
-	// `vault register`, `vault unregister` and `vault default` are UNWRAPPED for the
-	// same reason: they write the HOST config's [vaults] registry (ADR-018) and no
-	// vault file, so they reach no vault-write funnel sink and must stay usable
-	// against a vault written by a newer binary. Each is one compare-then-replace
-	// write of the global config, the one `vault list` reads.
-	reg.Register(cmdVaultRegister())
+	// `vault register`, `vault unregister` and `vault default` write the HOST
+	// config's [vaults] registry (ADR-018) and no vault file, so they must stay
+	// usable against a vault written by a newer binary. Each is one
+	// compare-then-replace write of the global config, the one `vault list` reads.
+	// `unregister` and `default` are UNWRAPPED outright. `register` is a host-config
+	// writer UNLESS it is given --adopt-id, which writes the vault (the identity
+	// backfill with the registry's cached id): so it is gated conditionally,
+	// surface-fail-stop exactly as mutates() gates `vault id`, for that flag only.
+	// The audits hold the plain path to "writes no vault" (conditionalGates).
+	reg.Register(mutatesWhenFlag(cmdVaultRegister(), "--adopt-id"))
 	reg.Register(cmdVaultUnregister())
 	reg.Register(cmdVaultDefault())
 	reg.Register(cmdVaultStatus())

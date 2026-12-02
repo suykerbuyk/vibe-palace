@@ -361,9 +361,16 @@ func TestMutatingCommandsAreGated(t *testing.T) {
 		"codex hook session-end": "Codex's 3s hook ceiling requires bounded cancellation and non-blocking receipt/link writes",
 	}
 	seenAllowedUnwrapped := map[string]bool{}
+	// Commands that write a vault only under a flag: the static MutatesVault stays
+	// false (so the table above is unchanged) and the flag is pinned here. The
+	// sourceaudit conditionalGates table pins the handler seam.
+	conditional := map[string]string{"vault register": "--adopt-id"}
 
 	reg, _, _ := testRegistry()
 	reg.Each(func(cmd *cli.Command) {
+		if cmd.MutatesVaultWhenFlag != conditional[cmd.Name] {
+			t.Errorf("command %q: MutatesVaultWhenFlag=%q, want %q (the conditional gates are a closed set)", cmd.Name, cmd.MutatesVaultWhenFlag, conditional[cmd.Name])
+		}
 		want := wantMutating[cmd.Name]
 		if reason, ok := allowedUnwrapped[cmd.Name]; ok && cmd.MutatesVault {
 			t.Errorf("command %q must remain unwrapped: %s", cmd.Name, reason)

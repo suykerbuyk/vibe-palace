@@ -4,7 +4,10 @@
 package sourceaudit
 
 import (
+	"go/ast"
+	"go/parser"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -388,5 +391,169 @@ func registerAll(reg *Registry) {
 		t.Fatalf("a receiver whose package comes from its DECLARED parameter type did not "+
 			"resolve, so the walk stopped at the helper. This is the `vp tasks edit` "+
 			"shape.\n  findings: %v", got)
+	}
+}
+
+// conditionalFixture is the shape of `vault register --adopt-id`: a command whose
+// plain path writes no vault and whose flagged path writes one through ONE
+// handler. regBody is spliced into runReg (the plain path), so a test can add a
+// write there; register is the registration line.
+func conditionalFixture(register, regBody string) map[string]string {
+	return map[string]string{
+		"surface": `package surface
+
+func StampForPath(vaultRoot, writePath string) error { return nil }
+`,
+		"main": `package main
+
+import "example.com/fixture/surface"
+
+type Command struct {
+	Name string
+	Run  func([]string) int
+}
+
+type Registry struct{}
+
+func (r *Registry) Register(c *Command) {}
+
+func mutates(c *Command) *Command                      { return c }
+func mutatesWhenFlag(c *Command, flag string) *Command { return c }
+
+func cmdReg() *Command {
+	return &Command{Name: "reg", Run: func(a []string) int { return runReg(a) }}
+}
+
+func runReg(a []string) int {
+	if len(a) > 0 {
+		return runAdopt(a)
+	}
+` + regBody + `
+	return 0
+}
+
+func runAdopt(a []string) int {
+	_ = surface.StampForPath("/v", "/v/x")
+	return 0
+}
+
+func registerAll(reg *Registry) {
+` + register + `
+}
+`,
+	}
+}
+
+// withConditionalGate installs a reviewed row for main.cmdReg for one test.
+func withConditionalGate(t *testing.T, handler string) {
+	t.Helper()
+	const key = "main.cmdReg"
+	prev, had := conditionalGates[key]
+	conditionalGates[key] = conditionalGate{Handler: handler, Reason: "fixture"}
+	t.Cleanup(func() {
+		if had {
+			conditionalGates[key] = prev
+		} else {
+			delete(conditionalGates, key)
+		}
+	})
+}
+
+func conditionalFindings(t *testing.T, register, regBody string) []string {
+	t.Helper()
+	findings, err := Run(writeMultiPkgFixture(t, conditionalFixture(register, regBody)))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	var out []string
+	for _, id := range ids(findings) {
+		if strings.Contains(id, "ungated-vault-writer") {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+const condRegister = `	reg.Register(mutatesWhenFlag(cmdReg(), "--adopt-id"))`
+
+// A conditionally gated command whose only vault write sits behind the table's
+// handler is clean.
+func TestConditionalGate_HandlerOnlyWriteIsClean(t *testing.T) {
+	withConditionalGate(t, "main.runAdopt")
+	if got := conditionalFindings(t, condRegister, ""); len(got) != 0 {
+		t.Fatalf("a mutatesWhenFlag command writing only through its handler was flagged: %v", got)
+	}
+}
+
+// M1 in miniature: the same command registered with NO wrapper is an ungated
+// writer (its call graph reaches the sink through the flagged branch).
+func TestConditionalGate_UnwrappedRegistrationIsFlagged(t *testing.T) {
+	withConditionalGate(t, "main.runAdopt")
+	got := conditionalFindings(t, "\treg.Register(cmdReg())", "")
+	if !slices.Contains(got, "ungated-vault-writer main.cmdReg") {
+		t.Fatalf("removing the conditional wrapper must be reported; findings: %v", got)
+	}
+}
+
+// M3 in miniature: a vault write added to the PLAIN path is reported although the
+// registration is wrapped, because the wrapper gates only the flagged path.
+func TestConditionalGate_AWriteOnTheUnflaggedPathIsFlagged(t *testing.T) {
+	withConditionalGate(t, "main.runAdopt")
+	got := conditionalFindings(t, condRegister, `	_ = surface.StampForPath("/v", "/v/y")`)
+	if !slices.Contains(got, "ungated-vault-writer main.cmdReg") {
+		t.Fatalf("a vault write on the unflagged path of a conditionally gated command must be reported; findings: %v", got)
+	}
+}
+
+// M5 in miniature: a mutatesWhenFlag registration with no reviewed row.
+func TestConditionalGate_UnlistedCommandIsFlagged(t *testing.T) {
+	got := conditionalFindings(t, condRegister, "")
+	if !slices.Contains(got, "ungated-vault-writer main.cmdReg") {
+		t.Fatalf("a conditional gate with no table row must be reported; findings: %v", got)
+	}
+}
+
+// M4 in miniature: a row naming a handler the command no longer reaches is stale,
+// and the unflagged-path check would otherwise pass vacuously.
+func TestConditionalGate_StaleHandlerRowIsFlagged(t *testing.T) {
+	withConditionalGate(t, "main.runGone")
+	got := conditionalFindings(t, condRegister, "")
+	if !slices.Contains(got, "ungated-vault-writer main.cmdReg") {
+		t.Fatalf("a stale conditionalGates row must be reported; findings: %v", got)
+	}
+}
+
+// The real tree's row names a handler that exists, so the table cannot rot.
+func TestConditionalGates_RealRowsNameRealHandlers(t *testing.T) {
+	for ctor, gate := range conditionalGates {
+		if !strings.HasPrefix(ctor, "main.") || !strings.HasPrefix(gate.Handler, "main.") || gate.Reason == "" {
+			t.Errorf("conditionalGates[%q] = %+v: want package-qualified main.* names and a reason", ctor, gate)
+		}
+	}
+}
+
+// gateWrapper is the ONE recogniser both the syntactic rule and the derived-gate
+// audit (declaredCLIGate) use for "this registration is gated".
+func TestGateWrapper_RecognisesBothWrappersAndNothingElse(t *testing.T) {
+	for _, tc := range []struct {
+		expr            string
+		ok, conditional bool
+	}{
+		{`mutates(cmdX())`, true, false},
+		{`mutatesWhenFlag(cmdX(), "--adopt-id")`, true, true},
+		{`mutatesWhenFlag(cmdX(), flagVar)`, false, false}, // the flag must be a literal
+		{`mutatesWhenFlag(cmdX())`, false, false},
+		{`mutates(cmdX(), "x")`, false, false},
+		{`wrap(cmdX())`, false, false},
+		{`mutates(notACall)`, false, false},
+	} {
+		e, err := parser.ParseExpr(tc.expr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inner, cond, ok := gateWrapper(e.(*ast.CallExpr))
+		if ok != tc.ok || cond != tc.conditional || (ok && inner == nil) {
+			t.Errorf("gateWrapper(%s) = (%v, %v, %v), want ok=%v conditional=%v", tc.expr, inner != nil, cond, ok, tc.ok, tc.conditional)
+		}
 	}
 }

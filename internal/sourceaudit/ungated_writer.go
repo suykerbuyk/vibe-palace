@@ -5,6 +5,7 @@ package sourceaudit
 
 import (
 	"go/ast"
+	"go/token"
 	"path/filepath"
 	"strings"
 )
@@ -71,7 +72,88 @@ var vaultMutationSinks = []string{
 const (
 	registerFunc   = "Register"
 	mutatesWrapper = "mutates"
+	// mutatesWhenFlagWrapper puts a command behind the surface gate for an
+	// invocation that carries one flag: `mutatesWhenFlag(cmdX(), "--flag")`. It is
+	// recognised as a gate, and held to a STRICTER standard than mutates(): see
+	// conditionalGates.
+	mutatesWhenFlagWrapper = "mutatesWhenFlag"
 )
+
+// conditionalGate is one reviewed row of conditionalGates.
+type conditionalGate struct {
+	// Handler is the ONE function through which the command may reach a vault
+	// write (package-qualified, as the call graph keys it).
+	Handler string
+	// Reason says why the command is a vault writer only for its flag.
+	Reason string
+}
+
+// conditionalGates is the closed set of commands registered with
+// mutatesWhenFlag, keyed by their constructor (package-qualified). The wrapper
+// gates a command only for the invocations that carry its flag, and a
+// reachability rule cannot tell the flagged branch from the plain one, so a
+// conditional gate would otherwise let ANY later write on the unflagged path pass
+// as "gated". The rule therefore requires, for every row:
+//
+//   - the registration is in this table (a new conditional gate is a reviewed edit);
+//   - with every call INTO Handler removed from the graph, the command no longer
+//     reaches a vault write: the unflagged path writes no vault, mechanically;
+//   - the handler is itself a vault writer and the command reaches it (a stale
+//     row, or a renamed handler, cannot go vacuous).
+//
+// A conditionally gated command is thus checked harder than a mutates() one.
+var conditionalGates = map[string]conditionalGate{
+	"main.cmdVaultRegister": {
+		Handler: "main.runVaultAdoptID",
+		Reason: "`vault register` is a host-config writer (the [vaults] registry) and must stay usable against a vault written by a newer " +
+			"binary; only --adopt-id writes a vault (the identity backfill with the registry's cached id), through runVaultAdoptID, which fail-stops the named vault itself",
+	},
+}
+
+// reachingWriters is the set of call-graph keys that reach a vault mutation sink,
+// to a fixpoint. skip, when non-empty, is a key whose incoming edges are ignored
+// (the callers of a conditional gate's handler are then not writers through it).
+func reachingWriters(callees map[string]map[string]bool, skip string) map[string]bool {
+	writers := map[string]bool{}
+	for _, sink := range vaultMutationSinks {
+		writers[sink] = true
+	}
+	for changed := true; changed; {
+		changed = false
+		for key, cs := range callees {
+			if writers[key] {
+				continue
+			}
+			for c := range cs {
+				if c != skip && writers[c] {
+					writers[key] = true
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	return writers
+}
+
+// callGraphReaches reports whether to is reachable from from over callees.
+func callGraphReaches(callees map[string]map[string]bool, from, to string) bool {
+	seen := map[string]bool{from: true}
+	for queue := []string{from}; len(queue) > 0; {
+		k := queue[0]
+		queue = queue[1:]
+		for c := range callees[k] {
+			if c == to {
+				return true
+			}
+			if !seen[c] {
+				seen[c] = true
+				queue = append(queue, c)
+			}
+		}
+	}
+	return false
+}
 
 // ungatedVaultWriters reports a command registered WITHOUT mutates() whose call
 // graph reaches a stamped vault write.
@@ -204,25 +286,7 @@ func ungatedVaultWriters(files []file) []Finding {
 	callees := buildCallGraph(files)
 
 	// Reverse reachability to the sink, to a fixpoint.
-	writers := map[string]bool{}
-	for _, sink := range vaultMutationSinks {
-		writers[sink] = true
-	}
-	for changed := true; changed; {
-		changed = false
-		for key, cs := range callees {
-			if writers[key] {
-				continue
-			}
-			for c := range cs {
-				if writers[c] {
-					writers[key] = true
-					changed = true
-					break
-				}
-			}
-		}
-	}
+	writers := reachingWriters(callees, "")
 
 	var out []Finding
 	for _, f := range files {
@@ -231,11 +295,15 @@ func ungatedVaultWriters(files []file) []Finding {
 		}
 		pkg := f.ast.Name.Name
 		ast.Inspect(f.ast, func(n ast.Node) bool {
-			ctor, wrapped, ok := registeredCommand(n)
+			ctor, wrapped, conditional, ok := registeredCommand(n)
 			if !ok {
 				return true
 			}
 			key := pkg + "." + ctor
+			if conditional {
+				out = append(out, conditionalGateFindings(f, n, key, callees, writers)...)
+				return true
+			}
 			if wrapped || !writers[key] {
 				return true
 			}
@@ -255,37 +323,80 @@ func ungatedVaultWriters(files []file) []Finding {
 	return out
 }
 
-// registeredCommand recognises `reg.Register(cmdX())` and
-// `reg.Register(mutates(cmdX()))`, returning the constructor name and whether
-// the mutates() wrapper is present.
-func registeredCommand(n ast.Node) (ctor string, wrapped bool, ok bool) {
-	call, isCall := n.(*ast.CallExpr)
-	if !isCall {
-		return "", false, false
+// gateWrapper recognises the surface-gate wrappers around a command constructor
+// call: mutates(cmdX()) and mutatesWhenFlag(cmdX(), "--flag"). It returns the
+// constructor call and whether the gate is conditional. One recogniser serves both
+// this rule and the derived-gate audit (declaredCLIGate), so the two cannot
+// disagree about what "declared gated" means.
+func gateWrapper(call *ast.CallExpr) (inner *ast.CallExpr, conditional, ok bool) {
+	id, isIdent := call.Fun.(*ast.Ident)
+	if !isIdent {
+		return nil, false, false
 	}
-	sel, isSel := call.Fun.(*ast.SelectorExpr)
-	if !isSel || sel.Sel.Name != registerFunc || len(call.Args) != 1 {
-		return "", false, false
+	switch {
+	case id.Name == mutatesWrapper && len(call.Args) == 1:
+	case id.Name == mutatesWhenFlagWrapper && len(call.Args) == 2:
+		if lit, isLit := call.Args[1].(*ast.BasicLit); !isLit || lit.Kind != token.STRING {
+			return nil, false, false
+		}
+		conditional = true
+	default:
+		return nil, false, false
 	}
 	inner, isCall := call.Args[0].(*ast.CallExpr)
 	if !isCall {
-		return "", false, false
+		return nil, false, false
 	}
-	if id, isIdent := inner.Fun.(*ast.Ident); isIdent && id.Name == mutatesWrapper {
-		if len(inner.Args) != 1 {
-			return "", false, false
-		}
-		inner, isCall = inner.Args[0].(*ast.CallExpr)
-		if !isCall {
-			return "", false, false
-		}
-		wrapped = true
+	return inner, conditional, true
+}
+
+// registeredCommand recognises `reg.Register(cmdX())`, `reg.Register(mutates(cmdX()))`
+// and `reg.Register(mutatesWhenFlag(cmdX(), "--flag"))`, returning the constructor
+// name, whether a gate wrapper is present, and whether that gate is conditional.
+func registeredCommand(n ast.Node) (ctor string, wrapped, conditional bool, ok bool) {
+	call, isCall := n.(*ast.CallExpr)
+	if !isCall {
+		return "", false, false, false
+	}
+	sel, isSel := call.Fun.(*ast.SelectorExpr)
+	if !isSel || sel.Sel.Name != registerFunc || len(call.Args) != 1 {
+		return "", false, false, false
+	}
+	inner, isCall := call.Args[0].(*ast.CallExpr)
+	if !isCall {
+		return "", false, false, false
+	}
+	if g, cond, isGate := gateWrapper(inner); isGate {
+		inner, wrapped, conditional = g, true, cond
 	}
 	id, isIdent := inner.Fun.(*ast.Ident)
 	if !isIdent {
-		return "", false, false
+		return "", false, false, false
 	}
-	return id.Name, wrapped, true
+	return id.Name, wrapped, conditional, true
+}
+
+// conditionalGateFindings holds a mutatesWhenFlag registration to the three
+// requirements documented on conditionalGates.
+func conditionalGateFindings(f file, n ast.Node, key string, callees map[string]map[string]bool, writers map[string]bool) []Finding {
+	find := func(detail string) []Finding {
+		return []Finding{{Kind: KindUngatedVaultWriter, Symbol: key, Pos: posOf(f, n.Pos()), Detail: detail}}
+	}
+	gate, ok := conditionalGates[key]
+	if !ok {
+		return find("registered with mutatesWhenFlag but has no row in conditionalGates. A conditional gate treats the whole command as gated while only " +
+			"one flag is, so a new one is a reviewed table row naming the single handler that may write the vault")
+	}
+	if !writers[gate.Handler] || !callGraphReaches(callees, key, gate.Handler) {
+		return find("conditionalGates names the handler " + gate.Handler + " for this command, but it is not a vault writer or the command does not reach it: " +
+			"the row is stale (a renamed handler, or the write was moved), so the unflagged-path check below would pass vacuously")
+	}
+	if reachingWriters(callees, gate.Handler)[key] {
+		return find("the command's unflagged path reaches a vault mutation primitive other than through " + gate.Handler + ". " +
+			"mutatesWhenFlag gates the vault write only when its flag is given, so the plain command must write no vault: " +
+			"move the write behind the handler, or wrap the registration in mutates()")
+	}
+	return nil
 }
 
 // fileImports maps each import's LOCAL name in this file (its alias, or the
