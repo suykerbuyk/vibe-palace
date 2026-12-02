@@ -19,4 +19,4 @@ the epic `host-vault-registry` is sequenced.
 - **Host surfaces**: `installUserSkills` (Codex), the Claude and Grok surface installs and the hook's fallback open use the
   verifying reader, so a refused default vault populates nothing.
 - **Not in this release**: `--adopt-id` (task `vault-register-adopt-id`). A vault that lost its id is refused at open; restore
-  `vault.toml` from git history.
+  `vault.toml` from git history. (`vp vault register <path> --adopt-id` shipped afterwards: see `doc/VAULT-LIFECYCLE.md`.)

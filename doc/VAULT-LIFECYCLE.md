@@ -329,8 +329,8 @@ verifies, on every open. Before ANY tier returns, vp checks that the registry is
 match a primary, ...) and that `vault_path` is the default entry's path, and refuses if not (on tier 1 and tier 2 as
 well as tier 3). A vault that resolves to a registered entry is refused when it is a **mirror** (a mirror is never a
 routing or write target) or when the id in its `vault.toml` is not the id the entry cached (a **swapped mount**, or the
-wrong disk). A vault that lost its id is refused with the repair in the message: restore `vault.toml` from the vault's git
-history (`vp vault register --adopt-id`, task `vault-register-adopt-id`, will do it). A path no entry names, and an entry
+wrong disk). A vault that lost its id is refused with the repair in the message: `vp vault register <path> --adopt-id` writes
+the registry's cached id back (see "A vault whose id was dropped"). A path no entry names, and an entry
 that cached no id, are not checked. Every refusal is `ErrVaultBindingRejected`: the Claude hook and Codex SessionEnd capture
 nothing rather than fall back to the global vault, an MCP server whose startup resolution is refused fails closed, and
 `vp vault list` and `vp check` still run and report the cause (they read the config without the check). The check costs one
@@ -463,11 +463,27 @@ always kept equal to the default entry, so it stays valid, `[project_vaults]` is
 harmless to older vp.
 
 **A vault whose id was dropped.** If an old writer dropped the `id` from a vault's `vault.toml` while the registry
-caches one, the vault is refused when opened (from the release that checks ids at open). `vp vault register --adopt-id`
-is a separate task (`vault-register-adopt-id`); until it exists, restore the manifest from the vault's own history:
-`git -C <vault> log --oneline -- .vibe-palace/vault.toml`, then `git -C <vault> checkout <sha> -- .vibe-palace/vault.toml`,
-check that `vp vault id` prints the cached id, and commit and publish it as any vault change. If no commit has the id,
-`vp vault unregister <label>` then `vp vault register <path>` once you accept the vault as the one it was.
+caches one, the vault is refused when opened. Repair it with `vp vault register <path> --adopt-id`:
+
+1. `vp vault register <path> --adopt-id --dry-run` prints the plan: the cached id, the evidence that the id once lived in
+   this vault's `vault.toml` history, the remotes it will publish to, and a digest.
+2. `vp vault register <path> --adopt-id --expect <digest>` writes the id back as ONE commit and publishes it to every remote.
+
+Adopt is the identity backfill with the id taken from the registry instead of minted, so it has the backfill's safeguards
+(clean, in-sync vault; every remote; marker and redo; the digest binds what was planned) and no writer of its own. It fills
+a MISSING id only: a vault that holds any id is refused. It never changes the host config, and it is gated on the vault's
+MCP surface exactly as `vp vault id` is. The id is chosen by PATH (never by label) from exactly one non-mirror entry; the
+registry must pass the open-time checks first. The name is the manifest's own, or `--name`. History must be complete: a
+shallow clone that shows no occurrence of the id is refused (`git fetch --unshallow`), a partial (promisor) clone is
+refused on git older than 2.45, and no object is ever fetched for the check. A plain `vp vault register <path>` (no
+`--adopt-id`) remains a host-config-only write and works on a vault of a newer surface. Reload your AI host afterwards.
+
+**Adopt BEFORE moving the vault.** The registry entry is found by the vault's current path, and `--relocate` needs the new
+path's manifest to hold the cached id, so a vault that lost its id AND moved cannot be adopted or relocated. Adopt it at its
+old path first, then move it and `vp vault register <new> --relocate <label>`. For a vault already moved: restore
+`.vibe-palace/vault.toml` from history by hand (`git -C <vault> log -S<id> -- .vibe-palace/vault.toml`, then `git checkout
+<sha>^ -- ...` of the commit before the one that dropped it), publish it as any vault change, then relocate. If no commit
+has the id, `vp vault unregister <label>` then `vp vault register <path>` once you accept the vault as the one it was.
 
 **A race to know about.** Every registry write is **one compare-then-replace write** of the global config, the same one
 `vp config bind` uses: it re-reads the file, compares the bytes, then writes a `.bak` and replaces the file. It is

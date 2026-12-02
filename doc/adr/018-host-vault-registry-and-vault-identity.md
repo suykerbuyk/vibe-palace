@@ -86,6 +86,12 @@ surface init does not back-fill: it reports an Info row, exits 0, and names the 
 --backfill`); this is not a refusal. `vp vault id --backfill` is unchanged, and hooks never back-fill. This amends operator
 ruling 3 ("explicit, manual, windowed") for the init path only.
 
+*Amendment (task `vault-register-adopt-id`).* A second, narrower entry to the same writer exists: `vp vault register
+<path> --adopt-id` fills a MISSING id with the registry's cached id, by path, in one published commit. It adds no
+writer: it is the backfill with the id supplied (a distinct marker command and `adopt=<id>` in the digest keep a
+pending backfill and a pending adopt from resuming each other), it requires evidence in the vault's own history
+that the id lived there, and it never writes the host config.
+
 **3. The host config becomes a registry: `[vaults.<label>]`.**
 Each entry has `path` and a cached `id`, verified at open: a path that now holds a different id is refused
 (a swapped mount, the same posture as ADR-012's stale-binding refusal). One entry is the default. The
@@ -247,7 +253,10 @@ write).
 **13. Rollback is two-stage, and the second stage is a reverse migration over a complete inventory.**
 Before any label conversion: delete the `[vaults]` table. Nothing else depended on it; the id is harmless to
 old readers; a dropped id is refused loudly by the cached id and repaired with `vp vault register
---adopt-id`. After conversion, deleting `[vaults]` would orphan every label reference, so
+<path> --adopt-id`, the one mode of `register` that writes a vault: it is the Decision 2 backfill with the
+id taken from the registry's cache, gated on the vault's surface as `vp vault id` is (a flag-conditional
+gate, `MutatesVaultWhenFlag`, that internal/sourceaudit pins), while plain `register` stays a host-config
+writer. Adopt it before moving the vault. After conversion, deleting `[vaults]` would orphan every label reference, so
 `vp config revert-labels` runs first: it restores absolute paths to every `[project_vaults]` entry and the
 `vault_path` default mirror in one compare-and-set, and rewrites each per-checkout `local.toml` selector back
 to a path. vp cannot enumerate checkouts, so the command requires a COMPLETE checkout inventory or an explicit
