@@ -13,6 +13,7 @@ package storage
 // the command units call it.
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -93,10 +94,7 @@ func lifecycleGit(dir string, timeout time.Duration, args ...string) (string, er
 func lifecycleGitWith(dir string, timeout time.Duration, stdin io.Reader, env []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	extra, pre := lifecycleGitExtra(dir)
-	cmd := exec.CommandContext(ctx, "git", append(pre, args...)...)
-	cmd.Dir = dir
-	cmd.Env = SafeGitEnv(append(extra, env...)...)
+	cmd := newLifecycleGitCmd(ctx, dir, env, args...)
 	cmd.Stdin = stdin
 	out, err := cmd.CombinedOutput()
 	trimmed := strings.TrimSpace(string(out))
@@ -107,6 +105,40 @@ func lifecycleGitWith(dir string, timeout time.Duration, stdin io.Reader, env []
 		return trimmed, &GitError{Detail: gitDetailLine(trimmed), Err: err}
 	}
 	return trimmed, nil
+}
+
+// newLifecycleGitCmd builds a lifecycle git command: the `-c` prefix and the
+// SafeGitEnv-based environment every lifecycle call runs under. It is the ONE
+// builder, shared by lifecycleGitWith (and so by the publish push) and by
+// lifecycleGitRaw, so the destination collector reads git config exactly as
+// the push will.
+func newLifecycleGitCmd(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
+	extra, pre := lifecycleGitExtra(dir)
+	cmd := exec.CommandContext(ctx, "git", append(pre, args...)...)
+	cmd.Dir = dir
+	cmd.Env = SafeGitEnv(append(extra, env...)...)
+	return cmd
+}
+
+// lifecycleGitRaw runs one git command under the lifecycle environment and
+// returns its standard output EXACTLY: no trimming, and no standard error mixed
+// in. A failure is a *GitError whose Err is the *exec.ExitError (so a caller can
+// read an exit code); the partial stdout is still returned.
+func lifecycleGitRaw(dir string, timeout time.Duration, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := newLifecycleGitCmd(ctx, dir, nil, args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		if ctx.Err() != nil {
+			err = fmt.Errorf("timed out after %s: %w", timeout, ctx.Err())
+		}
+		msg := strings.TrimSpace(stderr.String())
+		return out, &GitError{Detail: gitDetailLine(msg), Err: err}
+	}
+	return out, nil
 }
 
 // withCredentialHint adds the credential fix to a failed network read, and
