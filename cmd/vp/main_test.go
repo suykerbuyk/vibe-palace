@@ -272,6 +272,11 @@ func TestMutatingCommandsAreGated(t *testing.T) {
 		// config bind writes the host's global config, not the vault, but it
 		// decides which vault every later write lands in (vp_config_bind twin).
 		"config bind": true,
+		// The two label migrations rewrite the host config (and checkout local.toml
+		// files) between path and label spellings of a binding (ADR-018 Decisions 12
+		// and 13): they decide which vault every later write lands in, like config bind.
+		"config convert-bindings": true,
+		"config revert-labels":    true,
 		// The reset verbs remove a vault Templates/ file (vaultfs.Delete),
 		// write its backup (vaultfs.Create) and commit the removal. `commands
 		// upgrade` and `skills upgrade` are deliberately ABSENT: they were

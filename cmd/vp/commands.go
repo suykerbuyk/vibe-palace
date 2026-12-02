@@ -113,6 +113,11 @@ func registerAll(reg *cli.Registry, info cli.BuildInfo) {
 	// vault, but it decides which vault every later write lands in — gated
 	// like vp_config_bind, its MCP twin.
 	reg.Register(mutates(cmdConfigBind()))
+	// mutates(): both rewrite the host config (and checkout local.toml files) between
+	// path and label spellings of the same binding, and decide which vault later writes
+	// land in. Neither is reachable from a hook (ADR-018 Decisions 12 and 13).
+	reg.Register(mutates(cmdConfigConvertBindings()))
+	reg.Register(mutates(cmdConfigRevertLabels()))
 	reg.Register(cmdMCP())
 	reg.Register(cmdMCPServe())
 	reg.Register(cmdMCPInstall(info))

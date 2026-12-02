@@ -136,3 +136,78 @@ func TestReleaseVersionProducer(t *testing.T) {
 		t.Errorf("got %+v, want a failing Release version row", results[0])
 	}
 }
+
+// --- the exported version helper and the label floor (ADR-018 Decision 12) ------
+
+func TestParseReleaseVersion(t *testing.T) {
+	cases := []struct {
+		in    string
+		want  ReleaseVersion
+		valid bool
+	}{
+		{"12.2.1", ReleaseVersion{12, 2, 1, true}, true},
+		{"v12.2.1", ReleaseVersion{12, 2, 1, true}, true},
+		{"12.2.1-3-gabc123", ReleaseVersion{12, 2, 1, false}, true},
+		{"12.2.1-dirty", ReleaseVersion{12, 2, 1, false}, true},
+		{"12.2.1-3-gabc123-dirty", ReleaseVersion{12, 2, 1, false}, true},
+		{"", ReleaseVersion{}, false},
+		{"dev", ReleaseVersion{}, false},
+		{"abc1234", ReleaseVersion{}, false},
+		{"12.2.1-rc1", ReleaseVersion{}, false},
+		{"12.2", ReleaseVersion{}, false},
+		{"12.x.1", ReleaseVersion{}, false},
+	}
+	for _, c := range cases {
+		got, ok := ParseReleaseVersion(c.in)
+		if ok != c.valid || (ok && got != c.want) {
+			t.Errorf("ParseReleaseVersion(%q) = %+v, %v; want %+v, %v", c.in, got, ok, c.want, c.valid)
+		}
+	}
+	// releaseMajorMinor keeps its old strictness about a leading v.
+	if _, _, _, ok := releaseMajorMinor("v12.2.1"); ok {
+		t.Errorf("releaseMajorMinor must still refuse a leading v (BuildVersion has it stripped)")
+	}
+}
+
+func TestReleaseVersionCompare(t *testing.T) {
+	v := func(a, b, c int) ReleaseVersion { return ReleaseVersion{Major: a, Minor: b, Patch: c} }
+	if v(12, 2, 1).Compare(v(12, 2, 1)) != 0 || v(12, 2, 1).Compare(v(12, 2, 2)) != -1 ||
+		v(12, 3, 0).Compare(v(12, 2, 9)) != 1 || v(13, 0, 0).Compare(v(12, 9, 9)) != 1 {
+		t.Errorf("Compare orders by major, minor, patch")
+	}
+}
+
+func TestAtOrPastFloor(t *testing.T) {
+	const floor = "v13.2.0"
+	cases := []struct {
+		name, running, floor string
+		ok                   bool
+		why                  string
+	}{
+		{"release equal", "13.2.0", floor, true, ""},
+		{"release above", "13.2.1", floor, true, ""},
+		{"release a major above", "14.0.0", floor, true, ""},
+		{"release below", "12.2.1", floor, false, "older than the label floor"},
+		{"release below by patch", "13.1.9", floor, false, "older than the label floor"},
+		{"describe at a tag above", "13.3.0-5-gabc123", floor, true, ""},
+		{"describe at the floor tag", "13.2.0-2-gabc123", floor, true, ""},
+		{"dirty at the floor tag", "13.2.0-dirty", floor, true, ""},
+		{"describe past a tag below the floor", "12.2.1-7-gabc123", floor, false, "nothing proves it carries label resolution"},
+		{"dirty at a tag below the floor", "12.2.1-dirty", floor, false, "nothing proves it carries label resolution"},
+		{"dev", "dev", floor, false, `"dev" names no release tag`},
+		{"unstamped", "", floor, false, "unstamped"},
+		{"a bare sha", "abc1234", floor, false, "names no release tag"},
+		{"a pre-release", "13.2.0-rc1", floor, false, "names no release tag"},
+		{"an empty floor", "13.2.0", "", false, "unset or malformed"},
+		{"a malformed floor", "13.2.0", "v13.2", false, "unset or malformed"},
+		{"a describe-shaped floor", "13.2.0", "13.2.0-3-gabc123", false, "unset or malformed"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ok, why := AtOrPastFloor(c.running, c.floor)
+			if ok != c.ok || (!ok && !strings.Contains(why, c.why)) || (ok && why != "") {
+				t.Errorf("AtOrPastFloor(%q, %q) = %v, %q; want %v containing %q", c.running, c.floor, ok, why, c.ok, c.why)
+			}
+		})
+	}
+}

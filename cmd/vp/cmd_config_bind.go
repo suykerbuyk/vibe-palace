@@ -16,7 +16,8 @@ import (
 )
 
 var configBindFlags = []cli.FlagDef{
-	{Name: "--vault", Arg: "PATH", Help: "The vault the project lives in on this host: absolute, or starting with ~/ (required)"},
+	{Name: "--vault", Arg: "PATH|LABEL", Help: "The vault the project lives in on this host: an absolute path (or starting with ~/), or the LABEL of a registered vault (needs --floor-confirmed; required)"},
+	{Name: "--floor-confirmed", Help: "Attest that every host and harness runs the first release that resolves labels, restarted; required for a label --vault (ADR-018 Decision 12)"},
 	{Name: "--checkout", Arg: "DIR", Help: "A checkout of the project to verify after the write; repeatable"},
 	{Name: "--new", Help: "The project was born in that vault; this host's default vault never held it"},
 	{Name: "--renamed", Help: "Re-point an existing binding after `vp vault rename`: give the OLD and NEW slugs (no --vault); it moves the [project_vaults] key, keeping the same vault"},
@@ -30,7 +31,7 @@ var configBindFlags = []cli.FlagDef{
 func cmdConfigBind() *cli.Command {
 	return &cli.Command{
 		Name:     "config bind",
-		Synopsis: "vp config bind <slug>... --vault <path> [--checkout <dir>...] [--new] [--allow-unlabelled] [--dry-run] [--json]",
+		Synopsis: "vp config bind <slug>... --vault <path|label> [--floor-confirmed] [--checkout <dir>...] [--new] [--allow-unlabelled] [--dry-run] [--json]",
 		Description: "Bind projects to a vault on THIS host: one [project_vaults].<slug> line per slug in the global config, all in ONE write " +
 			"(ADR-012), so every checkout of the project on this host resolves that vault. After a vault split the " +
 			"host's default vault must record the project as moved away, and one of the target vault's git remotes " +
@@ -42,7 +43,10 @@ func cmdConfigBind() *cli.Command {
 			"does not match, or it holds an id another known path holds (a clone of a known vault: register it yourself with `vp vault register`). " +
 			"The write is verified through the resolver from every " +
 			"--checkout, and any failure restores the file. Reload your AI host afterwards: a running MCP server " +
-			"resolved its vault at startup.",
+			"resolved its vault at startup. --vault may also be the LABEL of a registered vault: the binding is then written as the label, " +
+			"which follows the registry entry through a `vp vault register --relocate`, but a binary older than the first release that resolves " +
+			"labels REFUSES it (a recoverable outage), so a label bind needs the floor attestation --floor-confirmed and the local preflight " +
+			"(`vp config convert-bindings` has the details); a path bind needs neither.",
 		Flags: configBindFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp config bind qa-metabuild-system --vault ~/quantum-vibe-palace-vault --checkout ~/code/qa-metabuild-system", Comment: "Bind a project split into another vault, and verify its checkout"},
@@ -93,6 +97,15 @@ func runConfigBind(args []string, out, errOut io.Writer) int {
 			return cli.ExitUser
 		}
 		checkouts = append(checkouts, abs)
+	}
+	if isLabel := storage.IsBindingLabel(fv.Get("--vault")); isLabel {
+		if err := labelFloorPreflight(fv.Bool("--floor-confirmed"), errOut); err != nil {
+			fmt.Fprintf(errOut, "vp config bind: %v\n", err)
+			return cli.ExitUser
+		}
+	} else if fv.Bool("--floor-confirmed") {
+		fmt.Fprintln(errOut, "vp config bind: --floor-confirmed applies only to a label --vault; a path binding needs no attestation")
+		return cli.ExitUser
 	}
 	mode := storage.BindMoved
 	if fv.Bool("--new") {
