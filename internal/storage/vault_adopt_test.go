@@ -399,13 +399,13 @@ func TestAdopt_DigestBindsTheCacheAndBackfillDigestsAreUnchanged(t *testing.T) {
 	base := func() *VaultIdentityPlan { return &VaultIdentityPlan{Head: "h", Name: "n", Branch: "b"} }
 	tips := []string{"origin=t"}
 	// Pinned: the byte layout every backfill digest has had since R1.
-	if got := identityDigest(base(), []byte("m"), tips, false); got != "v1:836bcdbebf22540f" {
+	if got := identityDigest(base(), []byte("m"), tips, nil, false); got != "v1:836bcdbebf22540f" {
 		t.Errorf("a backfill digest moved: %s", got)
 	}
 	a, b := base(), base()
 	a.AdoptID, b.AdoptID = surface.NewVaultID(), surface.NewVaultID()
-	da, db := identityDigest(a, []byte("m"), tips, false), identityDigest(b, []byte("m"), tips, false)
-	if da == db || da == identityDigest(base(), []byte("m"), tips, false) {
+	da, db := identityDigest(a, []byte("m"), tips, nil, false), identityDigest(b, []byte("m"), tips, nil, false)
+	if da == db || da == identityDigest(base(), []byte("m"), tips, nil, false) {
 		t.Errorf("the adopt id is not bound by the digest: %s %s", da, db)
 	}
 }

@@ -55,7 +55,7 @@ func cmdVaultID() *cli.Command {
 			"so re-adopt the cached id with `vp vault register <path> --adopt-id --dry-run` instead; to back-fill it anyway, unregister the entry first. " +
 			"Run it only after every host runs this release and every AI harness has restarted. " +
 			"A live vault must have its remotes: a vault with none is refused unless --rehearsal is passed, which is for a remote-stripped copy and commits locally. " +
-			"--dry-run prints the plan and a digest; a real run REQUIRES that digest as --expect. " +
+			"--dry-run prints the plan, each remote's effective fetch and push destination (credentials redacted) and a digest; the digest binds those destinations as well as each remote's tip, so a repointed remote is refused; a real run REQUIRES that digest as --expect. " +
 			"--regenerate replaces the id of a rehearsal copy (cp -r, then remotes removed), which would otherwise duplicate the original's id; " +
 			"it refuses while any remote is configured.",
 		Flags: vaultIDFlags,
@@ -188,6 +188,12 @@ func printVaultIDPlan(p *storage.VaultIdentityPlan) {
 		fmt.Println("Push to: none (no remote configured: the commit is local only)")
 	} else {
 		fmt.Printf("Push to: %s\n", strings.Join(p.Remotes, ", "))
+		if len(p.Destinations) > 0 {
+			fmt.Println("Destinations (bound by the digest):")
+			for _, d := range p.Destinations {
+				fmt.Printf("  %s  %s\n", d.Remote, d.String())
+			}
+		}
 	}
 	if len(p.Refusals) > 0 {
 		fmt.Println("Refusals:")

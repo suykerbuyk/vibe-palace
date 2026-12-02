@@ -45,6 +45,11 @@ const (
 	// parent nor contains the commit, while another remote holds the commit.
 	// An operator matter; the marker is kept.
 	PublishMirrorDiverged PublishErrorKind = "mirror-diverged"
+	// PublishNotAttempted: a pre-push guard stopped the publish at a later
+	// remote (or on a redo) before any push to it: its destination changed after
+	// the plan, or could not be re-read. Nothing is claimed about that remote's
+	// tip. The marker is kept.
+	PublishNotAttempted PublishErrorKind = "not-attempted"
 	// PublishStateUnknown: a remote could not be read, or HEAD is not where
 	// the marker says. Nothing was reset; the marker is kept.
 	PublishStateUnknown PublishErrorKind = "state-unknown"
@@ -68,6 +73,9 @@ func (e *PublishError) Error() string {
 	case PublishTransport:
 		return fmt.Sprintf("remote %s did not take %s (it is still at the commit's parent); %s is published elsewhere and is kept. Re-run the same command: %s%s",
 			e.Remote, shortSHA(e.Commit), shortSHA(e.Commit), e.Rerun, e.detail())
+	case PublishNotAttempted:
+		return fmt.Sprintf("remote %s was not pushed to; %s is published elsewhere and is kept. Re-run the same command: %s%s",
+			e.Remote, shortSHA(e.Commit), e.Rerun, e.detail())
 	case PublishMirrorDiverged:
 		return fmt.Sprintf("mirror %s has diverged: its tip neither is the parent of %s nor contains it. Nothing was reset; this is an operator matter (the mirror should have vp as its only writer)%s",
 			e.Remote, shortSHA(e.Commit), e.detail())
@@ -289,6 +297,18 @@ func rollBackRun(held *vaultlock.Held, m lifecycleMarker, rollback func() error)
 // publishedElsewhere says some remote already holds the commit (a redo), so a
 // first remote that refuses it must not reset what another remote has.
 func exactPublish(held *vaultlock.Held, branch string, remotes []string, m lifecycleMarker, rollback func() error, publishedElsewhere bool) error {
+	return exactPublishGuarded(held, branch, remotes, m, rollback, publishedElsewhere, nil)
+}
+
+// exactPublishGuarded is exactPublish with a pre-push check: guard(remote) runs
+// immediately before each push, and a non-nil error stops the publish before
+// that push. It is how a command that bound a remote's destinations to a plan
+// proves they are still the ones it planned, as late as a push by NAME allows.
+// A refusal at the first remote of a fresh publish rolls the run back (nothing
+// is published); at a later remote, or on a redo, the marker is kept and the
+// error is a PublishError so the operator gets the re-run line. A nil guard is
+// exactPublish.
+func exactPublishGuarded(held *vaultlock.Held, branch string, remotes []string, m lifecycleMarker, rollback func() error, publishedElsewhere bool, guard func(remote string) error) error {
 	if err := held.RequireRoot(); err != nil {
 		return err
 	}
@@ -297,6 +317,17 @@ func exactPublish(held *vaultlock.Held, branch string, remotes []string, m lifec
 		return fmt.Errorf("exact publish needs the marker's commit")
 	}
 	for i, r := range remotes {
+		if guard != nil {
+			if gerr := guard(r); gerr != nil {
+				if i == 0 && !publishedElsewhere {
+					if err := rollBackRun(held, m, rollback); err != nil {
+						return fmt.Errorf("%w; and the rollback failed: %v", gerr, err)
+					}
+					return gerr
+				}
+				return &PublishError{Kind: PublishNotAttempted, Vault: vaultPath, Remote: r, Commit: m.Commit, Rerun: m.Rerun, Detail: gerr.Error()}
+			}
+		}
 		pushErr := lifecyclePush(vaultPath, r, m.Commit, branch, lifecyclePushLimit(m.Command))
 		tip, err := liveTip(vaultPath, r, branch)
 		if err != nil {
@@ -468,4 +499,201 @@ func redoLifecycle(held *vaultlock.Held, command, branch string, remotes []strin
 		return RedoNone, m, &PublishError{Kind: PublishMirrorDiverged, Vault: vaultPath, Commit: m.Commit, Rerun: m.Rerun,
 			Detail: "some remote holds the commit while another holds neither it nor its parent"}
 	}
+}
+
+// --- publish destinations -------------------------------------------------
+
+// RemoteDestination is one remote's effective destinations, RAW: the exact
+// values git resolves for `git fetch <remote>` and `git push <remote>`, after
+// url, pushurl, insteadOf and pushInsteadOf. They are hashed and compared, never
+// printed or marshalled: a display goes through DestinationView, which redacts.
+type RemoteDestination struct {
+	Remote string
+	// Fetch is the effective fetch URL(s), in git's order.
+	Fetch []string
+	// Push is the effective push URL(s). `git push <remote>` pushes to EVERY one.
+	Push []string
+}
+
+// DestinationView is a RemoteDestination safe to print and to put in JSON:
+// every URL is redacted with RedactRemoteURL.
+type DestinationView struct {
+	Remote string   `json:"remote"`
+	Fetch  []string `json:"fetch"`
+	Push   []string `json:"push"`
+}
+
+// View returns the redacted display form.
+func (d RemoteDestination) View() DestinationView {
+	v := DestinationView{Remote: d.Remote}
+	for _, u := range d.Fetch {
+		v.Fetch = append(v.Fetch, RedactRemoteURL(u))
+	}
+	for _, u := range d.Push {
+		v.Push = append(v.Push, RedactRemoteURL(u))
+	}
+	return v
+}
+
+// String is the one-line display form: `fetch <u>  push <u>  push <u>`, with
+// `push (same)` when the only push URL is the fetch URL.
+func (v DestinationView) String() string {
+	var b strings.Builder
+	for _, u := range v.Fetch {
+		b.WriteString("fetch " + u + "  ")
+	}
+	if len(v.Push) == 1 && len(v.Fetch) == 1 && v.Push[0] == v.Fetch[0] {
+		b.WriteString("push (same)")
+		return b.String()
+	}
+	for i, u := range v.Push {
+		if i > 0 {
+			b.WriteString("  ")
+		}
+		b.WriteString("push " + u)
+	}
+	return b.String()
+}
+
+// sameDestination reports whether two destinations are byte-identical.
+func sameDestination(a, b RemoteDestination) bool {
+	return a.Remote == b.Remote && slices.Equal(a.Fetch, b.Fetch) && slices.Equal(a.Push, b.Push)
+}
+
+// DestinationControlError is the refusal of a destination input that holds a
+// control character. Such a value cannot be bound by a digest unambiguously (a
+// trimmed or delimited line would collide with a different destination), so
+// nothing is hashed from it. It claims LITERAL bytes only: a percent escape such
+// as %0A is three ordinary bytes, hashed as they are.
+type DestinationControlError struct {
+	Remote string // "" for a rewrite rule, which applies to every remote
+	Key    string
+	Value  string // already redacted, then quoted
+}
+
+func (e *DestinationControlError) Error() string {
+	who := "git config " + e.Key
+	if e.Remote != "" {
+		who = "remote " + e.Remote + ": " + e.Key
+	}
+	return fmt.Sprintf("%s holds a control character (value %s): a destination containing a literal newline, carriage return, NUL, tab "+
+		"or any other control byte cannot be bound by the digest, so nothing is written (this checks the literal bytes only; a percent escape is not decoded). Fix the git configuration "+
+		"(`git config --unset %s`, then set a clean value). Every url.*.insteadOf and pushInsteadOf rule is checked, "+
+		"including one that does not apply to this remote", who, e.Value, e.Key)
+}
+
+// hasControlByte reports whether v holds a C0 control byte (below 0x20) or DEL.
+func hasControlByte(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if v[i] < 0x20 || v[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func controlRefusal(remote, key, value string) error {
+	return &DestinationControlError{Remote: remote, Key: key, Value: fmt.Sprintf("%q", RedactRemoteURL(value))}
+}
+
+// gitConfigZ runs `git config -z <args>` and returns its NUL-terminated records
+// exactly. Exit 1 with empty output is git's "no such key": zero records. Any
+// other failure, or output that is not NUL-terminated, is an error.
+func gitConfigZ(root string, args ...string) ([]string, error) {
+	out, err := lifecycleGitRaw(root, 10*time.Second, append([]string{"config", "-z"}, args...)...)
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 && len(out) == 0 {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("git config %s: %w", strings.Join(args, " "), err)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	if out[len(out)-1] != 0 {
+		return nil, fmt.Errorf("git config %s: output is not NUL-terminated", strings.Join(args, " "))
+	}
+	return strings.Split(string(out[:len(out)-1]), "\x00"), nil
+}
+
+// gitURLList runs `git remote get-url` (with args) and parses its output
+// exactly: non-empty, LF-terminated, one URL per line, no trimming anywhere.
+func gitURLList(root string, args ...string) ([]string, error) {
+	out, err := lifecycleGitRaw(root, 10*time.Second, append([]string{"remote", "get-url"}, args...)...)
+	if err != nil {
+		return nil, fmt.Errorf("git remote get-url %s: %w", strings.Join(args, " "), err)
+	}
+	if len(out) == 0 || out[len(out)-1] != '\n' {
+		return nil, fmt.Errorf("git remote get-url %s: output is empty or not LF-terminated", strings.Join(args, " "))
+	}
+	return strings.Split(string(out[:len(out)-1]), "\n"), nil
+}
+
+// RemoteDestinations reads every named remote's effective fetch and push
+// destinations EXACTLY, in the order given. Git's own `remote get-url` does the
+// url / pushurl / insteadOf / pushInsteadOf resolution (so it is the resolution
+// `git push <remote>` performs); this adds exactness. Before that, every raw
+// input that can reach a destination (the remote's url and pushurl values and
+// every url.*.insteadOf / pushInsteadOf rule, in every scope) is read through
+// `git config -z` and refused if it holds a control character; the resolved
+// values are then read untrimmed and scanned again. Any error is a refusal,
+// never "no destination".
+func RemoteDestinations(root string, remotes []string) ([]RemoteDestination, error) {
+	var out []RemoteDestination
+	for _, r := range remotes {
+		d, err := remoteDestination(root, r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+func remoteDestination(root, r string) (RemoteDestination, error) {
+	d := RemoteDestination{Remote: r}
+	// Raw inputs.
+	for _, key := range []string{"url", "pushurl"} {
+		full := "remote." + r + "." + key
+		vals, err := gitConfigZ(root, "--get-all", full)
+		if err != nil {
+			return d, fmt.Errorf("remote %s: %w", r, err)
+		}
+		for _, v := range vals {
+			if hasControlByte(v) {
+				return d, controlRefusal(r, full, v)
+			}
+		}
+	}
+	// A rewrite rule applies to every remote; a control byte in ANY of them
+	// refuses (git's rule selection is not reimplemented here).
+	recs, err := gitConfigZ(root, "--get-regexp", `^url\..*\.(insteadof|pushinsteadof)$`)
+	if err != nil {
+		return d, fmt.Errorf("remote %s: read the rewrite rules: %w", r, err)
+	}
+	for _, rec := range recs {
+		key, val, ok := strings.Cut(rec, "\n")
+		if !ok {
+			return d, fmt.Errorf("remote %s: malformed rewrite rule record %q", r, rec)
+		}
+		if hasControlByte(key) || hasControlByte(val) {
+			return d, controlRefusal("", key, val)
+		}
+	}
+	// Effective values.
+	if d.Fetch, err = gitURLList(root, "--all", r); err != nil {
+		return d, fmt.Errorf("remote %s: %w", r, err)
+	}
+	if d.Push, err = gitURLList(root, "--push", "--all", r); err != nil {
+		return d, fmt.Errorf("remote %s: %w", r, err)
+	}
+	for _, list := range [][]string{d.Fetch, d.Push} {
+		for _, u := range list {
+			if hasControlByte(u) {
+				return d, controlRefusal(r, "the resolved destination", u)
+			}
+		}
+	}
+	return d, nil
 }

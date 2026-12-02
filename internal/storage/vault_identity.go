@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -75,13 +76,17 @@ type VaultIdentityRequest struct {
 // VaultIdentityPlan is what the backfill would do. Refusals is every reason it
 // would not; an empty list means it can run.
 type VaultIdentityPlan struct {
-	Path     string   `json:"path"`
-	Name     string   `json:"name"`
-	Branch   string   `json:"branch"`
-	Head     string   `json:"head"`
-	Remotes  []string `json:"remotes"`
-	Files    []string `json:"files"`
-	Refusals []string `json:"refusals,omitempty"`
+	Path    string   `json:"path"`
+	Name    string   `json:"name"`
+	Branch  string   `json:"branch"`
+	Head    string   `json:"head"`
+	Remotes []string `json:"remotes"`
+	// Destinations is each remote's effective fetch and push URL, REDACTED: the
+	// display and JSON form. The raw values are in dests, which is unexported so
+	// that no encoder can reach them.
+	Destinations []DestinationView `json:"destinations,omitempty"`
+	Files        []string          `json:"files"`
+	Refusals     []string          `json:"refusals,omitempty"`
 	// AdoptID, AdoptFrom, AdoptSeen and Warnings are set only for an adopt: the id
 	// to write, the registry entry it came from, what the vault's own history
 	// says about it, and the non-refusal findings.
@@ -92,6 +97,9 @@ type VaultIdentityPlan struct {
 	Digest    string   `json:"digest"`
 	// Command is the exact real-run command line, with --expect filled in.
 	Command string `json:"command"`
+	// dests are the raw destinations the digest binds and the pre-push guard
+	// compares. Never marshalled, never printed.
+	dests []RemoteDestination
 }
 
 // VaultIdentityResult is what a backfill did.
@@ -139,7 +147,7 @@ func planVaultIdentityLocked(held *vaultlock.Held, req VaultIdentityRequest, che
 	}
 	if state, _ := InspectVaultGit(root); state != VaultGitOK {
 		refuse("%s is not the top level of its own git repository: the backfill is a published commit", root)
-		plan.Digest = identityDigest(plan, nil, nil, req.Rehearsal)
+		plan.Digest = identityDigest(plan, nil, nil, nil, req.Rehearsal)
 		return plan, nil
 	}
 	if checkPending {
@@ -184,6 +192,21 @@ func planVaultIdentityLocked(held *vaultlock.Held, req VaultIdentityRequest, che
 	remotes, tips, levelRefusals := VaultLevelRefusals(root, plan.Branch, head)
 	plan.Remotes = remotes
 	plan.Refusals = append(plan.Refusals, levelRefusals...)
+	// Where the commit will be PUBLISHED: each remote's effective fetch and push
+	// destination. A tip says what a remote holds, not where `git push <name>`
+	// goes, so the digest binds both.
+	var dests []RemoteDestination
+	if len(remotes) > 0 {
+		var derr error
+		if dests, derr = RemoteDestinations(root, remotes); derr != nil {
+			refuse("%v", derr)
+			dests = nil
+		}
+		plan.dests = dests
+		for _, d := range dests {
+			plan.Destinations = append(plan.Destinations, d.View())
+		}
+	}
 	switch {
 	case len(remotes) == 0 && !req.Rehearsal:
 		refuse("%s has no remote: a live vault must have its remotes, because the backfill is a published commit. "+
@@ -218,7 +241,7 @@ func planVaultIdentityLocked(held *vaultlock.Held, req VaultIdentityRequest, che
 	if b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(vaultManifestRel))); err == nil {
 		manifestBytes = b
 	}
-	plan.Digest = identityDigest(plan, manifestBytes, tips, req.Rehearsal)
+	plan.Digest = identityDigest(plan, manifestBytes, tips, dests, req.Rehearsal)
 	plan.Command = identityCommandLine(root, req.Name, plan.Digest, req.Rehearsal, req.AdoptID != "")
 	return plan, nil
 }
@@ -269,19 +292,70 @@ func checkSnapshotHasNoIdentity(fetch func(commit string, paths []string) error,
 }
 
 // identityDigest binds what the backfill acts on: the HEAD it was planned
-// against, the name, the current manifest bytes and every remote's tip.
-func identityDigest(plan *VaultIdentityPlan, manifest []byte, tips []string, rehearsal bool) string {
+// against, the name, the current manifest bytes, every remote's tip and, where
+// the commit is PUBLISHED, every remote's effective fetch and push destination.
+//
+// The layout is versioned: `vault-id/2` when a remote exists (it carries the
+// destinations), and `vault-id/1`, byte for byte as before, when none does (a
+// rehearsal), so a rehearsal digest is unchanged.
+func identityDigest(plan *VaultIdentityPlan, manifest []byte, tips []string, dests []RemoteDestination, rehearsal bool) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "vault-id/1\nhead=%s\nname=%s\nbranch=%s\nrehearsal=%t\nmanifest=%x\n", plan.Head, plan.Name, plan.Branch, rehearsal, manifest)
+	layout := "vault-id/1"
+	if len(dests) > 0 {
+		layout = "vault-id/2"
+	}
+	fmt.Fprintf(h, layout+"\nhead=%s\nname=%s\nbranch=%s\nrehearsal=%t\nmanifest=%x\n", plan.Head, plan.Name, plan.Branch, rehearsal, manifest)
 	for _, t := range tips {
 		fmt.Fprintf(h, "tip=%s\n", t)
 	}
+	writeDestinations(h, dests)
 	// Only an adopt binds the id it will write, so every backfill digest is
 	// byte-identical to what it was before adopt existed.
 	if plan.AdoptID != "" {
 		fmt.Fprintf(h, "adopt=%s\n", plan.AdoptID)
 	}
 	return "v1:" + hex.EncodeToString(h.Sum(nil))[:16]
+}
+
+// writeDestinations hashes each remote's destinations, UNREDACTED, in publish
+// order. The NUL and LF delimiters are unambiguous because RemoteDestinations
+// refuses any control character in a destination before it gets here.
+func writeDestinations(w io.Writer, dests []RemoteDestination) {
+	for _, d := range dests {
+		fmt.Fprintf(w, "dest=%s", d.Remote)
+		for _, u := range d.Fetch {
+			fmt.Fprintf(w, "\x00fetch=%s", u)
+		}
+		for _, u := range d.Push {
+			fmt.Fprintf(w, "\x00push=%s", u)
+		}
+		fmt.Fprint(w, "\n")
+	}
+}
+
+// identityPushGuard is the pre-push check: it re-resolves one remote's
+// destinations and refuses if they are not the planned ones, naming both.
+func identityPushGuard(root string, planned []RemoteDestination) func(remote string) error {
+	return func(remote string) error {
+		var want *RemoteDestination
+		for i := range planned {
+			if planned[i].Remote == remote {
+				want = &planned[i]
+			}
+		}
+		if want == nil {
+			return fmt.Errorf("refusing to push to remote %s: it was not in the plan", remote)
+		}
+		now, err := remoteDestination(root, remote)
+		if err != nil {
+			return fmt.Errorf("refusing to push to remote %s: cannot re-read its destination: %w", remote, err)
+		}
+		if !sameDestination(*want, now) {
+			return fmt.Errorf("refusing to push to remote %s: its destination changed after the plan.\n  planned: %s\n  now:     %s",
+				remote, want.View(), now.View())
+		}
+		return nil
+	}
 }
 
 // identityCommandLine is the exact real-run command line: it names the selected
@@ -366,7 +440,8 @@ func BackfillVaultIdentity(vaultRoot string, req VaultIdentityRequest) (*VaultId
 		return res, fmt.Errorf("refusing: a backfill is bound to a dry run. Run it with --dry-run, read the plan, then pass its digest: %s", plan.Command)
 	}
 	if req.Expect != plan.Digest {
-		return res, fmt.Errorf("refusing: the plan's digest is %s, not the --expect %s: something changed since the dry run; run the dry run again", plan.Digest, req.Expect)
+		return res, fmt.Errorf("refusing: the plan's digest is %s, not the --expect %s: something changed since the dry run; run the dry run again.%s",
+			plan.Digest, req.Expect, destinationsNow(plan))
 	}
 
 	runID, err := newRunID()
@@ -435,7 +510,7 @@ func BackfillVaultIdentity(vaultRoot string, req VaultIdentityRequest) (*VaultId
 	}
 	res.Commit = commit
 	if len(plan.Remotes) > 0 {
-		if err := exactPublish(held, plan.Branch, plan.Remotes, m, rollback, false); err != nil {
+		if err := exactPublishGuarded(held, plan.Branch, plan.Remotes, m, rollback, false, identityPushGuard(root, plan.dests)); err != nil {
 			return res, err
 		}
 	} else if err := clearLifecycleMarker(held, runID); err != nil {
@@ -443,6 +518,23 @@ func BackfillVaultIdentity(vaultRoot string, req VaultIdentityRequest) (*VaultId
 	}
 	res.Undo = identityUndoLines(root, commit, plan.Remotes, plan.Branch)
 	return res, nil
+}
+
+// destinationsNow is the tail of a digest-mismatch refusal: each remote's
+// CURRENT destinations (redacted), and a pointer at the dry run's own lines. The
+// digest is a hash, so the dry run's values cannot be recovered from it.
+func destinationsNow(plan *VaultIdentityPlan) string {
+	if len(plan.Destinations) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\nDestinations now:")
+	for _, v := range plan.Destinations {
+		b.WriteString("\n  " + v.Remote + "  " + v.String())
+	}
+	b.WriteString("\nCompare these with the \"Destinations:\" lines your dry run printed: a changed url, pushurl, insteadOf or " +
+		"pushInsteadOf, or an added push URL, changes the digest even when every tip is unchanged.")
+	return b.String()
 }
 
 // identityPostcheck proves the commit holds what it was meant to. Every file in
