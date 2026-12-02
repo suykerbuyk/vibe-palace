@@ -120,6 +120,13 @@ split), and in a public repository such as pveforge a label like `quantum` names
 `id` in the tracked file would not leak but would be useless to any other operator, whose vault has a
 different id (Operator ruling 1).
 *Delivered by:* `label-valued-bindings-and-local-vault-key` (R5).
+*Amendment, 2026-12-01 (operator ruling, R5 plan v2).* `local.toml` carries BOTH keys on a converted checkout:
+`vault_path` (the absolute path, for binaries that predate labels) and `vault = "<label>"` (for binaries that
+resolve labels). This deviates from the text above, which names `vault` alone. The reason is that an older
+binary silently ignores an unknown `vault` key and would fall through to tier 2 or the default vault, which is
+a wrong-vault write, not a refusal. Keeping the `vault_path` line makes the older binary resolve the same
+vault. A resolver that sees both keys requires them to name the same root and refuses with
+`ErrVaultBindingRejected` when they disagree. A `vault` key in a git-tracked identity marker always refuses.
 
 **6. Discovery is a verifier and a placer over primaries; it is never the primary resolver.**
 The effective set of vaults is **derived in memory** (Decision 7). Discovery is built ONCE into the startup
@@ -218,6 +225,24 @@ mirror retirement are operator-ruled (Operator ruling 4); no date is set.
 label, so such a host fails project resolution after conversion (a recoverable outage, not a wrong-vault
 write).
 *Delivered by:* R5.
+*Amendment, 2026-12-01 (R5 as implemented).*
+- The "recoverable outage" in the Why holds for tier 2 only. A label in `[project_vaults]` is refused by an
+  older binary (fail closed). A `vault` key in `local.toml` is ignored by an older binary, so tier 1 needed the
+  dual key (Decision 5 amendment) to avoid a silent wrong-vault write.
+- `--floor-confirmed` is a bare attestation: vp cannot see other hosts and there is no mechanical fence. The
+  local preflight compares the running release against the floor with the exported `check.AtOrPastFloor`
+  (below the floor, an unparseable release and a malformed floor all refuse), requires `stale-mcp` to pass
+  (or skip with a warning), and requires the registry to derive. The floor constant `LabelFloorRelease` lives
+  in one file, `internal/storage/label_floor.go`, and stays empty until the epic's releases are sequenced; an
+  empty floor refuses as unset. The `vault_path` mirror is not retired by conversion.
+- `vp config bind --vault <label>` writes a label under the same preflight; a path still resolves and is
+  reported by `vp check` as the info finding `path-valued-bindings`. MCP `vp_config_bind` refuses a label and
+  points at the CLI.
+- Convert and revert are transactional: prepare and validate every file, write the host config, then each
+  checkout's `local.toml`, verify through the resolver, and on any failure restore last-written-first, only
+  where a file still holds the bytes we wrote. Each written file's `.bak` holds the pre-transaction bytes; the
+  previous `.bak` generation is lost, as with `vp config bind`.
+- Neither command runs from a hook, from MCP or from any session-capture path.
 
 **13. Rollback is two-stage, and the second stage is a reverse migration over a complete inventory.**
 Before any label conversion: delete the `[vaults]` table. Nothing else depended on it; the id is harmless to
@@ -232,6 +257,14 @@ before any registry entry is removed.
 *Why:* the first-stage rollback is wrong once labels exist, and an omitted checkout would retain a selector
 that cannot resolve after the registry is gone.
 *Delivered by:* R5.
+*Amendment, 2026-12-01 (R5 as implemented).*
+- `vp config revert-labels` promises that every reverted binding resolves to the same vault root using the
+  registry's current path spelling. It does not promise byte-identical text to what was there before conversion.
+- `vp vault unregister` sees only `[project_vaults]`; it cannot see checkout `local.toml` files. The workflow is
+  therefore: run `revert-labels` over a complete checkout inventory (`--checkout` per checkout, with
+  `--checkouts-complete`), then unregister. Without `--checkouts-complete` the command reports the scope as
+  partial and says so. The residual (a checkout omitted from the inventory keeps a selector that cannot resolve
+  once the entry is gone) is tracked in the follow-on `unregister-checks-checkout-local-toml`.
 
 ## Operator rulings
 

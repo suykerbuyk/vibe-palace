@@ -988,6 +988,22 @@ binding that no longer matches what the vault holds.
 | `TestHookUnreadableConfigCapturesNothing` (`cmd/vp/cmd_binding_round2_test.go`) | A host config that exists but is unreadable makes the hook capture nothing and exit 0: never `ExitSystem`, which blocks the turn, and never the global fallback vault |
 | `TestStaleProjectBindingRefusesWritesOnARunningServer` (`internal/mcp`) | A server started while the binding was valid refuses writes once the move is undone underneath it. The server's root never changed, so only the stale-binding rule can see it, and it must reach the dispatch gate |
 
+#### Label-valued bindings (`internal/storage/project_bind_labels_test.go`, `cmd/vp/cmd_hook_labels_test.go`, `cmd/vp/cmd_config_labels_test.go`)
+
+`[project_vaults]` and `local.toml` can name a vault by registry label
+([ADR-018](adr/018-host-vault-registry-and-vault-identity.md) Decisions 5, 12, 13).
+| Test | What it proves |
+|------|----------------|
+| `TestBindingValueIsALabelIffASlug` / `TestBindingSeamResolvesALabelAndRefusesEveryBadOneWithTheSentinel` | Label vs path classification; every bad label wraps `ErrVaultBindingRejected` |
+| `TestResolveATierTwoLabelBindingRoutesLikeThePath` / `TestResolveATierOneLabel` | Both tiers resolve a label; a `vault_path`/`vault` disagreement refuses |
+| `TestBindAcceptsALabelAndWritesTheLabel` / `TestBindALabelRefusals` | `vp config bind --vault <label>` and its refusals |
+| `TestConvertRollsBackEverythingWhenAnyStepFails` / `TestConvertTheHostConfigCasRefusalWritesNothing` / `TestConvertRollbackLeavesAFileAnotherWriterChanged` / `TestConvertARealVerificationFailureRollsBack` | The transaction: every failure point restores every file, never clobbering another writer |
+| `TestConvertThenRevertRestoresSameRootResolutionOnALegacyResolver` | Revert resolves to the same root on a path-only resolver |
+| `TestAnOmittedLocalSelectorFailsClosedAndUnregisterDoesNotSeeIt` | The documented unregister residual |
+| `TestHookLabelRefusalsCaptureNothing_Claude` / `TestCodexSessionEndLabelRefusalsCaptureNothing` | A bad label captures nothing on both hook paths |
+| `TestLabelFloorPreflightRefusals` / `TestConfigBindLabelNeedsTheAttestationAndAPathDoesNot` | The floor attestation and preflight |
+| `TestLabelFloorReleaseHasOneHome` / `TestLabelMigrationsAreNeverReachableFromAHookOrMCP` (`label_floor_test.go`) | Source pins: the floor is spelled in one file; no hook, codex or MCP code reaches the migrations |
+
 ### Vault lifecycle and departure tests
 
 The lifecycle commands (`vp vault init`, `vp vault copy`, `vp vault rename`,

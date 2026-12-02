@@ -28,7 +28,8 @@ Every vp entry point (CLI, MCP server, hooks) resolves the vault in three
 tiers. The first tier that matches wins
 ([ADR-012](adr/012-vault-resolution-precedence-and-host-project-bindings.md) § Decision 1):
 
-1. **A throwaway-tree override.** This is a top-level `vault_path` in the
+1. **A throwaway-tree override.** This is a top-level `vault_path` (and, on a
+   checkout converted to labels, `vault = "<label>"`) in the
    gitignored `.vibe-palace/local.toml`, co-located with the identity marker and
    found by the same `$HOME`-bounded walk. It is scoped to throwaway/rehearsal
    trees; `vp init --vault-path` writes it, and it is never committed.
@@ -640,6 +641,42 @@ effect. Any failure restores the file.
 
 **Reload your AI host afterwards:** a running MCP server resolved its vault
 at startup.
+
+### Label-valued bindings
+
+A binding (and a checkout's `local.toml`) can name a vault by its registry
+**label** instead of an absolute path
+([ADR-018](adr/018-host-vault-registry-and-vault-identity.md) Decisions 5, 12, 13).
+A value is a label when it is a valid slug with no `/` and no leading `~`; every
+path has one of those, so no existing value changes meaning. Paths still resolve
+(deprecated); `vp check` reports them as the info finding `path-valued-bindings`.
+
+```bash
+vp config bind proj-a --vault team --floor-confirmed      # write a label
+vp config convert-bindings --floor-confirmed --checkout ~/code/proj-a --dry-run
+vp config revert-labels --checkout ~/code/proj-a --checkouts-complete
+```
+
+- **The floor.** A binary that predates label resolution refuses a label in
+  `[project_vaults]`. Install the first label-resolving release on every host and
+  restart every harness first. vp cannot see other hosts, so `--floor-confirmed`
+  is your attestation; the converting host also passes a local preflight (its
+  binary is at or past the floor, no stale `vp mcp`, the registry derives).
+- **`local.toml` carries both keys** after conversion: `vault_path` for older
+  binaries and `vault = "<label>"` for new ones. They must name the same vault;
+  a disagreement refuses.
+- **Convert and revert are all-or-nothing.** Everything is validated first, then
+  the host config and each checkout are written and re-resolved; any failure
+  restores the files. Each written file's `.bak` holds its pre-run contents.
+- **Revert** restores absolute paths, resolving to the same vault using the
+  registry's current spelling (not necessarily the original text). vp cannot
+  enumerate checkouts: pass every one with `--checkout` and
+  `--checkouts-complete`, or the report says the scope is partial.
+- **Before `vp vault unregister`** of a vault that bindings name by label, run
+  `revert-labels` first. Unregister sees only `[project_vaults]`, not checkout
+  `local.toml` files.
+- Neither command runs from a hook or the MCP server; MCP `vp_config_bind`
+  refuses a label.
 
 ### `vp vault clone --bind`: join a vault on another host
 
