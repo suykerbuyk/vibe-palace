@@ -36,6 +36,11 @@ import (
 const (
 	// identityCommand is the lifecycle marker's command name for the backfill.
 	identityCommand = "vault id"
+	// identityAdoptCommand is the marker's command name for an adopt (`vp vault
+	// register --adopt-id`). It is DISTINCT from identityCommand on purpose: a
+	// pending marker of the other command is refused before any redo or push, so
+	// an adopt can never publish a backfill's freshly minted id (or the reverse).
+	identityAdoptCommand = "vault register --adopt-id"
 	// identityStampRel is the surface stamp the backfill writes, where
 	// CheckCompatible scans (internal/surface/version.go).
 	identityStampRel = "Audits/.surface"
@@ -55,6 +60,16 @@ type VaultIdentityRequest struct {
 	// for a remote-stripped rehearsal copy and is refused on a vault that has a
 	// remote.
 	Rehearsal bool
+	// AdoptID, when set, makes this an ADOPT: the id written is this one (the id
+	// the host registry caches for the vault), not a freshly minted one. The
+	// planner then refuses a vault that already carries any id and requires that
+	// the id once lived in the vault's own manifest history. Set only by
+	// ResolveVaultAdopt, never by a caller.
+	AdoptID string
+	// AdoptLabel is the registry entry the id was taken from (display only).
+	AdoptLabel string
+	// adoptWarnings are non-refusal findings of the registry selection.
+	adoptWarnings []string
 }
 
 // VaultIdentityPlan is what the backfill would do. Refusals is every reason it
@@ -67,7 +82,14 @@ type VaultIdentityPlan struct {
 	Remotes  []string `json:"remotes"`
 	Files    []string `json:"files"`
 	Refusals []string `json:"refusals,omitempty"`
-	Digest   string   `json:"digest"`
+	// AdoptID, AdoptFrom, AdoptSeen and Warnings are set only for an adopt: the id
+	// to write, the registry entry it came from, what the vault's own history
+	// says about it, and the non-refusal findings.
+	AdoptID   string   `json:"adopt_id,omitempty"`
+	AdoptFrom string   `json:"adopt_from,omitempty"`
+	AdoptSeen string   `json:"adopt_seen,omitempty"`
+	Warnings  []string `json:"warnings,omitempty"`
+	Digest    string   `json:"digest"`
 	// Command is the exact real-run command line, with --expect filled in.
 	Command string `json:"command"`
 }
@@ -98,7 +120,8 @@ func PlanVaultIdentity(vaultRoot string, req VaultIdentityRequest) (*VaultIdenti
 // when the caller has already dealt with its own marker.
 func planVaultIdentityLocked(held *vaultlock.Held, req VaultIdentityRequest, checkPending bool) (*VaultIdentityPlan, error) {
 	root := held.Root()
-	plan := &VaultIdentityPlan{Path: root, Name: req.Name, Files: []string{identityStampRel, vaultManifestRel}}
+	plan := &VaultIdentityPlan{Path: root, Name: req.Name, Files: []string{identityStampRel, vaultManifestRel},
+		AdoptID: req.AdoptID, AdoptFrom: req.AdoptLabel, Warnings: req.adoptWarnings}
 	refuse := func(format string, a ...any) { plan.Refusals = append(plan.Refusals, fmt.Sprintf(format, a...)) }
 
 	if err := RefuseIfGitDisabled(root, "back-fill the vault identity"); err != nil {
@@ -128,7 +151,18 @@ func planVaultIdentityLocked(held *vaultlock.Held, req VaultIdentityRequest, che
 	if err != nil {
 		refuse("the manifest cannot be read: %v", err)
 	} else if m.ID != "" {
-		refuse("%s already carries the vault id %s: the id is minted once", vaultManifestRel, m.ID)
+		switch {
+		case req.AdoptID == "":
+			refuse("%s already carries the vault id %s: the id is minted once", vaultManifestRel, m.ID)
+		case m.ID == req.AdoptID:
+			refuse("%s already carries the registry's vault id %s: there is nothing to adopt", vaultManifestRel, m.ID)
+		default:
+			refuse("%s carries the vault id %s, but the registry caches %s: adopt only fills a missing id and never changes one. "+
+				"If the vault moved, use `vp vault register <new path> --relocate <label>`; if you accept this as a different vault, "+
+				"unregister the entry and register it again", vaultManifestRel, m.ID, req.AdoptID)
+		}
+	} else if req.AdoptID != "" && m.Name != "" && req.Name != "" && m.Name != req.Name {
+		refuse("%s names the vault %q, and an adopt never renames it: drop --name or pass %s", vaultManifestRel, m.Name, m.Name)
 	}
 	plan.Branch = branchOrMain(root)
 	head, herr := gitCmd(root, 10*time.Second, "rev-parse", "--verify", "HEAD^{commit}")
@@ -160,12 +194,25 @@ func planVaultIdentityLocked(held *vaultlock.Held, req VaultIdentityRequest, che
 		}
 	}
 
+	// An adopt writes an id the REGISTRY cached, so before it does, the vault's own
+	// history must show that id once lived in this manifest: the cache alone cannot
+	// tell this vault from a stranger's disk at the same path. Only for a vault
+	// that holds no id (the existing-id refusals above are the answer otherwise).
+	if req.AdoptID != "" && err == nil && m.ID == "" {
+		introduced, dropped, herr := vaultIDHistory(root, req.AdoptID)
+		if herr != nil {
+			refuse("%v", herr)
+		} else {
+			plan.AdoptSeen = historyText(introduced, dropped)
+		}
+	}
+
 	var manifestBytes []byte
 	if b, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(vaultManifestRel))); err == nil {
 		manifestBytes = b
 	}
 	plan.Digest = identityDigest(plan, manifestBytes, tips, req.Rehearsal)
-	plan.Command = identityCommandLine(root, req.Name, plan.Digest, req.Rehearsal)
+	plan.Command = identityCommandLine(root, req.Name, plan.Digest, req.Rehearsal, req.AdoptID != "")
 	return plan, nil
 }
 
@@ -222,13 +269,25 @@ func identityDigest(plan *VaultIdentityPlan, manifest []byte, tips []string, reh
 	for _, t := range tips {
 		fmt.Fprintf(h, "tip=%s\n", t)
 	}
+	// Only an adopt binds the id it will write, so every backfill digest is
+	// byte-identical to what it was before adopt existed.
+	if plan.AdoptID != "" {
+		fmt.Fprintf(h, "adopt=%s\n", plan.AdoptID)
+	}
 	return "v1:" + hex.EncodeToString(h.Sum(nil))[:16]
 }
 
 // identityCommandLine is the exact real-run command line: it names the selected
 // vault (--vault), so pasting it acts on the vault that was planned and not on
 // the configured default, and --rehearsal when that is what was planned.
-func identityCommandLine(root, name, digest string, rehearsal bool) string {
+func identityCommandLine(root, name, digest string, rehearsal, adopt bool) string {
+	if adopt {
+		parts := []string{"vp", "vault", "register", shellQuote(root), "--adopt-id"}
+		if name != "" {
+			parts = append(parts, "--name", shellQuote(name))
+		}
+		return strings.Join(append(parts, "--expect", shellQuote(digest)), " ")
+	}
 	parts := []string{"vp", "vault", "id", "--backfill", "--name", shellQuote(name), "--expect", shellQuote(digest), "--vault", shellQuote(root)}
 	if rehearsal {
 		parts = append(parts, "--rehearsal")
@@ -249,15 +308,29 @@ func BackfillVaultIdentity(vaultRoot string, req VaultIdentityRequest) (*VaultId
 	root := held.Root()
 	res := &VaultIdentityResult{}
 
+	// A backfill and an adopt keep DIFFERENT markers: a pending marker of the other
+	// command is refused here, before any redo and before any push.
+	markerCommand := identityCommand
+	if req.AdoptID != "" {
+		markerCommand = identityAdoptCommand
+	}
 	if m, found, _ := readLifecycleMarker(root); found {
-		if m.Command != identityCommand {
+		if m.Command != markerCommand {
 			return nil, refuseOnLifecyclePendingStrict(root)
+		}
+		// A redo publishes the unfinished run's commit whatever id it holds. For an
+		// adopt that commit must hold the id the registry caches NOW, or nothing is
+		// pushed (the registry may have changed since the interrupted run).
+		if req.AdoptID != "" {
+			if err := checkPendingAdopt(root, m, req.AdoptID); err != nil {
+				return nil, err
+			}
 		}
 		remotes, err := lifecycleRemoteOrder(root)
 		if err != nil {
 			return nil, err
 		}
-		out, rm, err := redoLifecycle(held, identityCommand, branchOrMain(root), remotes, identityRollback(root))
+		out, rm, err := redoLifecycle(held, markerCommand, branchOrMain(root), remotes, identityRollback(root))
 		if err != nil {
 			return nil, err
 		}
@@ -293,7 +366,7 @@ func BackfillVaultIdentity(vaultRoot string, req VaultIdentityRequest) (*VaultId
 	if err != nil {
 		return res, err
 	}
-	m := lifecycleMarker{Command: identityCommand, RunID: runID, Parent: plan.Head, Rerun: plan.Command}
+	m := lifecycleMarker{Command: markerCommand, RunID: runID, Parent: plan.Head, Rerun: plan.Command}
 	// The marker before the first write (ADR-013 rule 1).
 	if err := writeLifecycleMarker(held, m); err != nil {
 		return res, err
@@ -309,7 +382,10 @@ func BackfillVaultIdentity(vaultRoot string, req VaultIdentityRequest) (*VaultId
 		return cause
 	}
 
-	id := surface.NewVaultID()
+	id := req.AdoptID
+	if id == "" {
+		id = surface.NewVaultID()
+	}
 	res.ID = id
 	// Stamp first, then id. A failed stamp write returns before the manifest is
 	// touched, and the rollback restores whatever was written.
@@ -330,6 +406,9 @@ func BackfillVaultIdentity(vaultRoot string, req VaultIdentityRequest) (*VaultId
 		}
 	}
 	msg := "vault id: back-fill the vault identity (" + req.Name + ")"
+	if req.AdoptID != "" {
+		msg = "vault id: adopt the registry's vault id (" + req.Name + ")"
+	}
 	if err := commitOnlyPathsFor(root, held, gitCommitTimeout, msg, plan.Files); err != nil {
 		return res, abandon(fmt.Errorf("commit the identity: %w", err))
 	}

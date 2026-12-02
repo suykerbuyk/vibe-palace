@@ -137,10 +137,11 @@ func verifyAgainstRegistry(st hostState, root string) error {
 		}
 		if m.ID == "" {
 			return registryRejected(st, "the entry %q caches vault id %s, but %s/.vibe-palace/vault.toml carries no id now (an older vp may have dropped it). "+
-				"Refusing to open it. Repair: restore the manifest from the vault's git history (git log -- .vibe-palace/vault.toml, then git checkout <commit> -- "+
-				".vibe-palace/vault.toml, in that vault), confirm `vp vault id` prints the cached id, and commit and publish it; `vp vault register --adopt-id` "+
-				"(task vault-register-adopt-id) will do this for you. If no commit has the id, unregister the entry and register the vault again",
-				e.Label, e.ID, root)
+				"Refusing to open it. Repair: `vp vault register %s --adopt-id --dry-run` shows the plan to write the cached id back (one published commit, bound to the "+
+				"dry run's digest); it needs the vault clean and level with every remote. Adopt BEFORE moving the vault. If no commit in the vault's history has the id, "+
+				"or you accept this vault as the one it was, unregister the entry and register the vault again. (By hand: restore the manifest from the vault's git history, "+
+				"git log -- .vibe-palace/vault.toml, then git checkout <commit> -- .vibe-palace/vault.toml, confirm `vp vault id` prints the cached id, and commit and publish it)",
+				e.Label, e.ID, root, shellQuote(root))
 		}
 		return registryRejected(st, "the entry %q caches vault id %s, but %s now holds a different vault (id %s): a swapped mount, or the wrong disk. "+
 			"Refusing to open it. If the vault moved, use `vp vault register <new path> --relocate %s`; if you accept this as the vault, unregister %s and register it again",

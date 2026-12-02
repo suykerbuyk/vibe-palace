@@ -351,9 +351,13 @@ func planRegister(st hostState, e RegistryEdit, facts factsFunc) (registryPlan, 
 			if found == "" {
 				found = "none"
 			}
+			hint := ""
+			if f.ID == "" {
+				hint = "; the vault holds NO id, so `vp vault register " + shellQuote(e.Path) + " --adopt-id --dry-run` can write the cached id back"
+			}
 			return registryPlan{}, ref.errf(e.Path, "the entry %q caches vault id %s but this path now holds id %s (a swapped mount, or the "+
-				"vault's id was dropped by an old writer); if the vault moved, use --relocate %s; if you accept this as the vault, unregister %s and register it again",
-				entry.Label, entry.ID, found, entry.Label, entry.Label)
+				"vault's id was dropped by an old writer)%s; if the vault moved, use --relocate %s; if you accept this as the vault, unregister %s and register it again",
+				entry.Label, entry.ID, found, hint, entry.Label, entry.Label)
 		}
 		p := registryPlan{Label: entry.Label, ID: f.ID, Path: entry.Path, Mirror: entry.Mirror, Default: entry.Default}
 		if entry.ID == "" && f.ID != "" {

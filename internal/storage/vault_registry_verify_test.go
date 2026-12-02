@@ -202,13 +202,13 @@ func TestResolve_SwappedMountIsRefusedAtEveryTier(t *testing.T) {
 
 // A lost id: the manifest no longer carries the id the registry cached. Refused,
 // with the interim repair (restore vault.toml from git) in the message.
-func TestResolve_ALostIDIsRefusedWithTheInterimRepair(t *testing.T) {
+func TestResolve_ALostIDIsRefusedNamingTheAdoptRepair(t *testing.T) {
 	h := newVFHost(t)
 	co := h.checkout(t, "t3", "")
 	h.writeConfig(h.registry(h.personal, ""))
 	dropID(t, h.personal)
 	_, err := ResolveVaultBinding(co)
-	wantRejected(t, "a dropped id", err, "carries no id now", "git checkout", "vault.toml", "vault-register-adopt-id")
+	wantRejected(t, "a dropped id", err, "carries no id now", "--adopt-id --dry-run", "git checkout", "vault.toml")
 	// An unreadable manifest is refused as well.
 	if err := os.WriteFile(filepath.Join(h.personal, ".vibe-palace", "vault.toml"), []byte("format = [\n"), 0o644); err != nil {
 		t.Fatal(err)
