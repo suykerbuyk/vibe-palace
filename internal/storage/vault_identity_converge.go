@@ -139,6 +139,11 @@ func PreflightVaultIdentity(root, name string) (*IdentityPreflight, error) {
 		p.State = IdentityHasID
 		return p, nil
 	}
+	// No id. A registry entry that caches one for this path means a backfill would
+	// mint over it: refuse now (before any NeedsName prompt), writing nothing.
+	if msg := backfillGuard(root); msg != "" {
+		return refuse("%s", msg)
+	}
 
 	// No id. Is this a vault init may back-fill at all?
 	if en, gerr := gitOnFor(root, "back-fill the vault identity"); gerr != nil {

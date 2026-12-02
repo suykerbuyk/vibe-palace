@@ -634,6 +634,9 @@ func TestAdopt_CrossModeMarkerRedoIsRefused(t *testing.T) {
 		f := newAdoptFx(t, adoptOpts{stamp: true}, "origin", "github")
 		failGithub(t)
 		// A backfill of the lost-id vault mints a NEW id Y; the second remote fails.
+		// The backfill guard would refuse this over the cached id, so the registry is
+		// taken away for the interrupted run and put back for the adopt.
+		_ = os.Remove(f.cfg)
 		if _, err := backfill(t, f.Dir, VaultIdentityRequest{Name: "personal"}); err == nil {
 			t.Fatal("the interrupted backfill reported success")
 		}
@@ -641,6 +644,7 @@ func TestAdopt_CrossModeMarkerRedoIsRefused(t *testing.T) {
 		if minted == "" || minted == f.id {
 			t.Fatalf("the backfill minted %q", minted)
 		}
+		f.writeRegistry(f.id)
 		markerBefore, refsBefore := markerOf(t, f.Dir), f.refs(t)
 		withPush(t, realPush) // a redo WOULD succeed: only the provenance check stands in the way
 

@@ -163,6 +163,13 @@ func planVaultIdentityLocked(held *vaultlock.Held, req VaultIdentityRequest, che
 		}
 	} else if req.AdoptID != "" && m.Name != "" && req.Name != "" && m.Name != req.Name {
 		refuse("%s names the vault %q, and an adopt never renames it: drop --name or pass %s", vaultManifestRel, m.Name, m.Name)
+	} else if req.AdoptID == "" {
+		// A backfill that would mint an id for a vault the host registry caches an
+		// id for. Adopt is the remedy and is never guarded. This is reached under
+		// the root lock and after read-only probes; nothing has been written.
+		if msg := backfillGuard(root); msg != "" {
+			refuse("%s", msg)
+		}
 	}
 	plan.Branch = branchOrMain(root)
 	head, herr := gitCmd(root, 10*time.Second, "rev-parse", "--verify", "HEAD^{commit}")
