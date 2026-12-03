@@ -109,6 +109,8 @@ func runVaultRegister(args []string, out, errOut io.Writer) int {
 }
 
 var vaultUnregisterFlags = []cli.FlagDef{
+	{Name: "--checkout", Arg: "DIR", Help: "A checkout whose local.toml `vault` label selector must not name the entry; repeatable"},
+	{Name: "--checkouts-complete", Help: "Attest that every --checkout given is EVERY checkout on this host that selects a vault by label (optional; changes only the scope report)"},
 	{Name: "--dry-run", Help: "Check everything and show the change; write nothing"},
 	{Name: "--json", Help: "Print the report as JSON"},
 }
@@ -116,10 +118,15 @@ var vaultUnregisterFlags = []cli.FlagDef{
 func cmdVaultUnregister() *cli.Command {
 	return &cli.Command{
 		Name:     "vault unregister",
-		Synopsis: "vp vault unregister <label> [--dry-run] [--json]",
+		Synopsis: "vp vault unregister <label> [--checkout <dir>...] [--checkouts-complete] [--dry-run] [--json]",
 		Description: "Remove a vault's entry from this host's registry. It refuses the default entry (make another entry the default " +
 			"first), a primary that still has registered mirrors, and an entry that projects are still bound to. It deletes no vault, " +
-			"no binding and no vault_path: it removes one [vaults.<label>] table from the global config. To drop the registry " +
+			"no binding and no vault_path: it removes one [vaults.<label>] table from the global config. It cannot enumerate checkouts: a " +
+			"checkout's .vibe-palace/local.toml may select the vault by label (`vault = \"<label>\"`), and once the entry is gone that selector fails closed. " +
+			"Name each checkout with --checkout and it refuses (writing nothing, in a dry run too) while one selects this entry; a listed checkout that " +
+			"is missing, has no marker, or has an unreadable or malformed local.toml also refuses. The report says what was inspected: " +
+			"--checkouts-complete attests the list is every such checkout, and without it only the listed ones were checked, so run " +
+			"`vp config revert-labels` over a complete inventory first. To drop the registry " +
 			"entirely, delete the [vaults.*] tables by hand: vault_path is always kept equal to the default and stays valid, so " +
 			"an older vp and the pre-registry behavior both keep working (config.toml.bak holds the previous bytes). " + registryWriteNote,
 		Flags: vaultUnregisterFlags,
@@ -135,8 +142,14 @@ func cmdVaultUnregister() *cli.Command {
 				fmt.Fprintf(os.Stderr, "vp vault unregister: %v\n", err)
 				return cli.ExitUser
 			}
+			checkouts, err := absCheckouts(fv.GetAll("--checkout"))
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "vp vault unregister: %v\n", err)
+				return cli.ExitUser
+			}
 			return applyRegistryEditCLI("vault unregister", storage.RegistryEditRequest{
-				RegistryEdit: storage.RegistryEdit{Op: storage.RegOpUnregister, Label: fv.Args()[0]}, DryRun: fv.Bool("--dry-run")},
+				RegistryEdit: storage.RegistryEdit{Op: storage.RegOpUnregister, Label: fv.Args()[0]}, DryRun: fv.Bool("--dry-run"),
+				Checkouts: checkouts, CheckoutsComplete: fv.Bool("--checkouts-complete")},
 				fv.Bool("--json"), os.Stdout, os.Stderr)
 		},
 	}
@@ -192,6 +205,7 @@ func applyRegistryEditCLI(name string, req storage.RegistryEditRequest, asJSON b
 	rep, err := storage.ApplyRegistryEdit(req)
 	if err != nil {
 		fmt.Fprintf(errOut, "vp %s: %v\n", name, err)
+		renderCheckoutScope(errOut, rep)
 		return cli.ExitUser
 	}
 	if asJSON {
@@ -199,6 +213,17 @@ func applyRegistryEditCLI(name string, req storage.RegistryEditRequest, asJSON b
 	}
 	renderRegistryReport(out, rep)
 	return cli.ExitOK
+}
+
+// renderCheckoutScope prints what an unregister inspected; it prints on every
+// outcome, a refusal included.
+func renderCheckoutScope(w io.Writer, rep storage.RegistryEditReport) {
+	for _, l := range rep.Checkouts {
+		fmt.Fprintf(w, "checkout: %s\n", l)
+	}
+	if rep.CheckoutScope != "" {
+		fmt.Fprintf(w, "scope: %s\n", rep.CheckoutScope)
+	}
 }
 
 func renderRegistryReport(w io.Writer, rep storage.RegistryEditReport) {
@@ -234,6 +259,7 @@ func renderRegistryReport(w io.Writer, rep storage.RegistryEditReport) {
 			fmt.Fprintf(w, "  remote %s  %s\n", r.Name, r.URL)
 		}
 	}
+	renderCheckoutScope(w, rep)
 	for _, wn := range rep.Warnings {
 		fmt.Fprintf(w, "warning: %s\n", wn)
 	}

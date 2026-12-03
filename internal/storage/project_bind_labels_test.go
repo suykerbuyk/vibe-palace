@@ -1057,10 +1057,19 @@ func TestAnOmittedLocalSelectorFailsClosedAndUnregisterDoesNotSeeIt(t *testing.T
 		t.Fatalf("unregister must refuse while a path binding names the entry")
 	}
 	h.write(t, "")
-	// Unregister now succeeds: it sees [project_vaults] only, NOT the omitted checkout's
-	// local.toml (the residual ADR-018 records; follow-on unregister-checks-checkout-local-toml).
-	if _, err := ApplyRegistryEdit(RegistryEditRequest{RegistryEdit: RegistryEdit{Op: RegOpUnregister, Label: "quantum"}}); err != nil {
+	// Unregister lists only the checkout that was reverted: its guard passes, and the
+	// OMITTED checkout's local.toml is still not seen (the residual ADR-018 records; the
+	// scope report says so). Listing the omitted one instead refuses.
+	if _, err := ApplyRegistryEdit(RegistryEditRequest{RegistryEdit: RegistryEdit{Op: RegOpUnregister, Label: "quantum"}, DryRun: true,
+		Checkouts: []string{omitted}}); err == nil || !strings.Contains(err.Error(), "vp config revert-labels") {
+		t.Fatalf("a listed converted checkout must refuse, got %v", err)
+	}
+	rep, err := ApplyRegistryEdit(RegistryEditRequest{RegistryEdit: RegistryEdit{Op: RegOpUnregister, Label: "quantum"}, Checkouts: []string{listed}})
+	if err != nil {
 		t.Fatalf("unregister: %v", err)
+	}
+	if !strings.Contains(rep.CheckoutScope, "only the listed checkouts") {
+		t.Errorf("the scope must say it was partial: %q", rep.CheckoutScope)
 	}
 	// The omitted checkout FAILS CLOSED: its leftover label no longer resolves, with the
 	// sentinel, and never falls back to the default vault.

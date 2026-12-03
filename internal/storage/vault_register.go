@@ -32,6 +32,12 @@ import (
 type RegistryEditRequest struct {
 	RegistryEdit
 	DryRun bool
+	// Checkouts and CheckoutsComplete are Unregister's: each listed checkout's
+	// local.toml is read, and a `vault` label naming the entry refuses the removal.
+	// CheckoutsComplete is the operator's attestation that the list is every
+	// relevant checkout; it changes the scope report only, never what is checked.
+	Checkouts         []string
+	CheckoutsComplete bool
 }
 
 // RegistryPeer is one vault of a mirror registration, read locally so the operator
@@ -60,6 +66,10 @@ type RegistryEditReport struct {
 	Warnings   []string       `json:"warnings,omitempty"`
 	Changed    bool           `json:"changed"`
 	DryRun     bool           `json:"dry_run"`
+	// CheckoutScope and Checkouts are Unregister's: how much of the host's
+	// checkout local.toml selectors the command inspected, and what each showed.
+	CheckoutScope string   `json:"checkout_scope,omitempty"`
+	Checkouts     []string `json:"checkouts,omitempty"`
 }
 
 const restartMCPWarning = "a running MCP server resolved its vault at startup and will refuse writes " +
@@ -68,6 +78,9 @@ const restartMCPWarning = "a running MCP server resolved its vault at startup an
 // ApplyRegistryEdit applies one registry edit to the global host config.
 func ApplyRegistryEdit(req RegistryEditRequest) (RegistryEditReport, error) {
 	rep := RegistryEditReport{DryRun: req.DryRun}
+	if req.Op == RegOpUnregister {
+		rep.CheckoutScope = unregisterCheckoutScope(len(req.Checkouts), req.CheckoutsComplete)
+	}
 	refuse := func(format string, a ...any) (RegistryEditReport, error) {
 		return rep, fmt.Errorf("refusing to %s: %s", req.Op, fmt.Sprintf(format, a...))
 	}
@@ -89,6 +102,16 @@ func ApplyRegistryEdit(req RegistryEditRequest) (RegistryEditReport, error) {
 	plan, err := planRegistryEdit(st, req.RegistryEdit, readVaultFacts)
 	if err != nil {
 		return rep, err
+	}
+	if req.Op == RegOpUnregister {
+		// After a valid plan and before the dry-run return and the write, so a refusal
+		// writes nothing. The registry refusals above stay authoritative. No lock is
+		// held: the scan is a read, and the write below is compare-then-replace.
+		lines, why := checkUnregisterCheckouts(req.Label, req.Checkouts)
+		rep.Checkouts = lines
+		if why != "" {
+			return rep, fmt.Errorf("refusing to unregister %q: %s", req.Label, why)
+		}
 	}
 	fillReport(&rep, plan)
 	if plan.Mirror && plan.Primary != "" {
