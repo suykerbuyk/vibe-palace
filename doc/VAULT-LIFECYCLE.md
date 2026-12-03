@@ -454,7 +454,11 @@ network. They take no `--vault` and are not vault mutators, so they work against
   write rewrites the entry, `vault_path` if it is the default, and every `[project_vaults]` value that named the old
   path.
 - **`unregister <label>`** refuses the default, a primary that still has registered mirrors, and an entry that
-  projects are bound to. It deletes no vault and no binding.
+  projects are bound to. It deletes no vault and no binding. It cannot enumerate checkouts: name each with
+  `--checkout <dir>` and it refuses (writing nothing, in a dry run too) while a checkout's `local.toml` has
+  `vault = "<label>"` naming the entry, and also for a listed checkout that is missing, has no marker, or has an
+  unreadable or malformed `local.toml`. The report says what was inspected: `--checkouts-complete` attests the list
+  is every such checkout; without it only the listed ones were checked, and with no `--checkout` none were.
 
 Every command takes `--dry-run` (check everything, print the change, write nothing) and `--json`.
 
@@ -716,8 +720,8 @@ vp config revert-labels --checkout ~/code/proj-a --checkouts-complete
   enumerate checkouts: pass every one with `--checkout` and
   `--checkouts-complete`, or the report says the scope is partial.
 - **Before `vp vault unregister`** of a vault that bindings name by label, run
-  `revert-labels` first. Unregister sees only `[project_vaults]`, not checkout
-  `local.toml` files.
+  `revert-labels` first, then list every checkout with `vp vault unregister --checkout`. Unregister checks only
+  the checkouts you list; an omitted checkout's selector is not seen and fails closed once the entry is gone.
 - Neither command runs from a hook or the MCP server; MCP `vp_config_bind`
   refuses a label.
 

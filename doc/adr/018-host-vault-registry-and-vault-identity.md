@@ -280,11 +280,15 @@ that cannot resolve after the registry is gone.
 *Amendment, 2026-12-01 (R5 as implemented).*
 - `vp config revert-labels` promises that every reverted binding resolves to the same vault root using the
   registry's current path spelling. It does not promise byte-identical text to what was there before conversion.
-- `vp vault unregister` sees only `[project_vaults]`; it cannot see checkout `local.toml` files. The workflow is
-  therefore: run `revert-labels` over a complete checkout inventory (`--checkout` per checkout, with
-  `--checkouts-complete`), then unregister. Without `--checkouts-complete` the command reports the scope as
-  partial and says so. The residual (a checkout omitted from the inventory keeps a selector that cannot resolve
-  once the entry is gone) is tracked in the follow-on `unregister-checks-checkout-local-toml`.
+- `vp vault unregister` sees `[project_vaults]` itself; it cannot enumerate checkouts, so it reads only the
+  `local.toml` of each `--checkout` the operator lists. It refuses (in storage, after a valid plan and before the
+  dry-run return and the write, so a refusal writes nothing) while a listed checkout's top-level `vault` equals the
+  label being removed, mirrors included; the match is exact, and a `vault_path`-only file never blocks. A listed
+  checkout that is missing, has no marker, or has an unreadable or malformed `local.toml` also refuses; a valid
+  checkout with no `local.toml` is clear. The default and primary-with-mirrors refusals stay first. The report
+  states the scope on every outcome: complete by attestation (`--checkouts-complete`), only the listed checkouts, or
+  zero inspected. The scan takes no lock (registry writes are compare-then-replace). A checkout the operator omits
+  is still unseen, so the workflow stays: run `revert-labels` over a complete checkout inventory, then unregister.
 
 ## Operator rulings
 
