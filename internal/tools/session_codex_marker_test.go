@@ -204,3 +204,78 @@ func TestCodexSessionIDDelegatesToTheMarkerReader(t *testing.T) {
 		t.Fatalf("an empty directory resolved to (%q, %q)", id, model)
 	}
 }
+
+// createCodexRawArchive writes a real codex-raw archive for id, as the Codex
+// hook does at SessionEnd, and returns its manifest path.
+func createCodexRawArchive(t *testing.T, vault *storage.Vault, id string) string {
+	t.Helper()
+	source := filepath.Join(t.TempDir(), "rollout.jsonl")
+	if err := os.WriteFile(source, []byte("{\"codex_record\":\"x\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	created, err := archive.Create(archive.CreateOptions{
+		Adapter: archive.CodexRawAdapterName, SessionID: id, SourcePath: source,
+		VaultRoot: vault.Root, ProjectSlug: "test-proj", LockPosture: archive.LockNonBlocking,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return created.ManifestPath
+}
+
+// A codex-raw archive that already exists when a Codex capture runs must be
+// linked, not reported as an adapter mismatch. The handler fails the capture
+// (captureIncompleteError) on any loss, so reaching the assertions IS "no loss".
+func TestCodexCaptureLinksExistingCodexRawArchive(t *testing.T) {
+	stubHostSessionID(t, "")
+	stubCodexMarkerDir(t, codexCwd(t, "thr_link"))
+	vault := codexVault(t)
+	manifestPath := createCodexRawArchive(t, vault, "thr_link")
+
+	meta := captureAsCodex(t, vault, nil)
+
+	if want := archive.VaultRelPath(vault.Root, manifestPath); meta.Archive != want {
+		t.Fatalf("note archive = %q, want %q", meta.Archive, want)
+	}
+	manifest, err := archive.ReadManifest(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manifest.VaultRelSessionNote != meta.NotePath {
+		t.Fatalf("manifest back-link = %q, want %q", manifest.VaultRelSessionNote, meta.NotePath)
+	}
+}
+
+// No archive yet is the ordinary case: the link is deferred, nothing is lost.
+func TestCodexCaptureArchiveAbsentStaysDeferred(t *testing.T) {
+	stubHostSessionID(t, "")
+	stubCodexMarkerDir(t, codexCwd(t, "thr_defer"))
+
+	meta := captureAsCodex(t, codexVault(t), nil)
+
+	if meta.Archive != "" {
+		t.Errorf("note archive = %q, want empty (deferred)", meta.Archive)
+	}
+	if meta.ArchiveSessionID != "thr_defer" {
+		t.Errorf("archive_session_id = %q, want it stamped for the later link", meta.ArchiveSessionID)
+	}
+}
+
+// The adapter is derived with the id: a caller-supplied archive_adapter is
+// ignored, exactly as a caller-supplied archive_session_id is.
+func TestCodexCaptureIgnoresCallerArchiveAdapter(t *testing.T) {
+	for _, adapter := range []string{"claude-code", "zed"} {
+		t.Run(adapter, func(t *testing.T) {
+			stubHostSessionID(t, "")
+			stubCodexMarkerDir(t, codexCwd(t, "thr_caller"))
+			vault := codexVault(t)
+			manifestPath := createCodexRawArchive(t, vault, "thr_caller")
+
+			meta := captureAsCodex(t, vault, map[string]any{"archive_adapter": adapter})
+
+			if want := archive.VaultRelPath(vault.Root, manifestPath); meta.Archive != want {
+				t.Fatalf("note archive = %q, want %q", meta.Archive, want)
+			}
+		})
+	}
+}

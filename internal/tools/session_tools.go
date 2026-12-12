@@ -378,8 +378,20 @@ type captureSessionResult struct {
 // agent how to retry WITHOUT duplicating the note it already wrote.
 func captureIncompleteError(result *capture.SessionResult) error {
 	lost := make([]string, 0, len(result.Failures))
+	adapterMismatch := false
 	for _, f := range result.Failures {
 		lost = append(lost, f.Stage)
+		if f.Stage == capture.StageArchiveAdapter {
+			adapterMismatch = true
+		}
+	}
+	remedy := "The session note WAS written and is safe at note_path — do not capture again as if it were lost. " +
+		"To retry the parts that failed, call vp_capture_session again with the SAME session_key: " +
+		"the existing note is updated in place, never duplicated. If the loss is not retryable " +
+		"(e.g. no transcript archive exists for this session), the note stands and you may proceed."
+	if adapterMismatch {
+		remedy += " archive_adapter_mismatch is not cured by a retry: retrying with the same inputs repeats the mismatch. " +
+			"The note stands, and the note-to-transcript link needs repair."
 	}
 	detail, merr := json.Marshal(map[string]any{
 		"captured":    true, // the note DID land — do not blindly re-capture
@@ -388,10 +400,7 @@ func captureIncompleteError(result *capture.SessionResult) error {
 		"session_key": result.SessionKey,
 		"lost":        lost,
 		"failures":    result.Failures,
-		"remedy": "The session note WAS written and is safe at note_path — do not capture again as if it were lost. " +
-			"To retry the parts that failed, call vp_capture_session again with the SAME session_key: " +
-			"the existing note is updated in place, never duplicated. If the loss is not retryable " +
-			"(e.g. no transcript archive exists for this session), the note stands and you may proceed.",
+		"remedy":      remedy,
 	})
 	if merr != nil {
 		return fmt.Errorf("capture incomplete: lost %v", lost)
@@ -557,6 +566,13 @@ func captureSessionHandler(vault *storage.Vault, launch detachlaunch.LaunchFunc)
 				if id, model := codexSessionID(dir); id != "" {
 					sp.ArchiveSessionID = id
 					sp.ArchiveSessionIDSource = storage.ArchiveIDSourceCodexSessionStart
+					// The adapter is part of the derived identity: a Codex
+					// SessionStart id names a Codex rollout, whose archive is
+					// codex-raw. It overrides any caller archive_adapter, as the
+					// caller's id is already ignored; left empty, capture would
+					// default it to claude-code and report a mismatch against
+					// every codex-raw archive that already exists.
+					sp.ArchiveAdapter = archive.CodexRawAdapterName
 					// The marker's model is a fallback, never an override: the
 					// caller knows which model is answering now, while a marker
 					// records what SessionStart saw.

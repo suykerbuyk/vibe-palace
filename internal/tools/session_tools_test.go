@@ -597,3 +597,32 @@ func TestCaptureSessionIterationAutoIncrements(t *testing.T) {
 		t.Errorf("iteration did not auto-increment: %d → %d", iter1, iter2)
 	}
 }
+
+// A retry with the same inputs repeats an adapter mismatch, so the remedy must
+// not promise otherwise; other stages keep the plain retry advice only.
+func TestCaptureIncompleteRemedyForAdapterMismatch(t *testing.T) {
+	remedyOf := func(stage string) string {
+		t.Helper()
+		err := captureIncompleteError(&capture.SessionResult{
+			Failures: []capture.CaptureFailure{{Stage: stage, Err: "boom"}},
+		})
+		_, payload, ok := strings.Cut(err.Error(), "capture incomplete: ")
+		if !ok {
+			t.Fatalf("unexpected error shape: %v", err)
+		}
+		var d struct {
+			Remedy string `json:"remedy"`
+		}
+		if jerr := json.Unmarshal([]byte(payload), &d); jerr != nil {
+			t.Fatal(jerr)
+		}
+		return d.Remedy
+	}
+	const marker = "same inputs repeats the mismatch"
+	if got := remedyOf(capture.StageArchiveAdapter); !strings.Contains(got, marker) {
+		t.Errorf("adapter-mismatch remedy lacks %q: %s", marker, got)
+	}
+	if got := remedyOf(capture.StageTranscriptArchive); strings.Contains(got, marker) {
+		t.Errorf("unrelated stage remedy mentions the mismatch: %s", got)
+	}
+}
