@@ -11,7 +11,12 @@ import (
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
 )
 
-const codexReceiptSummary = "Codex transcript archived from the SessionEnd event; Codex provides no semantic summary in this event."
+// A SessionEnd event is not proof the session ended: the Codex daemon sends the
+// same event when it restarts under a live session, so the archive is a
+// snapshot and the receipt must not call it final.
+const codexReceiptSummary = "Codex transcript snapshot taken at a SessionEnd event; the session may have continued after it. Codex provides no semantic summary in this event."
+
+const codexReceiptBody = "Codex supplied a transcript file at a SessionEnd event, which also fires when the Codex daemon restarts under a live session. The archive preserves that file's exact source bytes as of then; no semantic summary was supplied by Codex."
 
 // WriteCodexArchiveReceipt writes only a deterministic auto-capture receipt and
 // closes the archive links. It intentionally does not enter WriteSession's
@@ -30,7 +35,7 @@ func WriteCodexArchiveReceipt(vault *storage.Vault, project, sessionID, manifest
 		Title: "Codex transcript archive receipt", Summary: codexReceiptSummary,
 		Tag: storage.TagAutoCapture, Archive: archiveRel,
 	}
-	body := "Codex supplied a transcript file at SessionEnd. The archive preserves its exact source bytes; no semantic summary was supplied by Codex."
+	body := codexReceiptBody
 	ref, _, err := vault.TryUpsertSessionByKey(project, meta.SessionKey, meta, body, mergeCaptureMeta)
 	if err != nil {
 		return storage.SessionRef{}, err

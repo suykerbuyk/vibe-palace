@@ -4376,3 +4376,16 @@ The receipt never causes the manifest to point at its own stub note. A second
 source hash is a best-effort stability check, not a snapshot proof. A missing,
 changing, over-limit, or timed-out file is reported as incomplete. Codex does not
 provide a semantic summary in the SessionEnd event, so the receipt says so.
+
+A SessionEnd event is not proof the session ended. Codex's app-server
+self-updater restarts the daemon on each release, and thread teardown sends
+SessionEnd (`reason: other`) for every live thread. So the archive and receipt
+describe a snapshot, and SessionEnd never deletes the session marker
+(`.vibe-palace/codex-session-<id>`); it adds `ended_at` and leaves `written_at`,
+so the 24 h TTL is unchanged. A brand-new session id's first SessionStart removes
+only siblings whose re-read shows `ended_at`. Every marker mutation that depends on
+another marker runs under one per-checkout lock (`codex-markers.lock`, ADR-003
+idiom). On a lock timeout a brand-new id still writes its own marker and never
+reaps, and a re-fire writes nothing. Correct-or-absent holds; a restarted but
+live session can still lose its marker to a new session
+(`codex-session-marker-is-not-correlated-to-the-requesting-session`).

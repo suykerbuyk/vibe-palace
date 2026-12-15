@@ -4,10 +4,12 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/suykerbuyk/vibe-palace/internal/archive"
@@ -277,5 +279,58 @@ func TestCodexCaptureIgnoresCallerArchiveAdapter(t *testing.T) {
 				t.Fatalf("note archive = %q, want %q", meta.Archive, want)
 			}
 		})
+	}
+}
+
+// A SessionEnd event is not proof the session ended (the Codex daemon sends it
+// when it restarts under a live session), so the real SessionEnd handler leaves
+// the marker in place and a capture made AFTER it still derives the session id
+// and links to the archive that SessionEnd wrote. Before this, SessionEnd
+// deleted the marker and every later capture of a live session went unjoined.
+func TestCodexCaptureAfterSessionEndStillDerivesTheIdAndLinks(t *testing.T) {
+	stubHostSessionID(t, "")
+	vault := codexVault(t)
+	cwd := t.TempDir()
+	if err := os.WriteFile(filepath.Join(cwd, ".vibe-palace.toml"), []byte("[project]\nname = \"test-proj\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := codexhook.WriteSessionMarker(cwd, "thr_after_end", "marker-model"); err != nil {
+		t.Fatal(err)
+	}
+	stubCodexMarkerDir(t, cwd)
+	source := filepath.Join(t.TempDir(), "rollout.jsonl")
+	if err := os.WriteFile(source, []byte("{\"codex_record\":\"x\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := codexhook.ProcessSessionEnd(nil, codexhook.SessionEndEvent{SessionID: "thr_after_end", TranscriptPath: source, CWD: cwd},
+		vault, "test-proj", &out, codexhook.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "archived:") {
+		t.Fatalf("SessionEnd did not archive: %q", out.String())
+	}
+	if id, _ := codexSessionID(cwd); id != "thr_after_end" {
+		t.Fatalf("after SessionEnd the marker resolves to %q, want %q", id, "thr_after_end")
+	}
+
+	meta := captureAsCodex(t, vault, nil)
+
+	if meta.ArchiveSessionID != "thr_after_end" {
+		t.Fatalf("archive_session_id = %q, want %q", meta.ArchiveSessionID, "thr_after_end")
+	}
+	entries, err := archive.ListEntries(vault.Root, "test-proj")
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("archive entries = %d (%v), want 1", len(entries), err)
+	}
+	if want := archive.VaultRelPath(vault.Root, entries[0].ManifestPath); meta.Archive != want {
+		t.Fatalf("note archive = %q, want %q", meta.Archive, want)
+	}
+	manifest, err := archive.ReadManifest(entries[0].ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manifest.VaultRelSessionNote != meta.NotePath {
+		t.Fatalf("manifest back-link = %q, want the handler-written note %q", manifest.VaultRelSessionNote, meta.NotePath)
 	}
 }

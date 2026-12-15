@@ -832,7 +832,13 @@ backslashes).
 - Review and trust the installed hooks in Codex. SessionStart asks the model to
   call `vp_bootstrap_context` with the explicit marker slug before responding.
   SessionEnd archives the supplied transcript path as `codex-raw` and writes a
-  fixed-summary receipt. The hook has a 3-second ceiling and archives up to the
+  fixed-summary receipt. A SessionEnd event is not proof the session ended: the
+  Codex daemon's self-updater restarts it on each release and sends the same
+  event for every live thread. The archive is therefore a snapshot, the receipt
+  says so, and SessionEnd keeps the session marker (`.vibe-palace/codex-session-<id>`),
+  only stamping it `ended_at`. The marker is ignored after 24 h; a brand-new
+  session's first SessionStart in the checkout removes only siblings carrying
+  `ended_at`, under a per-checkout lock. The hook has a 3-second ceiling and archives up to the
   18 MiB compressed cap; if it cannot finish, it exits with an incomplete
   diagnostic and leaves the source available for retry with
   `vp archive create --adapter codex-raw --session-id <id> --project <slug>

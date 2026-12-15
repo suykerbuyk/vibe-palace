@@ -2403,7 +2403,10 @@ explicit-project bootstrap instruction before its first response. Run
 tools, so unmarked sibling skills are left intact.
 
 At SessionEnd, Codex supplies a transcript path. Vibe-Palace archives those
-exact bytes and writes a non-semantic receipt. If the file is unavailable,
+exact bytes as a snapshot and writes a non-semantic receipt. SessionEnd also
+fires when the Codex daemon restarts under a session that is still live, so the
+snapshot may be followed by more work, and the session's marker is kept (marked
+ended, ignored after 24 h) so later captures still link to the archive. If the file is unavailable,
 changes during the read, exceeds the compressed archive cap, or cannot finish
 within the hook deadline, the hook reports the failure rather than claiming an
 archive. Retry an available file with `vp archive create --adapter codex-raw

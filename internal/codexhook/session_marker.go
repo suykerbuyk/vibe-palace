@@ -4,6 +4,7 @@
 package codexhook
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/suykerbuyk/vibe-palace/internal/vaultlock"
 )
 
 // markerDirName is the per-checkout sentinel directory this package shares with
@@ -26,14 +29,17 @@ const sessionMarkerPrefix = "codex-session-"
 // markerTTL bounds how long a marker may be believed.
 //
 // It exists because a session that never emits SessionEnd — killed, crashed,
-// SIGHUP'd — leaves its marker behind, and nothing else will reap it:
+// SIGHUP'd — leaves its marker behind, and nothing else will reap it (the
+// supersede reap in RecordSessionStart removes only markers that carry
+// ended_at, i.e. whose SessionEnd was seen):
 // hook.SweepClaims filters on claimPrefix ("claimed-") alone (claim.go:114), so
 // a codex-session-* file is invisible to it. Without the TTL one dead session
 // would make its checkout permanently ambiguous.
 //
 // 🔴 The TTL is applied by the READER, which treats an expired marker as ABSENT
-// and never unlinks it. Deletion stays with the hook, which is the only party
-// holding an authoritative statement that a session ended. "Absent" means
+// and never unlinks it, so an expired marker is IGNORED, not removed, and stays
+// on disk. Physical removal belongs to the hook's supersede reap alone, and only
+// for a marker whose SessionEnd was seen. "Absent" means
 // excluded from the candidate set entirely, so one live marker beside one
 // expired marker is ONE candidate and derivation still succeeds.
 const markerTTL = 24 * time.Hour
@@ -54,6 +60,68 @@ type sessionMarker struct {
 	SessionID string    `json:"session_id"`
 	Model     string    `json:"model"`
 	WrittenAt time.Time `json:"written_at"`
+	// EndedAt: Codex SENT SessionEnd for this id (a daemon restart sends it too,
+	// so it is a hint, not proof the session ended). Set by
+	// MarkSessionMarkerEnded, cleared by the next SessionStart for the same id.
+	// ReadSessionMarker ignores it; only the supersede reap reads it.
+	EndedAt *time.Time `json:"ended_at,omitempty"`
+}
+
+// markerLockName is the per-checkout advisory lock serializing every marker
+// mutation that depends on another marker's state: the first-start decision, the
+// marker write, the ended_at annotation and the supersede reap. Its name does not
+// begin with sessionMarkerPrefix, so the reader's glob never sees it.
+//
+// It is the project's named-file lock idiom (vaultlock.AcquireFileWithTimeout,
+// ADR-003) on a checkout-local file; the file is left in place on release.
+const markerLockName = "codex-markers.lock"
+
+// markerLockBudget bounds the SessionEnd side's wait. The critical sections are
+// a few small file operations, so contention is rare; the budget exists so a
+// stuck holder can never eat the 3 s SessionEnd hook budget (the archive gets
+// 2.6 s after the annotation). A variable only so tests can shorten it.
+var markerLockBudget = 500 * time.Millisecond
+
+// defaultMarkerStartLockBudget is the SessionStart side's wait.
+//
+// Codex's default timeout for a SessionStart command hook is 600 s and
+// hooks.json sets none, but 600 s is a CEILING, not a latency target: Codex
+// waits for the hook before the first turn, so a lock held until timeout delays
+// the user's first turn by the whole budget. The holders keep the lock for
+// milliseconds, and a timeout is benign (see RecordSessionStart), so 2 s is
+// hundreds of times the expected hold and nothing longer is worth the delay.
+// A test pins this value.
+const defaultMarkerStartLockBudget = 2 * time.Second
+
+// markerStartLockBudget is a variable only so tests can shorten it.
+var markerStartLockBudget = defaultMarkerStartLockBudget
+
+// errMarkerLockTimeout reports that the marker lock was not acquired within its
+// budget. It is a contention outcome; callers log it and never fail a hook.
+var errMarkerLockTimeout = errors.New("codex session marker lock not acquired within its budget")
+
+// Test seams (nil in production), both reached while the lock is held.
+var (
+	reapAfterCheckHook    func() // after a sibling was verified ended, before its removal
+	annotateAfterReadHook func() // after the annotator read the marker, before it writes
+)
+
+func markerLockPath(cwd string) string { return filepath.Join(cwd, markerDirName, markerLockName) }
+
+// lockMarkers takes the per-checkout marker lock with a bounded wait. flock is
+// not reentrant: never call it twice on one goroutine.
+func lockMarkers(cwd string, budget time.Duration) (release func(), err error) {
+	if err := os.MkdirAll(filepath.Join(cwd, markerDirName), 0o755); err != nil {
+		return nil, err
+	}
+	rel, err := vaultlock.AcquireFileWithTimeout(context.Background(), markerLockPath(cwd), budget)
+	if errors.Is(err, vaultlock.ErrLockWaitTimeout) {
+		return nil, errMarkerLockTimeout
+	}
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = rel() }, nil
 }
 
 // SessionMarkerPath returns the marker path for one session in one checkout.
@@ -149,24 +217,25 @@ func WriteSessionMarker(cwd, sessionID, model string) error {
 
 // RemoveSessionMarker deletes the marker for ONE session id.
 //
-// 🔴 It removes exactly the named file and never globs. A SessionEnd event for
-// id X is Codex stating that X has ended — authoritative and race-free for X,
-// and silent about every other id. Deleting a sibling on any other basis
-// (timestamp order, "newest wins") would let a later session disarm a LIVE
-// earlier one, after which that session's note is stamped with the wrong id —
-// a stamp that is sticky (capture.mergeCaptureMeta carries it forward) and
-// unrecoverable (storage.BackfillArchiveLink refuses to overwrite it). An
-// unjoined note is a gap; a cross-linked note is corruption.
+// 🔴 It removes exactly the named file and never globs. Its only caller is the
+// supersede reap in RecordSessionStart, which has just verified, under the
+// marker lock, that this id's marker carries ended_at. Deleting a sibling on any
+// other basis (timestamp order, "newest wins", an un-ended marker) would let a
+// later session disarm a LIVE earlier one, after which that session's note is
+// stamped with the wrong id — a stamp that is sticky (capture.mergeCaptureMeta
+// carries it forward) and unrecoverable (storage.BackfillArchiveLink refuses to
+// overwrite it). An unjoined note is a gap; a cross-linked note is corruption.
+// SessionEnd never calls this: see HandleSessionEnd for why a SessionEnd event is
+// not proof that a session ended.
 //
 // Both no-ops are load-bearing. An empty id must not resolve to the directory
-// itself, and a missing file must not be an error: the caller is a defer on
-// every SessionEnd return path, including those where no marker was ever
-// written, and an error there would turn the existing no-marker gate test into
-// a failure.
+// itself, and a missing file must not be an error: the reap names ids
+// it has just read, and a lost race with another remover must not become an
+// error.
 //
 // A MALFORMED id is the third case and is distinct from both: it returns an
-// error, matching WriteSessionMarker. Both SessionEnd defers log and discard
-// that error, so surfacing it costs no capture and no exit code.
+// error, matching WriteSessionMarker. The reap logs and discards that error, so
+// surfacing it costs no capture and no exit code.
 func RemoveSessionMarker(cwd, sessionID string) error {
 	if strings.TrimSpace(cwd) == "" || strings.TrimSpace(sessionID) == "" {
 		return nil
@@ -196,7 +265,9 @@ func RemoveSessionMarker(cwd, sessionID string) error {
 //
 // 🔴 Two live markers means two concurrent Codex sessions in one checkout, and
 // nothing on disk says which one is asking. That is ambiguous and returns empty
-// for BOTH. Do not add a tie-break; see RemoveSessionMarker.
+// for BOTH. Do not add a tie-break; the one rule that removes a marker is
+// documented at HandleSessionEnd (RecordSessionStart's reap, ended_at siblings
+// only), and ended_at itself is deliberately ignored here.
 //
 // Unlike the writer and the remover, this needs no path guard, and that was
 // confirmed rather than assumed:
@@ -255,4 +326,157 @@ func ReadSessionMarker(dir string) (sessionID, model string) {
 		return "", ""
 	}
 	return foundID, foundModel
+}
+
+// MarkSessionMarkerEnded records that Codex sent SessionEnd for sessionID by
+// rewriting THAT marker with EndedAt set. It never deletes and never creates a
+// marker, and it leaves WrittenAt alone, so the 24 h TTL is unaffected.
+// Idempotent: an already-ended marker is left as it is.
+//
+// It takes the marker lock and writes through a unique temp file, so it cannot
+// clobber a concurrent SessionStart's fresh marker. On lock timeout it skips the
+// annotation and returns errMarkerLockTimeout: a marker left un-ended costs only
+// a supersede that does not happen until the TTL, never a wrong id.
+func MarkSessionMarkerEnded(cwd, sessionID string) error {
+	if strings.TrimSpace(cwd) == "" || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	path, err := safeSessionMarkerPath(cwd, sessionID)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		return nil // nothing to annotate; never create the lock directory for it
+	}
+	release, err := lockMarkers(cwd, markerLockBudget)
+	if err != nil {
+		return err
+	}
+	defer release()
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var doc sessionMarker
+	if json.Unmarshal(raw, &doc) != nil || doc.SessionID != sessionID || doc.EndedAt != nil {
+		return nil
+	}
+	if annotateAfterReadHook != nil {
+		annotateAfterReadHook()
+	}
+	now := markerNow()
+	doc.EndedAt = &now
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "marker-*.tmp") // unique, and not codex-session-*
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(append(out, '\n'))
+	cerr := tmp.Close()
+	if werr != nil || cerr != nil {
+		_ = os.Remove(tmp.Name())
+		return errors.Join(werr, cerr)
+	}
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		_ = os.Remove(tmp.Name())
+		return err
+	}
+	return nil
+}
+
+// RecordSessionStart is the SessionStart side. Under the marker lock it decides
+// whether this is the FIRST marker for the id in this checkout, writes the
+// marker (a fresh document, so a re-fire clears ended_at), and, only for a first
+// start, removes sibling markers whose ended_at is set. The reap is
+// compare-and-remove: each sibling is re-read, id-checked and ended-checked at
+// the moment of decision, under the same lock that serializes re-fires and
+// annotations, so a sibling that re-fired in between is never removed.
+//
+// ON LOCK FAILURE (a timeout, or any other error taking the lock, such as an
+// unopenable lock file) it branches on whether the id already has a marker, decided by
+// a Stat of the safe path:
+//
+//   - BRAND-NEW id (no own marker): write it anyway, outside the lock, and never
+//     reap. Without it a live sibling would be the sole candidate and this
+//     session's captures would resolve to the sibling. A reaper cannot delete
+//     this fresh marker: it removes only markers whose re-read under the lock
+//     shows ended_at, and a fresh marker has none (a half-written one fails to
+//     parse and is skipped). Worst case it makes two candidates, which resolve
+//     to "".
+//   - RE-FIRE (own marker exists, or the Stat failed otherwise): write NOTHING.
+//     An unlocked rewrite of an ended marker is what a reaper holding a stale
+//     read would then delete, mis-stamping this session as the new one. Leaving
+//     the marker alone costs at most the accepted residual owned by
+//     codex-session-marker-is-not-correlated-to-the-requesting-session.
+//
+// Either way the lock error is returned so the caller can log it.
+func RecordSessionStart(cwd, sessionID, model string) error {
+	if strings.TrimSpace(cwd) == "" || strings.TrimSpace(sessionID) == "" {
+		return nil
+	}
+	// The safe path FIRST: only the path it returns is ever stat'ed.
+	path, err := safeSessionMarkerPath(cwd, sessionID)
+	if err != nil {
+		return err
+	}
+	release, lerr := lockMarkers(cwd, markerStartLockBudget)
+	if lerr != nil {
+		// ANY failure to take the lock (a timeout, or a sidecar that cannot be
+		// created or opened) leaves the same two cases: see the doc comment.
+		if _, serr := os.Stat(path); os.IsNotExist(serr) {
+			return errors.Join(WriteSessionMarker(cwd, sessionID, model), lerr)
+		}
+		return lerr
+	}
+	defer release()
+	_, statErr := os.Stat(path)
+	first := os.IsNotExist(statErr)
+	if err := WriteSessionMarker(cwd, sessionID, model); err != nil {
+		return err
+	}
+	if !first {
+		return nil
+	}
+	return removeEndedSiblingsLocked(cwd, sessionID)
+}
+
+// removeEndedSiblingsLocked removes the markers of OTHER sessions whose own
+// SessionEnd was seen (ended_at set). The marker lock must be held.
+func removeEndedSiblingsLocked(cwd, keepID string) error {
+	matches, err := filepath.Glob(filepath.Join(cwd, markerDirName, sessionMarkerPrefix+"*"))
+	if err != nil {
+		return err
+	}
+	var firstErr error
+	for _, path := range matches {
+		id := strings.TrimPrefix(filepath.Base(path), sessionMarkerPrefix)
+		if id == "" || id == keepID {
+			continue
+		}
+		safe, err := safeSessionMarkerPath(cwd, id)
+		if err != nil || safe != path {
+			continue
+		}
+		raw, err := os.ReadFile(safe) // re-read at the moment of decision
+		if err != nil {
+			continue
+		}
+		var doc sessionMarker
+		if json.Unmarshal(raw, &doc) != nil || doc.SessionID != id || doc.EndedAt == nil {
+			continue
+		}
+		if reapAfterCheckHook != nil {
+			reapAfterCheckHook()
+		}
+		if err := RemoveSessionMarker(cwd, id); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }

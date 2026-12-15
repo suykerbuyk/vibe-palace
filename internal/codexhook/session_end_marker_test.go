@@ -30,25 +30,14 @@ func seedMarkers(t *testing.T, cwd string, ids ...string) {
 	}
 }
 
-func assertMarker(t *testing.T, cwd, id string, want bool) {
-	t.Helper()
-	_, err := os.Stat(SessionMarkerPath(cwd, id))
-	if want && err != nil {
-		t.Fatalf("marker %s should have SURVIVED but is gone: %v", id, err)
-	}
-	if !want && err == nil {
-		t.Fatalf("marker %s should have been REMOVED but is still there", id)
-	}
-}
-
-// A6 — ProcessSessionEnd removes its own marker and only its own, on the
-// gate-skip, archive-failure and success arms alike.
+// A6 — ProcessSessionEnd ANNOTATES its own marker (ended_at) and only its own,
+// and never deletes it, on the gate-skip, archive-failure and success arms alike.
+// A SessionEnd event is not proof the session ended: the Codex daemon sends the
+// same event when it restarts under a live session (see HandleSessionEnd).
 //
 // 🔴 This calls ProcessSessionEnd, exactly as every other SessionEnd test in
-// this package does. That is deliberate: a cleanup reachable only through
-// HandleSessionEnd would be one no assertion here could exercise and no
-// mutation could turn red.
-func TestCodexProcessSessionEndRemovesOnlyItsOwnMarker(t *testing.T) {
+// this package does, so the annotation it owns is exercised directly.
+func TestCodexProcessSessionEndMarksOnlyItsOwnMarkerEndedAndKeepsIt(t *testing.T) {
 	t.Run("gate skip (no project signal)", func(t *testing.T) {
 		root := t.TempDir()
 		testutil.InitProject(t, root, "demo")
@@ -62,8 +51,8 @@ func TestCodexProcessSessionEndRemovesOnlyItsOwnMarker(t *testing.T) {
 		if err := ProcessSessionEnd(nil, SessionEndEvent{SessionID: "thr_mine", TranscriptPath: source, CWD: cwd}, v, "demo", &out, Options{}); err != nil {
 			t.Fatalf("a gate skip must return nil: %v", err)
 		}
-		assertMarker(t, cwd, "thr_mine", false)
-		assertMarker(t, cwd, "thr_other", true)
+		wantState(t, cwd, "thr_mine", markerState{exists: true, ended: true})
+		wantState(t, cwd, "thr_other", markerState{exists: true})
 	})
 
 	t.Run("archive failure (oversize transcript)", func(t *testing.T) {
@@ -81,8 +70,8 @@ func TestCodexProcessSessionEndRemovesOnlyItsOwnMarker(t *testing.T) {
 		if err := ProcessSessionEnd(nil, SessionEndEvent{SessionID: "thr_mine", TranscriptPath: source, CWD: cwd}, v, "demo", &out, Options{}); err == nil {
 			t.Fatal("an oversize transcript must fail")
 		}
-		assertMarker(t, cwd, "thr_mine", false)
-		assertMarker(t, cwd, "thr_other", true)
+		wantState(t, cwd, "thr_mine", markerState{exists: true, ended: true})
+		wantState(t, cwd, "thr_other", markerState{exists: true})
 	})
 
 	t.Run("success", func(t *testing.T) {
@@ -101,18 +90,18 @@ func TestCodexProcessSessionEndRemovesOnlyItsOwnMarker(t *testing.T) {
 		if !strings.Contains(out.String(), "archived:") {
 			t.Fatalf("the success arm did not archive: %q", out.String())
 		}
-		assertMarker(t, cwd, "thr_mine", false)
-		assertMarker(t, cwd, "thr_other", true)
+		wantState(t, cwd, "thr_mine", markerState{exists: true, ended: true})
+		wantState(t, cwd, "thr_other", markerState{exists: true})
 	})
 }
 
 // A6b — the arms ProcessSessionEnd never reaches.
 //
 // 🔴 This is a NEW harness: before this change no test called HandleSessionEnd
-// at all. Each case returns before ProcessSessionEnd, so only the defer inside
-// HandleSessionEnd can clean up, and deleting that defer turns this test red
+// at all. Each case returns before ProcessSessionEnd, so only HandleSessionEnd's
+// own annotation can mark the marker ended, and dropping it turns this test red
 // while A6 stays green.
-func TestCodexHandleSessionEndRemovesOnPreProcessArms(t *testing.T) {
+func TestCodexHandleSessionEndMarksOnPreProcessArms(t *testing.T) {
 	event := func(cwd, id string) string {
 		payload, _ := json.Marshal(map[string]string{
 			"session_id": id, "cwd": cwd, "transcript_path": writeTranscriptPath(t),
@@ -128,8 +117,8 @@ func TestCodexHandleSessionEndRemovesOnPreProcessArms(t *testing.T) {
 		if err := HandleSessionEnd(strings.NewReader(event(cwd, "thr_mine")), &out, Options{}); err == nil {
 			t.Fatal("a cwd with no project marker must fail")
 		}
-		assertMarker(t, cwd, "thr_mine", false)
-		assertMarker(t, cwd, "thr_other", true)
+		wantState(t, cwd, "thr_mine", markerState{exists: true, ended: true})
+		wantState(t, cwd, "thr_other", markerState{exists: true})
 	})
 
 	t.Run("project marker with no name", func(t *testing.T) {
@@ -142,8 +131,8 @@ func TestCodexHandleSessionEndRemovesOnPreProcessArms(t *testing.T) {
 		if err := HandleSessionEnd(strings.NewReader(event(cwd, "thr_mine")), &out, Options{}); err == nil {
 			t.Fatal("an unusable project marker must fail")
 		}
-		assertMarker(t, cwd, "thr_mine", false)
-		assertMarker(t, cwd, "thr_other", true)
+		wantState(t, cwd, "thr_mine", markerState{exists: true, ended: true})
+		wantState(t, cwd, "thr_other", markerState{exists: true})
 	})
 
 	t.Run("refused vault binding", func(t *testing.T) {
@@ -163,8 +152,8 @@ func TestCodexHandleSessionEndRemovesOnPreProcessArms(t *testing.T) {
 		if err := HandleSessionEnd(strings.NewReader(event(cwd, "thr_mine")), &out, Options{}); err == nil {
 			t.Fatal("a refused vault binding must fail")
 		}
-		assertMarker(t, cwd, "thr_mine", false)
-		assertMarker(t, cwd, "thr_other", true)
+		wantState(t, cwd, "thr_mine", markerState{exists: true, ended: true})
+		wantState(t, cwd, "thr_other", markerState{exists: true})
 	})
 }
 

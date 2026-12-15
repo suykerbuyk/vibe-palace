@@ -99,8 +99,8 @@ func HandleSessionStart(in io.Reader, out io.Writer) error {
 	// to emit the bootstrap instruction, and a failed marker must never cost
 	// the injection. The consequence of losing it is an unjoined note, which is
 	// the behaviour that predates this unit.
-	if err := WriteSessionMarker(event.CWD, event.SessionID, event.Model); err != nil {
-		slog.Warn("codex hook: could not record the session marker; this session's note will be unjoined",
+	if err := RecordSessionStart(event.CWD, event.SessionID, event.Model); err != nil {
+		slog.Warn("codex hook: could not record the session marker (lock not taken or write failed): a brand-new session still wrote its marker, a re-fire did not and stays as it was",
 			"cwd", event.CWD, "session_id", event.SessionID, "err", err)
 	}
 	response := Output{HookSpecificOutput: &HookSpecificOutput{

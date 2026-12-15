@@ -26,6 +26,10 @@ const sessionEndArchiveBudget = 2600 * time.Millisecond
 // Options carries what cmd/vp resolves once per process and the handler cannot
 // resolve for itself.
 type Options struct {
+	// endMarked is set by HandleSessionEnd, which has already annotated the
+	// session marker, so ProcessSessionEnd does not annotate it a second time.
+	endMarked bool
+
 	// VPVersion is the vp binary version string, recorded in the manifest for
 	// schema forensics. cmd/vp passes cli.BuildInfo.Version; the zero value
 	// writes no vp_version, which is what every Codex manifest before this
@@ -85,33 +89,39 @@ func HandleSessionEnd(in io.Reader, out io.Writer, opts Options) error {
 	if event.CWD == "" {
 		return fmt.Errorf("Codex SessionEnd event has no cwd")
 	}
-	// The session marker dies with the session, on EVERY path from here down.
-	// This defer covers the three arms ProcessSessionEnd never reaches — no
-	// project signal, an unusable project marker, and a REFUSED vault binding —
-	// while ProcessSessionEnd carries its own defer for the arms it owns. Both
-	// firing on a normal run is harmless and intended: RemoveSessionMarker is
-	// idempotent.
+	// A SessionEnd event is NOT proof the session ended. Codex's app-server
+	// self-updater restarts the shared daemon on every scheduled release (five
+	// times between 2026-12-09 and 2026-12-11; daemon-updater.stderr.log:
+	// restart_requested -> shutdown_requested), and the daemon's thread teardown
+	// sends SessionEnd with reason "other" — the only value Codex has — for every
+	// live thread, indistinguishable from a real exit. The TUIs survive and the
+	// same thread id keeps working. Deleting the marker stranded every live
+	// session: vp_capture_session derived no archive id and its notes were never
+	// linked.
 	//
-	// 🔴 The refused-binding arm removes too, deliberately. The SessionEnd event
-	// is Codex stating this session ended; vp already treats that statement as
-	// terminal, because the same event drives the archive and the receipt. If
-	// the binding was refused there is no archive to join to, and a session that
-	// has ended will not capture again — so keeping the marker buys nothing and
-	// costs the NEXT session in this checkout a full TTL of ambiguity.
-	//
-	// It is placed before DetectSignal, not after, because a marker written at
+	// So SessionEnd ANNOTATES the marker (ended_at) and never deletes it, and it
+	// does so HERE, first, before any step that can refuse or run long: the hook
+	// is killed at its 3 s ceiling and a Go defer does not run on a kill. This
+	// covers the three arms ProcessSessionEnd never reaches (no project signal,
+	// an unusable project marker, a REFUSED vault binding), because a refusal
+	// does not change what the event says about the marker. It is placed before
+	// DetectSignal for the same reason it was before: a marker written at
 	// SessionStart outlives a project marker that is removed or invalidated
-	// mid-session, and that marker must still be cleaned up.
+	// mid-session.
 	//
-	// Nothing foreign can be deleted: the event name is validated above, the cwd
-	// is non-empty here, and the filename is fully determined by this event's
-	// own session id.
-	defer func() {
-		if err := RemoveSessionMarker(event.CWD, event.SessionID); err != nil {
-			slog.Warn("codex hook: could not remove the session marker",
-				"cwd", event.CWD, "session_id", event.SessionID, "err", err)
-		}
-	}()
+	// A marker stops being used in exactly two ways: the reader IGNORES it once
+	// its TTL has passed (the file stays on disk), or the first SessionStart of a
+	// different, brand-new session id in this checkout removes it, and only if it
+	// carries ended_at (RecordSessionStart, under the marker lock). An un-ended
+	// marker is never removed and a re-fire of a known id removes nothing.
+	//
+	// LIMITS: ended_at is a hint, not a fact. A session ended by a restart but
+	// still live can lose its marker to a brand-new session before it re-fires
+	// SessionStart, and a SessionStart that cannot take the lock leaves a
+	// re-firing session as it was; see
+	// codex-session-marker-is-not-correlated-to-the-requesting-session.
+	markSessionEnded(event)
+	opts.endMarked = true
 	if project.DetectSignal(event.CWD) != project.SignalVibeConfig {
 		return fmt.Errorf("Codex SessionEnd cwd has no Vibe-Palace project marker")
 	}
@@ -132,6 +142,29 @@ func HandleSessionEnd(in io.Reader, out io.Writer, opts Options) error {
 		opts.OnVaultResolved(vault)
 	}
 	return ProcessSessionEnd(context.Background(), event, vault, marker.Name, out, opts)
+}
+
+// afterEndMarked and atSlowWork are test seams, nil in production.
+// afterEndMarked runs right after the annotation; atSlowWork runs at the top of
+// ProcessSessionEnd's work, before the transcript stat, the capture gates and
+// the archive, so a test can prove the marker was annotated BEFORE slow work.
+var (
+	afterEndMarked func()
+	atSlowWork     func()
+)
+
+// markSessionEnded annotates this session's marker with ended_at. It never
+// deletes and never fails the hook: an error is logged and the marker stays as
+// it was (a lock timeout leaves it un-ended, so a later new session is not
+// superseded until the TTL).
+func markSessionEnded(event SessionEndEvent) {
+	if err := MarkSessionMarkerEnded(event.CWD, event.SessionID); err != nil {
+		slog.Warn("codex hook: could not annotate the session marker; it stays un-ended",
+			"cwd", event.CWD, "session_id", event.SessionID, "err", err)
+	}
+	if afterEndMarked != nil {
+		afterEndMarked()
+	}
 }
 
 // logRefusedResolution writes the ONE diagnostic line for a resolution that was
@@ -167,24 +200,20 @@ func logRefusedResolution(event SessionEndEvent, err error, attachLog func()) {
 // ProcessSessionEnd archives Codex's supplied file path. Its split deadline
 // keeps archive work bounded and leaves the remainder for the typed receipt.
 func ProcessSessionEnd(parent context.Context, event SessionEndEvent, vault *storage.Vault, projectSlug string, out io.Writer, opts Options) error {
+	// The marker is annotated at the top of this call (or by HandleSessionEnd,
+	// which sets opts.endMarked), before any step below that can fail, skip or
+	// take long; nothing in this function removes it. It is here as well as in
+	// HandleSessionEnd because every SessionEnd test drives this function
+	// directly. See HandleSessionEnd for why SessionEnd is not terminal.
+	if !opts.endMarked {
+		markSessionEnded(event)
+	}
+	if atSlowWork != nil {
+		atSlowWork()
+	}
 	if parent == nil {
 		parent = context.Background()
 	}
-	// The session marker dies with the session, on every return path below: the
-	// transcript arms, the three GateCapture skips, archive failure, an expired
-	// receipt budget, receipt failure, and success.
-	//
-	// 🔴 It lives HERE rather than only in HandleSessionEnd because this is the
-	// function the tests call — every existing SessionEnd test drives
-	// ProcessSessionEnd directly, so a defer reachable only through
-	// HandleSessionEnd would be a cleanup no assertion could exercise and no
-	// mutation could turn red.
-	defer func() {
-		if err := RemoveSessionMarker(event.CWD, event.SessionID); err != nil {
-			slog.Warn("codex hook: could not remove the session marker",
-				"cwd", event.CWD, "session_id", event.SessionID, "err", err)
-		}
-	}()
 	if event.SessionID == "" || event.TranscriptPath == "" || vault == nil || projectSlug == "" {
 		return fmt.Errorf("SessionEnd requires session_id, transcript_path, project marker, and vault")
 	}

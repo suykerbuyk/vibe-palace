@@ -253,6 +253,11 @@ func TestCodexRemoveSessionMarkerIsANoOp(t *testing.T) {
 // that stamp is sticky (capture.mergeCaptureMeta) and unrecoverable
 // (storage.BackfillArchiveLink refuses to overwrite it). An unjoined note is a
 // gap; a cross-linked note is corruption. Do not reintroduce a prune.
+//
+// The one removal that exists since is deliberately narrower than that prune:
+// RecordSessionStart removes only a sibling whose SessionEnd was SEEN (ended_at),
+// only on a brand-new id's first start, and only under the marker lock. Two
+// sessions that have each only started carry no ended_at, so neither is touched.
 func TestCodexTwoLiveSessionsInOneCheckoutStayAmbiguous(t *testing.T) {
 	cwd := markerFixture(t, "codex-workspace")
 	base := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)

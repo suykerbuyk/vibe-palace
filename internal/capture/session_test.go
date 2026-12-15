@@ -224,11 +224,25 @@ func TestWriteCodexArchiveReceiptUsesAutoCaptureWithoutEnrichmentOrSummaryQueue(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if meta.Tag != storage.TagAutoCapture || meta.Summary != codexReceiptSummary || meta.Host != storage.HostCodex || meta.HostSource != storage.HostSourceCodexHookEvent {
+	if meta.Tag != storage.TagAutoCapture || meta.Host != storage.HostCodex || meta.HostSource != storage.HostSourceCodexHookEvent {
 		t.Fatalf("receipt metadata = %+v", meta)
 	}
-	if body == "" {
-		t.Fatal("receipt note body is empty")
+	// The exact text, spelled out here rather than read back from the constants:
+	// a SessionEnd event also fires when the Codex daemon restarts under a LIVE
+	// session, so the receipt must describe a snapshot and must not call the
+	// archive final. Comparing to the constants alone would pass with any text.
+	const wantSummary = "Codex transcript snapshot taken at a SessionEnd event; the session may have continued after it. Codex provides no semantic summary in this event."
+	const wantBody = "Codex supplied a transcript file at a SessionEnd event, which also fires when the Codex daemon restarts under a live session. The archive preserves that file's exact source bytes as of then; no semantic summary was supplied by Codex."
+	if meta.Summary != wantSummary {
+		t.Fatalf("receipt summary = %q, want %q", meta.Summary, wantSummary)
+	}
+	if strings.TrimSpace(body) != wantBody {
+		t.Fatalf("receipt body = %q, want %q", body, wantBody)
+	}
+	for _, old := range []string{"archived from the SessionEnd event", "transcript file at SessionEnd."} {
+		if strings.Contains(meta.Summary, old) || strings.Contains(body, old) {
+			t.Fatalf("receipt still carries the old finality wording %q: summary=%q body=%q", old, meta.Summary, body)
+		}
 	}
 }
 
