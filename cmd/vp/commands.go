@@ -44,6 +44,10 @@ func registerAll(reg *cli.Registry, info cli.BuildInfo) {
 	// mutates(): `vp archive repair-manifest` writes a transcript manifest (and, when signing
 	// is configured, its signature) and must FAIL-STOP against a vault written by a newer binary.
 	reg.Register(mutates(cmdArchiveRepairManifest(info)))
+	// mutates(): `vp archive dedupe --apply` deletes transcript archives and commits the
+	// removals, and rewrites session notes and a manifest. Registered WRAPPED so it
+	// FAIL-STOPS against a vault written by a newer binary.
+	reg.Register(mutates(cmdArchiveDedupe()))
 	reg.Register(cmdAudit())
 	// mutates(): `vp audit rooms --apply` relabels room metadata in the host-local
 	// chunk store (palace.Relabel -> indexstore.Tx.Rewrite; it no longer moves a

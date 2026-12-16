@@ -540,6 +540,21 @@ parameters) in `doc/PRD-vibe-palace.md` §6.8–6.11; the families are:
   touched; a young archive is refused. **Do not use until every host, hooks
   included, runs v11 or later** (ADR-001, 2026-11-20 amendment).
 
+- **Redundant transcript archive cleanup**: `vp archive dedupe (--project P |
+  --all-projects) [--adapter NAME] [--apply] [--allow-local-history] [--vault PATH]
+  [--json]`. CLI only (no MCP tool). Covers exactly `codex-raw` and `claude-code` (any other adapter is rejected in v1); `--adapter`
+  narrows. The bare command is a dry run. A session archived more than once keeps
+  its older archives beside the newest; one is removed only when hashing proves its
+  bytes equal, or a byte prefix of, the newest archive's, it and the survivor are
+  committed and clean, no symlink is on its path, its bytes are on every remote's live
+  tip (else LOCAL-ONLY, skipped unless `--allow-local-history`), and no note is left
+  naming it (notes in every project are re-pointed to the survivor first). `.bak`
+  files, orphan blobs, signed and distinct archives are reported, never removed.
+  One local commit per project, never pushed. Exit 0 done, 1 refused (nothing
+  changed), 2 failed (pre-commit deletions restored from HEAD), 3 coverage lost
+  (see VAULT-LIFECYCLE). `vp audit vault` reports the same candidates as dimension
+  `archive-redundancy`.
+
 The CLI mirrors the vault-CRUD family: `vp vault read|write|edit|delete|move|exists|sha256`,
 plus `vp vault commit --paths <p1,p2,...> --message <msg> [--push]` for the
 explicit-path commit-then-push that `vp_vault_sync`'s `paths` argument exposes.

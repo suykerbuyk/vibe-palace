@@ -746,6 +746,43 @@ checks three things first:
 
 `clone` makes no commit and no push in any vault.
 
+## Cleaning up redundant transcript archives (`vp archive dedupe`)
+
+A session captured more than once (a Codex daemon restart, a Claude Code session
+across days) leaves every earlier archive beside the newest. `vp archive dedupe`
+removes the earlier ones that the newest provably covers.
+
+- **Proof, not claims.** The survivor is the newest by `captured_at`, as
+  `ResolveEntry` chooses. Each other archive is hashed and classed duplicate,
+  superseded-prefix (its bytes are the first N bytes of the survivor), distinct,
+  corrupt, signed or unusable. Only the first two are candidates.
+- **Safety gates** (all must hold, per file): committed and unmodified; direct path
+  (no symlink, checked again before every delete); on every remote's live tip via
+  `git ls-remote` (otherwise LOCAL-ONLY: skipped unless `--allow-local-history`;
+  an unreachable or ahead remote is never overridable); no note left naming it.
+  A vault-wide strict note scan fails closed on any unreadable note.
+- **Preflight writes nothing.** Merge/cherry-pick/revert/rebase in progress,
+  unmerged index, pending departures, git disabled, nested vault repository or a
+  held commit lock refuse the whole run.
+- **Order.** Notes are re-pointed (compare-and-set) and the survivor gains the
+  back-link its victims carried; then per project: delete blob, then manifest;
+  re-check the survivor; commit once; re-prove coverage. Any failure before the
+  commit restores every deleted file from HEAD. Locks are never nested across the
+  commit (ADR-003).
+- **One commit per project carries everything.** The removal commit also carries the notes the run re-pointed (a cross-project note rides with the project of the session whose victim it named) and the survivors' new back-links, so the worktree is clean afterwards. A failure before the commit restores those from HEAD as well.
+- **Scope.** Exactly `codex-raw` and `claude-code`; any other `--adapter` is refused in v1.
+- **`.bak` files are never deleted** (gitignored, local); they are classified
+  truthful, covered or vanished in the report.
+- **Coverage lost (exit 3).** If a compaction capture lands between the last
+  survivor check and the commit, the removal commit stands and the run stops: no
+  automatic restore, nothing further is committed. The report names the removal
+  commit, every path and the exact `git checkout <sha>^ -- <paths>` plus commit
+  command that brings the archives back.
+- **Residual.** A crash between the removal commit and the re-prove leaves the same
+  state with no report. The removed bytes remain in git history, and on the remote
+  whenever the gate found them there, so nothing is unrecoverable; re-run the
+  dry run and `vp audit vault` to see the state.
+
 ## Worked example: move two projects into a new team vault
 
 This is the sequence proven end to end by

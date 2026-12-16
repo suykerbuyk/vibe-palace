@@ -6,6 +6,8 @@ package storage
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -14,8 +16,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/suykerbuyk/vibe-palace/internal/gitenv"
@@ -739,6 +743,87 @@ func (e *RemovalsLeftInHEADError) Error() string {
 // before any git runs. Template reset refuses up front at its own preflight,
 // before removing anything; this gate is the backstop.
 func CommitRemovals(vaultPath, message string, rels []string) (*PushResult, error) {
+	return CommitRemovalsWithEdits(vaultPath, message, rels, nil)
+}
+
+// commitEditsAfterCommitHook runs after the commit and before the HEAD
+// verification. Test seam only (nil in production).
+var commitEditsAfterCommitHook func()
+
+// SetCommitEditsAfterCommitHookForTest installs f to run after CommitRemovalsWithEdits'
+// commit and before its verification, and returns a restore func. Production code
+// never calls it (a call outside a go test binary panics), the convention of
+// SpyDiscoveryForTest. It exists so an engine test in another package can land a
+// later commit in that window.
+func SetCommitEditsAfterCommitHookForTest(f func()) (restore func()) {
+	if !testing.Testing() {
+		panic("storage.SetCommitEditsAfterCommitHookForTest is a test hook and may only be called from a go test binary")
+	}
+	old := commitEditsAfterCommitHook
+	commitEditsAfterCommitHook = f
+	return func() { commitEditsAfterCommitHook = old }
+}
+
+// EditsLeftWrongInHEADError is CommitRemovalsWithEdits' error when its commit
+// landed but HEAD does not hold exactly the expected bytes for some edit.
+type EditsLeftWrongInHEADError struct {
+	SHA   string
+	Paths []string
+}
+
+func (e *EditsLeftWrongInHEADError) Error() string {
+	return fmt.Sprintf("commit %s does not hold the expected content of %s", e.SHA, strings.Join(e.Paths, ", "))
+}
+
+// editPathAllowed is the boundary rule for an edit: a session note or a transcript
+// manifest under Projects/. Nothing else can ride in a removal commit.
+func editPathAllowed(rel string) bool {
+	if !strings.HasPrefix(rel, "Projects/") || strings.Contains(rel, "..") {
+		return false
+	}
+	return strings.HasSuffix(rel, ".md") || strings.HasSuffix(rel, ".manifest.json")
+}
+
+// CommitRemovalsWithEdits is CommitRemovals that also carries edits: tracked files
+// that were MODIFIED in the worktree (never removed) and belong in the same
+// commit, such as the notes a cleanup re-pointed.
+//
+// edits maps each edited path to the sha256 (hex) of the bytes the caller expects
+// it to hold. The helper refuses a path that is not a tracked session note or
+// transcript manifest, refuses one whose worktree bytes differ from the expected
+// hash BEFORE staging anything (nothing is committed), and after the commit
+// verifies that HEAD holds exactly the expected bytes of every edit, returning an
+// *EditsLeftWrongInHEADError beside the result when it does not. An edit that git
+// cannot stage is an error, not a silent skip, because the caller's removals depend
+// on it.
+func CommitRemovalsWithEdits(vaultPath, message string, rels []string, expected map[string]string) (*PushResult, error) {
+	edits := make([]string, 0, len(expected))
+	for rel := range expected {
+		edits = append(edits, rel)
+	}
+	sort.Strings(edits)
+	for _, e := range edits {
+		if !editPathAllowed(e) || expected[e] == "" {
+			return nil, fmt.Errorf("edit %q is not an allowed session note or transcript manifest with an expected hash", e)
+		}
+		if slices.Contains(rels, e) {
+			return nil, fmt.Errorf("edit %q is also listed for removal", e)
+		}
+		if _, tracked, err := ReadCommittedBlob(vaultPath, e); err != nil || !tracked {
+			return nil, fmt.Errorf("edit %q is not tracked in HEAD (err %v)", e, err)
+		}
+		b, err := os.ReadFile(filepath.Join(vaultPath, e))
+		if err != nil {
+			return nil, fmt.Errorf("edited path %s: %w", e, err)
+		}
+		if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != expected[e] {
+			return nil, fmt.Errorf("edited path %s no longer holds the expected bytes; nothing was committed", e)
+		}
+	}
+	return commitRemovalsWithEdits(vaultPath, message, rels, edits, expected)
+}
+
+func commitRemovalsWithEdits(vaultPath, message string, rels, edits []string, expected map[string]string) (*PushResult, error) {
 	if err := RefuseIfGitDisabled(vaultPath, "commit the template removal"); err != nil {
 		return nil, err
 	}
@@ -761,6 +846,8 @@ func CommitRemovals(vaultPath, message string, rels []string) (*PushResult, erro
 	if len(commit) == 0 {
 		return result, nil
 	}
+	stage = append(stage, edits...)
+	commit = append(commit, edits...)
 	if err := checkIdentity(vaultPath); err != nil {
 		return nil, err
 	}
@@ -819,20 +906,64 @@ func CommitRemovals(vaultPath, message string, rels []string) (*PushResult, erro
 	if err := commitOnlyPaths(vaultPath, fmt.Sprintf("%s\n\n[%s]", message, hostname), commit); err != nil {
 		return fail(err)
 	}
+	// The removal commit's identity, read from the commit operation itself while the
+	// vault commit lock is still held: nothing else can have moved HEAD yet. Every SHA
+	// reported below, and every content check, is about THIS commit, never about
+	// whatever HEAD has become by the time we look.
+	fullSHA, herr := gitCmd(vaultPath, 10*time.Second, "rev-parse", "HEAD")
+	if herr != nil {
+		return nil, fmt.Errorf("the removal commit landed but its id could not be read: %w", herr)
+	}
 	unlock()
+	if commitEditsAfterCommitHook != nil {
+		commitEditsAfterCommitHook()
+	}
 
-	sha, _ := gitCmd(vaultPath, 10*time.Second, "rev-parse", "--short", "HEAD")
+	sha, serr := gitCmd(vaultPath, 10*time.Second, "rev-parse", "--short", fullSHA)
+	if serr != nil {
+		sha = fullSHA
+	}
 	result.CommitSHA = sha
 	var still []string
-	for _, rel := range commit {
-		if _, found, err := ReadCommittedBlob(vaultPath, rel); err != nil || found {
+	for _, rel := range withoutPaths(commit, edits) {
+		if _, found, err := readBlobAtCommit(vaultPath, fullSHA, rel); err != nil || found {
 			still = append(still, rel)
 		}
 	}
 	if len(still) > 0 {
 		return result, &RemovalsLeftInHEADError{SHA: sha, Paths: still}
 	}
+	var wrong []string
+	for _, e := range edits {
+		// Both: the removal commit's own tree must hold the expected bytes, and so
+		// must HEAD as it stands now (a later writer on top is reported too). Either
+		// way the error names the REMOVAL commit's SHA.
+		ok := true
+		for _, rev := range []string{fullSHA, "HEAD"} {
+			b, found, err := readBlobAtCommit(vaultPath, rev, e)
+			sum := sha256.Sum256(b)
+			if err != nil || !found || hex.EncodeToString(sum[:]) != expected[e] {
+				ok = false
+			}
+		}
+		if !ok {
+			wrong = append(wrong, e)
+		}
+	}
+	if len(wrong) > 0 {
+		return result, &EditsLeftWrongInHEADError{SHA: sha, Paths: wrong}
+	}
 	return result, nil
+}
+
+// readBlobAtCommit is ReadCommittedBlob against a named commit instead of HEAD.
+func readBlobAtCommit(vaultPath, commit, rel string) (blob []byte, found bool, err error) {
+	oid, found, err := treeEntryOID(vaultPath, commit, rel)
+	if err != nil || !found {
+		return nil, found, err
+	}
+	blob, err = gitBlob(vaultPath, oid)
+	return blob, true, err
 }
 
 // CheckCommitIdentity returns nil when git can resolve a committer identity for

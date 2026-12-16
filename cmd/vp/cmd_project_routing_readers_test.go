@@ -308,7 +308,7 @@ var (
 	// a vault-addressed config slug: deliberately not routed (task rulings 4;
 	// ADR-012 Decision 6).
 	vaultScoped = map[string]bool{
-		"audit task-files": true, "archive backfill": true, "config sync": true, "config upgrade": true, "drain archives": true,
+		"audit task-files": true, "archive backfill": true, "archive dedupe": true, "config sync": true, "config upgrade": true, "drain archives": true,
 		"migrate task-preamble": true, "migrate task-status": true, "migrate task-header": true,
 		"migrate task-header-block": true, "migrate task-header-shape": true,
 		"migrate task-header-spacing": true, "migrate task-sections": true, "migrate task-board-fields": true,

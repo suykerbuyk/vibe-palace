@@ -2310,6 +2310,21 @@ documents the first two, and `[project_vaults]`, in comments.
 
 ---
 
+### Cleaning up duplicate transcript archives
+
+Restarted Codex sessions and multi-day Claude Code sessions leave older archives
+next to the newest. See what could be removed (nothing changes):
+
+    vp archive dedupe --all-projects
+
+Then remove what is proven redundant and committed to a remote:
+
+    vp archive dedupe --all-projects --apply
+    vp vault sync
+
+Archives only your local git history holds are skipped and labelled LOCAL-ONLY;
+push first, or add `--allow-local-history`. `.bak` files are listed, never removed.
+
 ## Part 9: Troubleshooting
 
 ### "config not found" or "no such file or directory"

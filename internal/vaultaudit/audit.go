@@ -159,6 +159,7 @@ var dimensions = []auditDimension{
 	{DimTaskStatusDirectory, EvidenceTaskStatusDirectory, auditTaskStatusDirectory},
 	{DimTaskFileValidity, EvidenceTaskFileValidity, auditTaskFileValidity},
 	{DimKGTrackedExtracted, EvidenceKGTrackedExtracted, auditKGTrackedExtracted},
+	{DimArchiveRedundancy, EvidenceArchiveRedundancy, auditArchiveRedundancy},
 }
 
 // dimensionSkipped is what a dimension's scan returns when the dimension does

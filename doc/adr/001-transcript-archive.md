@@ -187,6 +187,21 @@ that implements the optional `archive.SessionKeyed` interface (initially only
 No manifest field is added, so `ManifestSchemaVersion`, `RequiredDataFormat` and the
 MCP surface version are unchanged.
 
+### Amendment 2026-12-16: removing redundant archives of one session
+
+Under the earlier per-day naming, and for any adapter that still re-archives,
+one session can own several archives. `vp archive dedupe` (CLI only) removes an
+older archive only when hashing the blobs proves its source bytes equal, or a
+byte prefix of, the newest archive's; manifests' claims are never trusted. Each
+removal requires the files be committed and clean, reached by direct paths, and
+present on every remote's live tip (or the operator passes
+`--allow-local-history`). Notes naming a removed archive are re-pointed first.
+Removals are committed locally per project and never pushed. `.bak` files are
+reported, not deleted. If a compaction capture lands after the last check and
+before the commit, the run exits non-zero with the removal commit and the exact
+recovery command rather than auto-restoring; a crash in that window is the
+documented residual, recoverable from git history.
+
 ### Amendment 2026-11-20: `regenerated`, and repairing an orphaned archive
 
 An archive is written in two steps: the `.jsonl.zst`, then the manifest. A

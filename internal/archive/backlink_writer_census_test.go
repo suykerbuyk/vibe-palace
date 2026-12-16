@@ -97,6 +97,12 @@ func TestBackLinkWriterCensus(t *testing.T) {
 		// one per class (half-linked, and the class-1 path through
 		// BackfillArchiveLink).
 		"internal/vaultaudit/backfill.go:ApplyBackfill": {2, "vaultaudit applier tests (operator-invoked, not a capture path)"},
+
+		// NOT a capture path: `vp archive dedupe --apply` carries the back-link a
+		// removed archive held onto the survivor, only when the survivor has none and
+		// the victims agree. Covered by internal/archive/dedupe's back-link tests
+		// (agreement carried, disagreement kept and reported).
+		"internal/archive/dedupe/dedupe.go:relinkSession": {1, "dedupe engine back-link tests (operator-invoked, not a capture path)"},
 	}
 
 	root := repoRootFromArchive(t)
@@ -185,7 +191,7 @@ func TestBackLinkWriterCensus(t *testing.T) {
 				if !ok {
 					return true
 				}
-				if sel.Sel.Name != "LinkSessionNote" && sel.Sel.Name != "TryLinkSessionNote" {
+				if sel.Sel.Name != "LinkSessionNote" && sel.Sel.Name != "TryLinkSessionNote" && sel.Sel.Name != "LinkSessionNoteStamped" {
 					return true
 				}
 				if ident, ok := sel.X.(*ast.Ident); !ok || !qualifiers[ident.Name] {

@@ -242,6 +242,7 @@ func TestMutatingCommandsAreGated(t *testing.T) {
 		"absorb":                  true,
 		"archive create":          true,
 		"archive link":            true,
+		"archive dedupe":          true,
 		"archive repair-manifest": true,
 		"audit rooms":             true,
 		"audit vault":             true,

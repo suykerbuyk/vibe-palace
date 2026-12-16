@@ -79,7 +79,35 @@ func linkSessionNote(vaultRoot, manifestPath, vaultRelSessionNote string, postur
 		return err
 	}
 	defer release()
+	return linkSessionNoteLocked(vaultRoot, manifestPath, vaultRelSessionNote)
+}
 
+// linkSessionStampHook runs under the manifest lock between the write and the
+// stamp read. Test seam only (nil in production).
+var linkSessionStampHook func()
+
+// LinkSessionNoteStamped is LinkSessionNote that also returns the manifest's stamp
+// as it stands right after the write, computed UNDER THE SAME LOCK that spans the
+// write. A caller that must later undo only its own write (`vp archive dedupe`
+// rolling a back-link back) compares the current stamp to this one: a stamp read
+// after the lock was released could capture a concurrent capture's write instead.
+func LinkSessionNoteStamped(vaultRoot, manifestPath, vaultRelSessionNote string) (SurvivorStamp, error) {
+	release, err := lockManifest(vaultRoot, manifestPath, LockBlocking)
+	if err != nil {
+		return SurvivorStamp{}, err
+	}
+	defer release()
+	if err := linkSessionNoteLocked(vaultRoot, manifestPath, vaultRelSessionNote); err != nil {
+		return SurvivorStamp{}, err
+	}
+	if linkSessionStampHook != nil {
+		linkSessionStampHook()
+	}
+	return StampOf(manifestPath)
+}
+
+// linkSessionNoteLocked is the read-modify-write; the caller holds the manifest lock.
+func linkSessionNoteLocked(vaultRoot, manifestPath, vaultRelSessionNote string) error {
 	m, err := ReadManifest(manifestPath)
 	if err != nil {
 		return err
