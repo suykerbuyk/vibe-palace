@@ -20,6 +20,12 @@ type codexRawAdapter struct{}
 func (codexRawAdapter) Name() string    { return CodexRawAdapterName }
 func (codexRawAdapter) Version() string { return CodexRawAdapterVersion }
 
+// SessionKeyedArchive opts codex-raw into one live archive per session across
+// calendar days (ADR-001 amendment 2026-12-16). A Codex SessionEnd also fires when
+// the daemon restarts under a live session, so the same session is archived again
+// on later days; see SessionKeyed.
+func (codexRawAdapter) SessionKeyedArchive() bool { return true }
+
 func (codexRawAdapter) ResolveSource(opts CreateOptions) (string, func(), error) {
 	if opts.SourcePath == "" {
 		return "", noopCleanup, fmt.Errorf("codex-raw: transcript source path is required")

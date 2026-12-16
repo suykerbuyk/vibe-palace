@@ -846,4 +846,7 @@ backslashes).
 - “Complete transcript unavailable” means Codex did not hand Vibe-Palace a
   usable regular, non-empty file, or the file changed during the read. The
   second hash is best-effort and does not prove a stable snapshot or semantic
-  completeness. Raw Codex archives are not claimed searchable.
+  completeness. Raw Codex archives are not claimed searchable. A session has one
+  archive: a later SessionEnd with the same bytes changes nothing, and a longer
+  transcript that extends the archived one replaces it in place; a rewritten or
+  shortened transcript first keeps the old archive as `.bak` files.

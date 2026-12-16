@@ -2409,5 +2409,6 @@ snapshot may be followed by more work, and the session's marker is kept (marked
 ended, ignored after 24 h) so later captures still link to the archive. If the file is unavailable,
 changes during the read, exceeds the compressed archive cap, or cannot finish
 within the hook deadline, the hook reports the failure rather than claiming an
-archive. Retry an available file with `vp archive create --adapter codex-raw
+archive. A session keeps one archive across days: a repeat SessionEnd with the
+same bytes changes nothing, and a longer transcript replaces it in place. Retry an available file with `vp archive create --adapter codex-raw
 --session-id <id> --project <slug> --source <transcript_path>`.

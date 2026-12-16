@@ -30,6 +30,12 @@ type Options struct {
 	// session marker, so ProcessSessionEnd does not annotate it a second time.
 	endMarked bool
 
+	// Now is a test seam for the clock the archive names its day from. It is nil
+	// in production, which leaves CreateOptions.Now zero so archive.Create keeps
+	// its time.Now() default; a test sets it to place two SessionEnd events on
+	// different calendar days.
+	Now func() time.Time
+
 	// VPVersion is the vp binary version string, recorded in the manifest for
 	// schema forensics. cmd/vp passes cli.BuildInfo.Version; the zero value
 	// writes no vp_version, which is what every Codex manifest before this
@@ -238,7 +244,12 @@ func ProcessSessionEnd(parent context.Context, event SessionEndEvent, vault *sto
 	}
 	ctx, cancel := context.WithTimeout(parent, sessionEndArchiveBudget)
 	defer cancel()
+	var archiveNow time.Time
+	if opts.Now != nil {
+		archiveNow = opts.Now()
+	}
 	created, err := archive.Create(archive.CreateOptions{
+		Now:     archiveNow,
 		Context: ctx, Adapter: archive.CodexRawAdapterName, SessionID: event.SessionID,
 		SourcePath: event.TranscriptPath, SourceCWD: event.CWD, VaultRoot: vault.Root, ProjectSlug: projectSlug,
 		VPVersion:   opts.VPVersion,

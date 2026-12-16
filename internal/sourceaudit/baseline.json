@@ -5,6 +5,14 @@
       "reason": "GATED BEFORE ITS RAW SINK: archive.Create's transcripts directory is made through (*Vault).EnsureVaultDir (uninitialised-project gate, then the under-test tripwire), no longer a raw os.MkdirAll; its vaultfs.RenameNoLock moves an existing manifest to a .bak beside it, inside that same tree. Pinned by task untracked-project-stamps-from-writers-that-never-commit."
     },
     {
+      "id": "creating-project-owner raw-sink archive.installWithBackup",
+      "reason": "GATED BEFORE ITS RAW SINK: runs only from archive.Create after the transcripts directory was made through (*Vault).EnsureVaultDir; its vaultfs.RenameNoLock installs the staged blob over the live blob beside it, inside that same existing tree, and the stage was written through atomicfile. NO PROJECT CREATED. Added by task codex-raw-archives-are-idempotent-across-calendar-days (ADR-001 amendment 2026-12-16)."
+    },
+    {
+      "id": "creating-project-owner raw-sink archive.preserveFile",
+      "reason": "GATED BEFORE ITS RAW SINK: runs only from archive.installWithBackup (itself under archive.Create, after EnsureVaultDir on the transcripts directory); its vaultfs.RenameNoLock gives the atomicfile-written temp its content-derived .bak name beside the live blob or manifest, inside that same existing tree. NO PROJECT CREATED. Added by task codex-raw-archives-are-idempotent-across-calendar-days (ADR-001 amendment 2026-12-16)."
+    },
+    {
       "id": "creating-project-owner raw-sink storage.Vault.MoveTaskToProject",
       "reason": "GATED BEFORE ITS RAW SINK: the destination project's tasks directory is made with EnsureVaultDir (gated) before the vaultfs.RenameNoLock, so a move into an uninitialised project is refused first. Pinned by task untracked-project-stamps-from-writers-that-never-commit."
     },

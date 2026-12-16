@@ -4377,6 +4377,12 @@ source hash is a best-effort stability check, not a snapshot proof. A missing,
 changing, over-limit, or timed-out file is reported as incomplete. Codex does not
 provide a semantic summary in the SessionEnd event, so the receipt says so.
 
+The `codex-raw` adapter keeps ONE live archive per session across calendar days
+(ADR-001, amendment 2026-12-16; `archive.SessionKeyed`): a later-day SessionEnd
+with an unchanged source is a Skip at the first-day path, a proven-superset
+growth replaces the archive in place with no `.bak`, and any other change is
+staged, then backed up under content-derived names, then installed.
+
 A SessionEnd event is not proof the session ended. Codex's app-server
 self-updater restarts the daemon on each release, and thread teardown sends
 SessionEnd (`reason: other`) for every live thread. So the archive and receipt

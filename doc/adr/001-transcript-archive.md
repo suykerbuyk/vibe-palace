@@ -127,6 +127,66 @@ ongoing session), the archive is regenerated; the previous manifest
 is written beside the new one as `<...>.manifest.json.<prev-hash>.bak`
 so no prior ledger entry is destroyed.
 
+### Amendment 2026-12-16: one live archive per session across days, for opted-in adapters
+
+A Codex SessionEnd also fires when the app-server daemon restarts under a live
+session, so the same session is archived again, often on a later calendar day. A
+day-named archive then duplicated the whole transcript, and a same-day changed
+source left a `.bak` manifest naming bytes that no longer existed. For an adapter
+that implements the optional `archive.SessionKeyed` interface (initially only
+`codex-raw`):
+
+1. `Create` first looks for an existing manifest for the same `(adapter,
+   session_id)` under ANY day prefix (names matching exactly
+   `YYYY-MM-DD-<session>.manifest.json`, confirmed by adapter and session inside the
+   manifest; a directory that is absent is "no prior", but any other scan error, an
+   exact-name manifest that cannot be read, or one whose recorded session id
+   disagrees with its name makes `Create` REFUSE without writing, naming the path
+   and the remedy `vp archive repair-manifest`: attribution is never guessed).
+   If the newest by `captured_at` equals the source sha, the call is a
+   no-op (`Skipped`) at that path. The day prefix of an archive is the day the
+   session was FIRST archived; the authoritative timestamp stays in the manifest.
+   Legacy day-named archives stay readable and this amendment migrates nothing;
+   removing duplicates is a separate, operator-gated cleanup. The lookup, lock,
+   re-lookup under the lock sequence retries at most three times and never holds
+   two locks (ADR-003). Two writers creating a brand-new session either side of
+   local midnight remain a documented residual.
+2. When the source changed, the prior archive is replaced in place WITHOUT a `.bak`
+   only when the new source is a proven superset of it: the prior manifest is
+   parseable and unsigned, its `source_bytes` is not negative and its
+   `source_sha256` is well formed, and `sha256(new_source[:prior.source_bytes]) ==
+   prior.source_sha256`, computed in the pass that already hashes the source. It is
+   never inferred from the adapter, append-only behaviour or version-control history.
+3. Otherwise (shrunk, rewritten or compacted source, a negative or malformed prior,
+   a signed prior) the new archive is first STAGED in
+   a disposable `<blob>.stage.new` and checked against the size ceiling and the
+   source-stability check, so a refusal leaves the vault unchanged. `*.new` is a
+   canonical `.gitignore` line, so an ignored stage is invisible to tidy; it is
+   removed on every failure path, and a stale one is removed under the lock before
+   any early Skip. Only then is the old pair preserved: the blob as
+   `<base>.jsonl.zst.<H12>.bak`, `H12` being the first 12 hex characters of the
+   SHA-256 of the live blob file's own bytes (hashed while it streams into the
+   backup; the full digest if the short name is held by a file whose bytes do not
+   match, which is never overwritten); the manifest, as a COPY so a live manifest
+   always exists, named by the same rule from the SHA-256 of the manifest file's own
+   bytes, `<base>.manifest.json.<H12>.bak` (so a source version seen twice, A, B, A,
+   C, keeps both A manifests: an existing file with the same hash counts as present,
+   one with a different hash is never overwritten and the full digest names the
+   copy). When the live blob is already absent (an orphan manifest) no blob is
+   preserved, only the manifest, and `CreateResult.NoBlobPreserved` says so; it is
+   not a complete prior-pair backup. The staged blob is then installed atomically
+   and the new manifest written, carrying `vault_rel_session_note` forward when the
+   caller supplies none. Every `.bak` names bytes that exist. In a crash state the
+   manifest backup and the blob backup may not pair by name; no bytes are lost, and
+   `vp archive verify` confirms a restored pair. A signed prior keeps the rename
+   arm for its manifest and signature (named as in the 2026-11-20 text, with a
+   content-derived name when its `source_sha256` is malformed).
+4. Other adapters are unchanged: a changed source still preserves only the prior
+   manifest as `<...>.manifest.json.<hash12>.bak`, as in the text above.
+
+No manifest field is added, so `ManifestSchemaVersion`, `RequiredDataFormat` and the
+MCP surface version are unchanged.
+
 ### Amendment 2026-11-20: `regenerated`, and repairing an orphaned archive
 
 An archive is written in two steps: the `.jsonl.zst`, then the manifest. A

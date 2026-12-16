@@ -126,6 +126,11 @@ type CreateResult struct {
 	// Skipped is true when an existing manifest matched the current
 	// source hash and no work was performed.
 	Skipped bool
+
+	// NoBlobPreserved is true when a session-keyed replace found a prior
+	// manifest but NO live blob (an orphan manifest): only the manifest was
+	// backed up, so the backup is not a complete prior pair.
+	NoBlobPreserved bool
 }
 
 // Create produces a <session>.jsonl.zst + <session>.manifest.json pair
@@ -172,14 +177,34 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 	}
 	defer cleanupSource()
 
+	transcriptsDir := filepath.Join(opts.VaultRoot, "Projects", opts.ProjectSlug, "transcripts")
+
+	// A session-keyed adapter (codex-raw) keeps one live archive per session
+	// across calendar days (ADR-001, amendment 2026-12-16): find the session's
+	// newest manifest under ANY day prefix BEFORE hashing, so the one read pass
+	// below can also compute the superset proof against it. The lookup here is
+	// unlocked and only a hint; it is repeated under the lock.
+	keyed := sessionKeyed(a)
+	var cand *sessionManifest
+	prefixLen := int64(-1)
+	if keyed {
+		var ferr error
+		cand, ferr = findSessionManifest(transcriptsDir, opts.Adapter, opts.SessionID)
+		if ferr != nil {
+			return nil, ferr
+		}
+		if cand != nil && usablePrior(cand.m) {
+			prefixLen = cand.m.SourceBytes
+		}
+	}
+
 	// Hash + size the source up-front so idempotency decisions work
-	// whether or not a prior archive exists.
-	srcSum, srcBytes, err := HashSource(opts.Context, sourcePath)
+	// whether or not a prior archive exists. The same pass yields the digest of
+	// its first prefixLen bytes when a usable prior archive exists.
+	srcSum, srcBytes, srcPrefix, err := hashSourceProof(opts.Context, sourcePath, prefixLen)
 	if err != nil {
 		return nil, err
 	}
-
-	transcriptsDir := filepath.Join(opts.VaultRoot, "Projects", opts.ProjectSlug, "transcripts")
 	// The directory is made here, before atomicfile's gated writes, through the
 	// vault's own seated directory chokepoint: EnsureVaultDir applies the
 	// uninitialised-project gate first (a refused archive must not leave an empty
@@ -201,8 +226,9 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 
 	day := storage.NewVault(opts.VaultRoot).CalendarDay(opts.Now)
 	base := fmt.Sprintf("%s-%s", day, opts.SessionID)
-	archivePath := filepath.Join(transcriptsDir, base+".jsonl.zst")
-	manifestPath := filepath.Join(transcriptsDir, base+".manifest.json")
+	todayArchive := filepath.Join(transcriptsDir, base+".jsonl.zst")
+	todayManifest := filepath.Join(transcriptsDir, base+manifestSuffix)
+	archivePath, manifestPath := todayArchive, todayManifest
 
 	// SERIALIZE THE READ-THEN-ACT WINDOW (ADR-003). Everything from the
 	// ReadManifest below through WriteManifest is one read-modify-write of
@@ -223,11 +249,72 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 	//
 	// Held through Sign as well as WriteManifest, so a detached signature is
 	// never computed over a manifest another writer is mid-replacing.
-	release, lerr := lockManifest(opts.VaultRoot, manifestPath, opts.LockPosture)
-	if lerr != nil {
-		return nil, lerr
+	//
+	// A session-keyed adapter does not know its target until it has looked the
+	// session up, and the lock is keyed on that path. So: look up, lock the
+	// target, look up AGAIN under the lock, and if the answer moved (another
+	// writer created the session or changed which manifest is newest meanwhile)
+	// release and retarget, at most maxRetargets times. One lock is held at a time
+	// (ADR-003: sequential, never nested). This narrows the race; it does not
+	// close it. Residuals, all around the same cross-midnight / replace window:
+	// two writers creating a BRAND-NEW session either side of local midnight,
+	// which neither lookup can see (the exposure the day-named layout always had;
+	// the duplicate-cleanup unit is its remedy); and a signed prior, whose rename
+	// arm moves the live manifest to its .bak BEFORE the replacement is written,
+	// so for that interval no live manifest exists at the target and a concurrent
+	// lookup sees none (follow-on signed-archive-replace-keeps-live-manifest-visible).
+	var release func() error
+	for attempt := 0; ; attempt++ {
+		archivePath, manifestPath = todayArchive, todayManifest
+		if keyed && cand != nil {
+			manifestPath = cand.manifestPath
+			archivePath = strings.TrimSuffix(manifestPath, manifestSuffix) + ".jsonl.zst"
+		}
+		if attempt == 0 && beforeLockHook != nil {
+			beforeLockHook()
+		}
+		var lerr error
+		release, lerr = lockManifest(opts.VaultRoot, manifestPath, opts.LockPosture)
+		if lerr != nil {
+			return nil, lerr
+		}
+		if !keyed {
+			break
+		}
+		again, ferr := findSessionManifest(transcriptsDir, opts.Adapter, opts.SessionID)
+		if ferr != nil {
+			if rerr := release(); rerr != nil {
+				return nil, fmt.Errorf("%w (and releasing the lock failed: %v)", ferr, rerr)
+			}
+			return nil, ferr
+		}
+		want := todayManifest
+		if again != nil {
+			want = again.manifestPath
+		}
+		if want == manifestPath {
+			cand = again
+			break
+		}
+		if rerr := release(); rerr != nil {
+			return nil, rerr
+		}
+		if attempt+1 >= maxRetargets {
+			return nil, fmt.Errorf("archive: session %q kept changing its archive path under concurrent writers; retry the capture", opts.SessionID)
+		}
+		cand = again
 	}
 	defer release()
+
+	// A stage or backup temp left by a crashed run is disposable. Remove a stale
+	// one for THIS target now, under the lock and before any early Skip, so a
+	// session that never changes again does not keep it. It is gitignored
+	// (*.new) and invisible to tidy either way.
+	if keyed {
+		removeIfPresent(archivePath + stageSuffix)
+		removeIfPresent(archivePath + bakCopySuffix)
+		removeIfPresent(manifestPath + bakCopySuffix)
+	}
 
 	// Idempotency check: same (session_id, adapter, source hash)?
 	//
@@ -248,6 +335,56 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 			}, nil
 		}
 		priorManifest = existing
+	}
+
+	// Which changed-source arm? Only a session-keyed adapter with a prior archive
+	// at this target chooses (everyone else keeps the original in-place rename
+	// arm below, untouched).
+	//
+	//   - supersetInPlace: the prior manifest is usable and the new source is a
+	//     PROVEN superset of the prior bytes: sha256(new[:prior.source_bytes]) ==
+	//     prior.source_sha256. The blob is replaced in place and no .bak is left,
+	//     because every prior byte is a prefix of the new blob. Never inferred
+	//     from "a rollout is append-only": a compaction rewrites the same file.
+	//   - backupArm: everything else (shrunk, rewritten or compacted source, a
+	//     negative or malformed prior, an unreadable prior manifest, a signed
+	//     prior). The new blob is STAGED and checked first, then the old pair is
+	//     preserved, then the staged blob is installed.
+	var supersetInPlace, backupArm, copyManifest bool
+	if keyed {
+		sigNow, sigNowErr := signatureExists(manifestPath)
+		if sigNowErr != nil {
+			return nil, fmt.Errorf("preserve prior signature: %w", sigNowErr)
+		}
+		_, manifestStatErr := os.Lstat(manifestPath)
+		if priorManifest != nil || sigNow || manifestStatErr == nil {
+			if priorManifest != nil && usablePrior(priorManifest) && !sigNow {
+				prefix := srcPrefix
+				if prefixLen != priorManifest.SourceBytes {
+					// The locked lookup named a different prior than the unlocked
+					// one; take the proof against the real one (a rare second pass).
+					full2, _, prefix2, perr := hashSourceProof(opts.Context, sourcePath, priorManifest.SourceBytes)
+					if perr != nil {
+						return nil, perr
+					}
+					if full2 != srcSum {
+						return nil, fmt.Errorf("source changed while archive was being created")
+					}
+					prefix = prefix2
+				}
+				if srcBytes >= priorManifest.SourceBytes && prefix == priorManifest.SourceSHA256 {
+					supersetInPlace = true
+				} else {
+					backupArm = true
+					copyManifest = true
+				}
+			} else {
+				backupArm = true
+				// An unsigned manifest that did not parse is copied under its
+				// content-derived name; a signed one is moved by the rename arm.
+				copyManifest = !sigNow && manifestStatErr == nil
+			}
+		}
 	}
 
 	// Resolve the blob ceiling. Mirrors the CreateOptions.Sign idiom: an unset
@@ -276,21 +413,36 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 	// re-compresses (idempotent, atomic rename), .bak's the OLD manifest, and
 	// writes the NEW one. compressFile stays inside the manifest lock taken
 	// above, so concurrency behaviour is unchanged.
-	compressedBytes, err := compressFileContext(opts.Context, opts.VaultRoot, sourcePath, archivePath, ceiling)
-	if err != nil {
-		return nil, err
-	}
-	// Best-effort stability check: compare a second source hash before committing
-	// the manifest so a file changed during compression is not certified by the
-	// earlier hash. This is not an atomic snapshot or semantic-completeness proof.
-	stableSum, _, err := HashSource(opts.Context, sourcePath)
-	if err != nil {
-		return nil, fmt.Errorf("stability check source: %w", err)
-	}
-	if stableSum != srcSum {
-		return nil, fmt.Errorf("source changed while archive was being created")
-	}
+	var compressedBytes int64
+	var bakBlobPath, copiedManifestBak string
+	if backupArm {
+		// STAGE FIRST, PRESERVE SECOND, INSTALL THIRD (ADR-001 amendment). Nothing
+		// in the vault changes until the new output has passed every check that can
+		// refuse it, so an over-ceiling or unstable non-superset leaves the tree
+		// byte-for-byte as it was.
+		compressedBytes, bakBlobPath, copiedManifestBak, err = installWithBackup(opts, sourcePath, srcSum, ceiling,
+			archivePath, manifestPath, priorManifest, copyManifest)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		var cerr error
+		compressedBytes, cerr = compressFileContext(opts.Context, opts.VaultRoot, sourcePath, archivePath, ceiling)
+		if cerr != nil {
+			return nil, cerr
+		}
+		// Best-effort stability check: compare a second source hash before committing
+		// the manifest so a file changed during compression is not certified by the
+		// earlier hash. This is not an atomic snapshot or semantic-completeness proof.
+		stableSum, _, err := HashSource(opts.Context, sourcePath)
+		if err != nil {
+			return nil, fmt.Errorf("stability check source: %w", err)
+		}
+		if stableSum != srcSum {
+			return nil, fmt.Errorf("source changed while archive was being created")
+		}
 
+	}
 	// The new blob is durably in place and the source changed: NOW preserve the
 	// prior manifest as a .bak before overwriting it. See ADR-001 (idempotency
 	// section).
@@ -333,7 +485,11 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 	if sigErr != nil {
 		return nil, fmt.Errorf("preserve prior signature: %w", sigErr)
 	}
-	if priorManifest != nil || sigLive {
+	// A superset replace leaves no .bak (every prior byte is a prefix of the new
+	// blob), and a backup-arm run that already copied the prior manifest to its
+	// .bak has nothing left to move. Everything else takes the rename arm exactly
+	// as before.
+	if (priorManifest != nil || sigLive) && !supersetInPlace && copiedManifestBak == "" {
 		// The raw rename stays HERE, in Create, where the source-audit baseline
 		// attributes it; renameForBackupHook is nil outside tests.
 		renameBackup := func(src, dst string) error {
@@ -349,7 +505,7 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 		}
 		switch {
 		case priorManifest != nil:
-			bakPath = fmt.Sprintf("%s.%s.bak", manifestPath, shortHash(priorManifest.SourceSHA256))
+			bakPath = manifestBackupPath(manifestPath, priorManifest, keyed)
 		case manifestPresent: // present but unreadable or malformed
 			bakPath = fmt.Sprintf("%s.%s.bak", manifestPath, rawFileTag(manifestPath, fmt.Sprintf("unreadable-%d", opts.Now.Unix())))
 		default: // a signature with no manifest at all
@@ -392,6 +548,14 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 
 	hostname, _ := os.Hostname()
 
+	// A session-keyed replace carries the prior back-link forward when the caller
+	// supplies none (a non-empty caller value wins), so a crash between the
+	// manifest write and the receipt does not strand the note.
+	carriedNote := opts.VaultRelSessionNote
+	if keyed && carriedNote == "" && priorManifest != nil {
+		carriedNote = priorManifest.VaultRelSessionNote
+	}
+
 	m := &Manifest{
 		SchemaVersion:       ManifestSchemaVersion,
 		Adapter:             opts.Adapter,
@@ -404,7 +568,7 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 		CompressedBytes:     compressedBytes,
 		GitHead:             gitHead(opts.SourceCWD),
 		ProjectSlug:         opts.ProjectSlug,
-		VaultRelSessionNote: opts.VaultRelSessionNote,
+		VaultRelSessionNote: carriedNote,
 		CapturedAt:          opts.Now.UTC().Format(time.RFC3339),
 		CapturedByHostname:  hostname,
 		VPVersion:           opts.VPVersion,
@@ -418,6 +582,10 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 		// the error must say exactly where everything is.
 		if manifestBackedUp || sigBakPath != "" {
 			err = fmt.Errorf("%w; %s", err, postBackupState(archivePath, manifestPath, bakPath, sigBakPath, manifestBackedUp))
+		} else if backupArm {
+			err = fmt.Errorf("%w; the new archive %s is installed; the previous blob is preserved at %q and the previous manifest at %q "+
+				"(an empty name means there was nothing to preserve); the live manifest at %s still describes the previous archive until the capture is retried",
+				err, archivePath, bakBlobPath, copiedManifestBak, manifestPath)
 		}
 		return nil, err
 	}
@@ -432,9 +600,10 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 	// above, and used to return BEFORE the stamp, leaving a written manifest
 	// unstamped. It is stamped now, because the write stamped it.
 	return &CreateResult{
-		ManifestPath: manifestPath,
-		ArchivePath:  archivePath,
-		Manifest:     m,
+		ManifestPath:    manifestPath,
+		ArchivePath:     archivePath,
+		Manifest:        m,
+		NoBlobPreserved: backupArm && bakBlobPath == "",
 	}, nil
 }
 
@@ -486,37 +655,8 @@ func inspectWithin(ctx context.Context, a Adapter, sourcePath string) (int, stri
 // HashSource computes the SHA256 and byte size of a regular source file while
 // checking ctx between reads. The digest is over the exact source bytes.
 func HashSource(ctx context.Context, path string) (string, int64, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return "", 0, fmt.Errorf("open source: %w", err)
-	}
-	defer f.Close()
-	h := sha256.New()
-	buf := make([]byte, 128*1024)
-	var n int64
-	for {
-		if err := ctx.Err(); err != nil {
-			return "", n, err
-		}
-		read, rerr := f.Read(buf)
-		if read > 0 {
-			written, werr := h.Write(buf[:read])
-			n += int64(written)
-			if werr != nil {
-				return "", n, fmt.Errorf("hash source: %w", werr)
-			}
-		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			return "", n, fmt.Errorf("hash source: %w", rerr)
-		}
-	}
-	return hex.EncodeToString(h.Sum(nil)), n, nil
+	full, n, _, err := hashSourceProof(ctx, path, -1)
+	return full, n, err
 }
 
 // DefaultMaxArchiveBytes is the ceiling on a single compressed transcript
@@ -712,4 +852,101 @@ func rawFileTag(path, fallback string) string {
 	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])[:12]
+}
+
+// installWithBackup is the changed-source arm for a session-keyed adapter whose
+// new source is not a proven superset of the prior archive (see Create). It runs
+// under the target manifest's lock and in this order:
+//
+//  1. STAGE the new compressed blob in a disposable <blob>.stage.new, enforcing
+//     the size ceiling while streaming, then the best-effort stability re-hash.
+//     Any failure removes the stage and returns with the vault untouched. An
+//     over-ceiling refusal never creates the stage at all.
+//  2. PRESERVE the live blob under a name derived from the sha256 of its own
+//     bytes (preserveBlob), hashed while it streams, so every .bak names bytes
+//     that exist.
+//  3. PRESERVE the manifest: a COPY of its bytes to a content-named .bak, leaving the
+//     live manifest in place so there is never a moment with no live manifest.
+//     (A signed or unreadable prior is moved by Create's existing rename arm
+//     after the install instead; copyManifest is false for it.)
+//  4. INSTALL the staged blob over the live blob with one atomic rename.
+//
+// Create then writes the new manifest over the live one. The stage is removed on
+// every return path until step 4 consumes it.
+//
+// ORPHAN MANIFEST: when the live blob is already absent there is no blob to
+// preserve (bakBlob is ""), and only the manifest is backed up. That is NOT a
+// complete prior-pair backup and Create reports it as such
+// (CreateResult.NoBlobPreserved); the missing bytes were already gone.
+//
+// In a crash state the manifest .bak and the blob .bak (each named by the sha256
+// of its own file's bytes) may not pair by name.
+// No bytes are lost: each overwritten file was copied under a name derived from
+// its own content before it was overwritten.
+func installWithBackup(opts CreateOptions, sourcePath, srcSum string, ceiling int64,
+	archivePath, manifestPath string, prior *Manifest, copyManifest bool) (compressed int64, bakBlob, bakManifest string, err error) {
+	stage := archivePath + stageSuffix
+	consumed := false
+	defer func() {
+		if !consumed {
+			removeIfPresent(stage)
+		}
+	}()
+
+	compressed, err = compressFileContext(opts.Context, opts.VaultRoot, sourcePath, stage, ceiling)
+	if err != nil {
+		return 0, "", "", err
+	}
+	if afterStageStableHook != nil {
+		afterStageStableHook()
+	}
+	stableSum, _, err := HashSource(opts.Context, sourcePath)
+	if err != nil {
+		return 0, "", "", fmt.Errorf("stability check source: %w", err)
+	}
+	if stableSum != srcSum {
+		return 0, "", "", fmt.Errorf("source changed while archive was being created")
+	}
+	if afterStageHook != nil {
+		if herr := afterStageHook(); herr != nil {
+			return 0, "", "", herr
+		}
+	}
+
+	bakBlob, err = preserveBlob(opts.Context, opts.VaultRoot, archivePath)
+	if err != nil {
+		return 0, "", "", err
+	}
+	if afterBlobPreservedHook != nil {
+		if herr := afterBlobPreservedHook(); herr != nil {
+			return 0, "", "", herr
+		}
+	}
+
+	if copyManifest {
+		// Named by the sha256 of the manifest file's OWN bytes (the blob rule): a
+		// source version seen twice (A, B, A, C) has two different manifests with
+		// the same source_sha256, and a name derived from that sha would overwrite
+		// the first backup with the second. preserveFile never overwrites.
+		bakManifest, err = preserveFile(opts.Context, opts.VaultRoot, manifestPath, "manifest")
+		if err != nil {
+			return 0, "", "", err
+		}
+		if afterManifestCopyHook != nil {
+			if herr := afterManifestCopyHook(); herr != nil {
+				return 0, "", "", herr
+			}
+		}
+	}
+
+	if err := vaultfs.RenameNoLock(stage, archivePath); err != nil {
+		return 0, "", "", fmt.Errorf("install staged archive: %w", err)
+	}
+	consumed = true
+	if afterInstallHook != nil {
+		if herr := afterInstallHook(); herr != nil {
+			return 0, "", "", herr
+		}
+	}
+	return compressed, bakBlob, bakManifest, nil
 }
