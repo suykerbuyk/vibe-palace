@@ -1183,3 +1183,79 @@ Bulk operations that mint one sidecar per file (the real generator of the 174,90
 should hold one coarse lock or sweep at end of run; a `vp check` row for
 `.vp-locks` population; named-path and model-cache lock directories (the scope
 limit above still holds and must not inherit this amendment's quiescence argument).
+
+## Amendment 2026-12-17 — a session exit commits what it wrote, through a detached child
+
+### Why
+
+A wrap runs `vp vault tidy` while the session is still alive; the SessionEnd
+hooks of the panes the operator then exits write their own transcript archives
+and re-point `archive:` on their session notes AFTER that tidy. The vault reads
+"would sweep" for the artifacts the exit itself produced. A SessionEnd hook
+cannot commit them itself: it has no deadline of its own (Claude's is 30 s,
+Codex's is 3 s), and a git child killed mid-`add` leaves `.git/index.lock` or a
+half-staged index.
+
+### What the hooks do, and what they do not
+
+**Neither hook runs git, takes the vault root lock, or waits on a lock.** Each
+collects the vault-relative paths it wrote (`hook.OwnedSet`, armed before its
+first write and appended as each writer succeeds, independent of whether the
+archive succeeded) and hands them to the detached `vp drain archives` child as
+repeated `--owned` flags (`--commit-only` when no ingest is wanted). The child
+has no hook deadline and calls `storage.CommitOwnedCaptureArtifacts`, which
+commits exactly those paths, LOCALLY, through the unchanged seated path
+(`CommitAndPushPaths`: git_enabled gate, the blocking vault root lock,
+pending-departure guard, pathspec commit, hostname stamp). It never pushes; the
+next harvest, tidy or sync does. The commit runs before the child's config load
+and ingest, so neither an unloadable project config nor an excluded transcript
+tier can skip it. The ADR's lock order is unchanged: the hook holds no per-path
+lock when it exits, and the child takes the root key with no per-path lock held.
+Concurrent children queue on the blocking root lock; a later one finds its
+paths already committed and does nothing.
+
+What counts as a capture artifact is `sweepRules`/`classifyDirty` and nothing
+else: the owned list is validated against that same classifier (a path that is
+absolute, escapes the vault, is not clean, or is not a sweepable artifact is
+dropped), and the scoped status (`git --literal-pathspecs status … -- <owned>`)
+never sees anyone else's dirt. The project `.surface` stamp is owned only when
+the run changed it (compared against a snapshot taken before the first write; a
+read that cannot prove "unchanged" does not claim it).
+
+### The departed-project check now runs BEFORE staging
+
+`refuseDepartedInCommit` used to run inside the path commit, AFTER
+`stageAndCommitLocked` had staged the paths; a refusal then rewrote the index to
+put it back. The shared staging path now runs `refuseDepartedBeforeStaging`
+first: the tracked-change form (`git diff HEAD`) plus an untracked listing
+(`git ls-files --others --exclude-standard`), because a new transcript pair or
+note is untracked until it is staged and `git diff HEAD` does not list it. A
+refused commit leaves the index byte-for-byte as it was. This covers every
+caller of the shared path (tidy, harvest, `vp vault commit`, this commit).
+`refuseDepartedInCommit` stays as the backstop inside the commit.
+
+### Documented limitations (accepted; not closed in code)
+
+1. **Same-path worktree race.** The commit takes WORKTREE bytes for each named
+   path (that is what a pathspec commit means), and ordinary per-path writers do
+   not take the root key. If another writer edits the same owned path between
+   our write and the commit, its bytes ride our commit. Paths outside the owned
+   list are never staged or committed and other writers' staged entries stay
+   staged. Exact byte ownership is not claimed.
+2. **Delete/rename between the scan and the commit.** Entries whose scoped
+   status shows a deletion or rename are skipped, but that status is read
+   BEFORE the commit takes the root lock. A tracked owned path deleted or
+   renamed after the scan is staged as a deletion and committed: it is the same
+   owned path, not a foreign one. There is no locked recheck;
+   `TestCommitOwnedCaptureArtifacts_DeleteAfterScanIsCommittedAsOwnedDeletion`
+   pins the behavior.
+3. **Vault move or departure between launch and child.** The child acts only on
+   the vault root captured in its argv and never resolves a new binding. A
+   recorded departure is refused by the commit path (before staging, see above);
+   a root that no longer exists is one logged failure and exit 0; a path that was
+   deleted or renamed is skipped. A move operation is responsible for committing
+   whatever it moves; the child never follows it.
+4. **A brief dirty window.** The artifacts are dirty from the hook's last write
+   until the child's commit lands (seconds). A failed launch, a busy or wedged
+   lock, a foreign merge/rebase in progress, or `git_enabled = false` leaves
+   them for the next tidy.

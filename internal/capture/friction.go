@@ -24,14 +24,16 @@ type WeeklyMetric struct {
 // ScoreUnscoredNotesFromTranscript fills friction on wrap notes of one host
 // session that were never scored. Empty / whitespace-only transcripts are a
 // no-op (never a measured zero invented from absence). Auto-capture stubs are
-// skipped by the storage writer — they are not an interaction record.
-func ScoreUnscoredNotesFromTranscript(vault *storage.Vault, project, archiveSessionID, transcript string) (int, error) {
+// skipped by the storage writer — they are not an interaction record. It
+// returns the vault-relative path of every note it rewrote, so a caller that
+// commits what it wrote names exactly those.
+func ScoreUnscoredNotesFromTranscript(vault *storage.Vault, project, archiveSessionID, transcript string) ([]string, error) {
 	if strings.TrimSpace(transcript) == "" {
-		return 0, nil
+		return nil, nil
 	}
 	b, err := AnalyzeFrictionBreakdown(transcript)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	return vault.ScoreUnscoredNotes(project, archiveSessionID, b.Total(), b)
 }

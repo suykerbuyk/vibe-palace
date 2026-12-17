@@ -175,7 +175,7 @@ func TestDrainArchivesStopsThroughTheFreeSpaceSeam(t *testing.T) {
 	stubIngestFreeSpace(t, fake)
 
 	var errOut bytes.Buffer
-	if code := runDrainArchives(context.Background(), vault, "p", m.SourceSHA256, &errOut); code != cli.ExitOK {
+	if code := runDrainArchives(context.Background(), vault, "p", m.SourceSHA256, drainCommit{}, &errOut); code != cli.ExitOK {
 		t.Fatalf("exit %d, want ExitOK (the drain always exits 0): %s", code, errOut.String())
 	}
 	if fake.Calls() == 0 {

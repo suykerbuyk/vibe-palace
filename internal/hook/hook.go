@@ -334,6 +334,27 @@ func Run(ctx context.Context, payload Payload, opts RunOptions) (*Result, error)
 	// was DEDUPED (Skipped): CreateResult.ManifestPath names the written OR
 	// pre-existing manifest, and a re-run must still be able to link.
 	var archiveManifestPath string
+
+	// OWNED SET + HAND-OFF (SessionEnd only: Stop is per-turn and PreCompact is
+	// mid-session, neither commits). Armed HERE, before the first capture write
+	// and independent of whether the archive succeeds, so a failed archive that
+	// is followed by a friction score or a session note still hands those off.
+	// owned collects the paths each writer below leaves on disk; the one
+	// deferred finish launches the detached `vp drain archives` child that
+	// commits exactly them (storage.CommitOwnedCaptureArtifacts). The hook runs
+	// no git, takes no vault lock and cannot be killed mid-index. A launch
+	// failure is one Warn and the dirt is left for the next tidy.
+	var (
+		owned      *OwnedSet
+		archiveOK  bool
+		spawnFirst string
+	)
+	if payload.HookEventName == "SessionEnd" {
+		owned = NewOwnedSet(opts.VaultRoot, opts.ProjectSlug)
+		defer func() {
+			LaunchCaptureFollowUp(opts.Launch, opts.VaultRoot, opts.ProjectSlug, spawnFirst, archiveOK, owned)
+		}()
+	}
 	if payload.HookEventName == "SessionEnd" || payload.HookEventName == "PreCompact" {
 		// LockNonBlocking is NOT optional here. archive.Create serializes its
 		// manifest read-modify-write on a bare LOCK_EX with no timeout (ADR-003),
@@ -361,6 +382,9 @@ func Run(ctx context.Context, payload Payload, opts RunOptions) (*Result, error)
 			res.ArchivePath = archiveResult.ArchivePath
 			res.ArchiveSkipped = archiveResult.Skipped
 			archiveManifestPath = archiveResult.ManifestPath
+			owned.AddAbs(archiveResult.ManifestPath)
+			owned.AddAbs(archiveResult.ArchivePath)
+			owned.AddIfExists(archiveResult.ManifestPath + ".sig")
 
 			// HOOK LAST-STEP INGESTER SPAWN (ADR-014 decision 7; this child's
 			// Scope 1). Registered as a DEFER here, inside the archive success
@@ -377,11 +401,19 @@ func Run(ctx context.Context, payload Payload, opts RunOptions) (*Result, error)
 			// written archive AND on a deduped/Skipped one), a HASH never a path,
 			// so a ledger this trigger creates leaves its own archive out of the
 			// baseline set. A launch failure is a vp.log warning, never an error.
-			if opts.Launch != nil && archiveResult.Manifest != nil {
+			//
+			// SessionEnd registers no defer of its own here: its single finish (armed
+			// above, before the archive) launches the same child, with the owned list,
+			// after every later write. PreCompact keeps the plain launch.
+			if archiveResult.Manifest != nil {
 				first := archiveResult.Manifest.SourceSHA256
-				defer func() {
-					LaunchArchiveIngester(opts.Launch, opts.VaultRoot, opts.ProjectSlug, first)
-				}()
+				if payload.HookEventName == "SessionEnd" {
+					archiveOK, spawnFirst = true, first
+				} else if opts.Launch != nil {
+					defer func() {
+						LaunchArchiveIngester(opts.Launch, opts.VaultRoot, opts.ProjectSlug, first, nil, false)
+					}()
+				}
 			}
 		}
 	}
@@ -512,6 +544,9 @@ func Run(ctx context.Context, payload Payload, opts RunOptions) (*Result, error)
 				slog.Warn("hook: archive manifest back-link failed; transcript is reachable from the note but not the reverse (non-fatal)",
 					"err", err, "manifest", archiveManifestPath, "note_path", link.Canonical.NotePath)
 			}
+			for _, ref := range link.Updated {
+				owned.AddRel(ref.NotePath)
+			}
 			res.LinkedNotes = len(link.Updated)
 			slog.Info("hook: linked session notes to transcript",
 				"updated", len(link.Updated), "canonical", link.Canonical.NotePath, "archive", archiveRel)
@@ -535,11 +570,19 @@ func Run(ctx context.Context, payload Payload, opts RunOptions) (*Result, error)
 			slog.Debug("hook: skipping friction backfill (no transcript path)")
 		} else if data, rerr := os.ReadFile(payload.TranscriptPath); rerr != nil {
 			slog.Warn("hook: could not read transcript for friction backfill (non-fatal)", "err", rerr)
-		} else if n, serr := capture.ScoreUnscoredNotesFromTranscript(vault, opts.ProjectSlug, payload.SessionID, string(data)); serr != nil {
+		} else if scored, serr := capture.ScoreUnscoredNotesFromTranscript(vault, opts.ProjectSlug, payload.SessionID, string(data)); serr != nil {
 			slog.Warn("hook: friction backfill failed (non-fatal)", "err", serr)
-		} else if n > 0 {
-			res.FrictionScored = n
-			slog.Info("hook: scored friction from complete transcript", "updated", n)
+			// A partial run may already have rewritten notes; whatever path it
+			// returned alongside the error is still this run's write.
+			for _, rel := range scored {
+				owned.AddRel(rel)
+			}
+		} else if len(scored) > 0 {
+			for _, rel := range scored {
+				owned.AddRel(rel)
+			}
+			res.FrictionScored = len(scored)
+			slog.Info("hook: scored friction from complete transcript", "updated", len(scored))
 		}
 	}
 
@@ -606,6 +649,7 @@ func Run(ctx context.Context, payload Payload, opts RunOptions) (*Result, error)
 		return res, nil
 	}
 
+	owned.AddRel(sessionResult.NotePath)
 	res.SessionNoteID = sessionResult.SessionID
 	res.Failures = sessionResult.Failures
 

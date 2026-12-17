@@ -4,6 +4,7 @@
 package storage
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -191,5 +192,40 @@ func TestDepartedWrite_RealMovedToDeleteThenRefuseThenRevert(t *testing.T) {
 	}
 	if _, err := CommitAndPushPaths(f.Dir, "after revert", []string{"Projects/p/after-revert.md"}, false); err != nil {
 		t.Fatalf("a commit after the revert was refused: %v", err)
+	}
+}
+
+// The departed-project check runs BEFORE staging, and it sees UNTRACKED files
+// (a new transcript pair or note is untracked until it is staged; `git diff
+// HEAD` does not list it). A refused commit therefore never touches the index:
+// the index file is byte-identical to what it was.
+func TestDepartedCommitRefusesBeforeStaging_IndexUntouched(t *testing.T) {
+	dir := departedFixture(t)
+	head := gitRun(t, dir, "rev-parse", "HEAD")
+	writeFile(t, dir, "Projects/p/transcripts/2026-12-17-s.manifest.json", "{}\n") // untracked
+	writeFile(t, dir, "Projects/keep/ok.md", "fine\n")
+	indexPath := filepath.Join(dir, ".git", "index")
+	before, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, paths := range [][]string{
+		{"Projects/p/transcripts/2026-12-17-s.manifest.json"},
+		{"Projects/p"},
+		{"Projects/keep/ok.md", "Projects/p/transcripts/2026-12-17-s.manifest.json"},
+	} {
+		if _, err := CommitAndPushPaths(dir, "stale host", paths, false); !errors.Is(err, vaultfs.ErrDepartedProject) {
+			t.Fatalf("paths %v: err = %v, want ErrDepartedProject", paths, err)
+		}
+		after, err := os.ReadFile(indexPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Fatalf("paths %v: the refusal changed the index bytes", paths)
+		}
+		if gitRun(t, dir, "rev-parse", "HEAD") != head {
+			t.Fatalf("paths %v: a commit was made", paths)
+		}
 	}
 }

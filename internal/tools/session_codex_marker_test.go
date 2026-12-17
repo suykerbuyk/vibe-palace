@@ -145,7 +145,7 @@ func TestCodexReceiptBackLinksAHandlerWrittenNote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := capture.WriteCodexArchiveReceipt(vault, "test-proj", "thr_a5", created.ManifestPath); err != nil {
+	if _, _, err := capture.WriteCodexArchiveReceipt(vault, "test-proj", "thr_a5", created.ManifestPath); err != nil {
 		t.Fatal(err)
 	}
 	manifest, err := archive.ReadManifest(created.ManifestPath)

@@ -511,8 +511,8 @@ func TestScoreUnscoredNotesFromTranscript_WrapNotStub(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScoreUnscoredNotesFromTranscript: %v", err)
 	}
-	if n != 1 {
-		t.Fatalf("updated %d notes, want 1 (wrap only)", n)
+	if len(n) != 1 || !strings.HasPrefix(n[0], "Projects/p/sessions/") || !strings.HasSuffix(n[0], ".md") {
+		t.Fatalf("updated %v, want exactly one vault-relative wrap note path", n)
 	}
 
 	notes, _, err := vault.ListSessions("p", "", "", 0)
@@ -548,8 +548,8 @@ func TestScoreUnscoredNotesFromTranscript_WrapNotStub(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second ScoreUnscoredNotesFromTranscript: %v", err)
 	}
-	if n2 != 0 {
-		t.Fatalf("second pass updated %d, want 0 (idempotent)", n2)
+	if len(n2) != 0 {
+		t.Fatalf("second pass updated %v, want none (idempotent)", n2)
 	}
 }
 
@@ -572,8 +572,8 @@ func TestScoreUnscoredNotesFromTranscript_HookIdentitySkipSurvivesRetag(t *testi
 	if err != nil {
 		t.Fatalf("ScoreUnscoredNotesFromTranscript: %v", err)
 	}
-	if n != 1 {
-		t.Fatalf("updated %d, want 1 (wrap only; hook identity skip)", n)
+	if len(n) != 1 {
+		t.Fatalf("updated %v, want 1 (wrap only; hook identity skip)", n)
 	}
 }
 
@@ -590,8 +590,8 @@ func TestScoreUnscoredNotesFromTranscript_EmptyIsNoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("empty transcript: %v", err)
 	}
-	if n != 0 {
-		t.Fatalf("empty transcript updated %d, want 0", n)
+	if len(n) != 0 {
+		t.Fatalf("empty transcript updated %v, want none", n)
 	}
 	notes, _, err := vault.ListSessions("p", "", "", 0)
 	if err != nil {

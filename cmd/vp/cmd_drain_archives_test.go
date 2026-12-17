@@ -57,7 +57,7 @@ func TestDrainArchivesResolvesNothing(t *testing.T) {
 	t.Chdir(filepath.Join(vault, "Projects", "p"))
 	for _, c := range [][3]string{{vault, "", ""}, {"", "p", ""}, {"relative/vault", "p", ""}, {vault, "../Bad", ""}} {
 		var errOut bytes.Buffer
-		if code := runDrainArchives(context.Background(), c[0], c[1], c[2], &errOut); code != cli.ExitOK {
+		if code := runDrainArchives(context.Background(), c[0], c[1], c[2], drainCommit{}, &errOut); code != cli.ExitOK {
 			t.Fatalf("%v: exit %d", c, code)
 		}
 		if n := strings.Count(strings.TrimSpace(errOut.String()), "\n"); n != 0 || errOut.Len() == 0 {
@@ -81,7 +81,7 @@ func TestDrainArchivesIngestsTheTriggersArchive(t *testing.T) {
 	drainArchiveOf(t, vault, "p", "Old", time.Date(2026, 5, 10, 2, 0, 0, 0, time.UTC))
 	m := drainArchiveOf(t, vault, "p", "S", time.Date(2026, 5, 13, 2, 0, 0, 0, time.UTC))
 	var errOut bytes.Buffer
-	if code := runDrainArchives(context.Background(), vault, "p", m.SourceSHA256, &errOut); code != cli.ExitOK {
+	if code := runDrainArchives(context.Background(), vault, "p", m.SourceSHA256, drainCommit{}, &errOut); code != cli.ExitOK {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
 	l := drainLedger(t, vault, "p")
@@ -106,7 +106,7 @@ func TestDrainArchivesIgnoresAPathAsFirst(t *testing.T) {
 	stubVaultEmbedder(t, embedder.NewMock(384))
 	m := drainArchiveOf(t, vault, "p", "S", time.Date(2026, 5, 13, 2, 0, 0, 0, time.UTC))
 	var errOut bytes.Buffer
-	runDrainArchives(context.Background(), vault, "p", "Projects/p/transcripts/2026-05-13-S.jsonl.zst", &errOut)
+	runDrainArchives(context.Background(), vault, "p", "Projects/p/transcripts/2026-05-13-S.jsonl.zst", drainCommit{}, &errOut)
 	if !drainLedger(t, vault, "p").InBaseline(m.SourceSHA256) {
 		t.Fatal("a path given as --first kept the archive out of the baseline")
 	}
@@ -123,7 +123,7 @@ func TestDrainArchivesLoadsNoModelWithNothingToEmbed(t *testing.T) {
 	constructed := stubVaultEmbedder(t, embedder.NewMock(384))
 	drainArchiveOf(t, vault, "p", "Old", time.Date(2026, 5, 10, 2, 0, 0, 0, time.UTC))
 	var errOut bytes.Buffer
-	runDrainArchives(context.Background(), vault, "p", "", &errOut)
+	runDrainArchives(context.Background(), vault, "p", "", drainCommit{}, &errOut)
 	if *constructed != 0 {
 		t.Fatalf("embedder constructed %d times with nothing to embed", *constructed)
 	}

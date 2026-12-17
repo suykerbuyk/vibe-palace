@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -90,7 +91,7 @@ func TestWriteCodexArchiveReceiptUsesCanonicalLinkerInsteadOfStubPath(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := WriteCodexArchiveReceipt(v, "test-proj", "thr_receipt", created.ManifestPath)
+	receipt, _, err := WriteCodexArchiveReceipt(v, "test-proj", "thr_receipt", created.ManifestPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +114,7 @@ func TestWriteCodexArchiveReceiptUsesReturnedManifestPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref, err := WriteCodexArchiveReceipt(v, "test-proj", "thr_manifest", created.ManifestPath)
+	ref, _, err := WriteCodexArchiveReceipt(v, "test-proj", "thr_manifest", created.ManifestPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +163,7 @@ func TestCodexReceiptBackLinksItselfWhenItIsTheOnlyNote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	receipt, err := WriteCodexArchiveReceipt(v, "test-proj", "thr_only", created.ManifestPath)
+	receipt, _, err := WriteCodexArchiveReceipt(v, "test-proj", "thr_only", created.ManifestPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +217,7 @@ func TestWriteCodexArchiveReceiptUsesAutoCaptureWithoutEnrichmentOrSummaryQueue(
 	if err != nil {
 		t.Fatal(err)
 	}
-	ref, err := WriteCodexArchiveReceipt(v, "test-proj", "thr_receipt_only", created.ManifestPath)
+	ref, _, err := WriteCodexArchiveReceipt(v, "test-proj", "thr_receipt_only", created.ManifestPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1018,4 +1019,36 @@ func TestParseIteration(t *testing.T) {
 			t.Errorf("ParseIteration(%q) = %d, want %d", tt.id, got, tt.want)
 		}
 	}
+}
+
+// C1-B2: the link step re-points OTHER notes of the session at the archive, and
+// the receipt writer reports their vault-relative paths so a caller that commits
+// what it wrote can name them.
+func TestWriteCodexArchiveReceiptReportsTheNotesItRepointed(t *testing.T) {
+	v := testVault(t)
+	wrap, err := v.WriteSessionRef("test-proj", storage.SessionMeta{Date: "2026-10-30", ArchiveSessionID: "thr_repoint", Host: storage.HostCodex, HostSource: storage.HostSourceDerived, Tag: "implementation", Summary: "wrap"}, "wrap note")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(t.TempDir(), "codex.jsonl")
+	if err := os.WriteFile(source, []byte("raw transcript\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	created, err := archive.Create(archive.CreateOptions{Adapter: archive.CodexRawAdapterName, SessionID: "thr_repoint", SourcePath: source, VaultRoot: v.Root, ProjectSlug: "test-proj", LockPosture: archive.LockNonBlocking})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, repointed, err := WriteCodexArchiveReceipt(v, "test-proj", "thr_repoint", created.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(repointed, wrap.NotePath) {
+		t.Fatalf("repointed = %v, want it to include the wrap note %s", repointed, wrap.NotePath)
+	}
+	for _, rel := range repointed {
+		if filepath.IsAbs(rel) || !strings.HasPrefix(rel, "Projects/test-proj/sessions/") {
+			t.Errorf("repointed %q is not a vault-relative session note path", rel)
+		}
+	}
+	_ = receipt
 }

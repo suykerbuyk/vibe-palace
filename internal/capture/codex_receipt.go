@@ -21,9 +21,14 @@ const codexReceiptBody = "Codex supplied a transcript file at a SessionEnd event
 // WriteCodexArchiveReceipt writes only a deterministic auto-capture receipt and
 // closes the archive links. It intentionally does not enter WriteSession's
 // enrichment, friction, or summary-queue pipeline.
-func WriteCodexArchiveReceipt(vault *storage.Vault, project, sessionID, manifestPath string) (storage.SessionRef, error) {
+//
+// The second return is the vault-relative path of every OTHER session note the
+// link step re-pointed at this archive (links.Updated). It is returned beside a
+// partial error too: a note that was rewritten before the failure is still a
+// write the caller made, and a caller that commits what it wrote must name it.
+func WriteCodexArchiveReceipt(vault *storage.Vault, project, sessionID, manifestPath string) (storage.SessionRef, []string, error) {
 	if vault == nil || project == "" || sessionID == "" || manifestPath == "" {
-		return storage.SessionRef{}, fmt.Errorf("Codex archive receipt requires vault, project, session id and manifest path")
+		return storage.SessionRef{}, nil, fmt.Errorf("Codex archive receipt requires vault, project, session id and manifest path")
 	}
 	archiveRel := archive.VaultRelPath(vault.Root, manifestPath)
 	now := time.Now()
@@ -38,11 +43,15 @@ func WriteCodexArchiveReceipt(vault *storage.Vault, project, sessionID, manifest
 	body := codexReceiptBody
 	ref, _, err := vault.TryUpsertSessionByKey(project, meta.SessionKey, meta, body, mergeCaptureMeta)
 	if err != nil {
-		return storage.SessionRef{}, err
+		return storage.SessionRef{}, nil, err
 	}
 	links, err := vault.TryLinkArchiveToSessions(project, sessionID, archiveRel)
+	repointed := make([]string, 0, len(links.Updated))
+	for _, u := range links.Updated {
+		repointed = append(repointed, u.NotePath)
+	}
 	if err != nil {
-		return ref, err
+		return ref, repointed, err
 	}
 	// Back-link the manifest at whatever TryLinkArchiveToSessions chose as
 	// canonical — INCLUDING this receipt, when it is the session's only note.
@@ -68,8 +77,8 @@ func WriteCodexArchiveReceipt(vault *storage.Vault, project, sessionID, manifest
 	// one of each is what produced the task above.
 	if links.Found {
 		if err := archive.TryLinkSessionNote(vault.Root, manifestPath, links.Canonical.NotePath); err != nil {
-			return ref, err
+			return ref, repointed, err
 		}
 	}
-	return ref, nil
+	return ref, repointed, nil
 }

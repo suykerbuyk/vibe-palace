@@ -513,6 +513,24 @@ func scanPorcelain(vaultPath string, timeout time.Duration) (string, error) {
 	return string(out), nil
 }
 
+// scanPorcelainPaths is scanPorcelain scoped to paths: the same `-z -uall`
+// status, asked only about the named paths, which git is told to read
+// LITERALLY (a name with `*` or `[` matches only itself). Nothing outside the
+// pathspec is ever seen, which is what keeps another writer's dirt out of a
+// caller that commits only what it wrote.
+func scanPorcelainPaths(vaultPath string, timeout time.Duration, paths []string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	args := append([]string{"-C", vaultPath, "--literal-pathspecs", "status", "--porcelain", "-z", "-uall", "--"}, paths...)
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = SafeGitEnv("GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git status: %w", err)
+	}
+	return string(out), nil
+}
+
 // TidyScan runs the scan→parse→classify half of tidy and returns a TidyResult
 // with Swept/Reported populated and Committed=false. It NEVER commits and NEVER
 // probes remotes — it is the read-only classification path shared with

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -203,13 +204,37 @@ func TestSessionEndLaunchesTheArchiveIngester(t *testing.T) {
 		t.Fatalf("archive entries = %d, want 1", len(entries))
 	}
 	want := []string{"drain", "archives", "--vault-root", root, "--project", "demo", "--first", entries[0].Manifest.SourceSHA256}
-	if len(launcher.args) != len(want) {
-		t.Fatalf("ingester args = %v, want %v", launcher.args, want)
+	if len(launcher.args) < len(want) {
+		t.Fatalf("ingester args = %v, want prefix %v", launcher.args, want)
 	}
 	for i := range want {
 		if launcher.args[i] != want[i] {
-			t.Fatalf("ingester args = %v, want %v", launcher.args, want)
+			t.Fatalf("ingester args = %v, want prefix %v", launcher.args, want)
 		}
+	}
+	// The rest is the hand-off: exactly what this hook wrote, as --owned.
+	owned := ownedFlagValues(launcher.args)
+	if len(owned) != 4 {
+		t.Fatalf("--owned = %v, want the manifest, the blob, the receipt note and the .surface stamp", owned)
+	}
+	var haveManifest, haveBlob, haveNote, haveStamp bool
+	for _, o := range owned {
+		switch {
+		case strings.HasSuffix(o, ".manifest.json"):
+			haveManifest = true
+		case strings.HasSuffix(o, ".jsonl.zst"):
+			haveBlob = true
+		case strings.HasPrefix(o, "Projects/demo/sessions/"):
+			haveNote = true
+		case o == "Projects/demo/.surface":
+			haveStamp = true
+		}
+	}
+	if !haveManifest || !haveBlob || !haveNote || !haveStamp {
+		t.Fatalf("--owned = %v is missing one of manifest/blob/note/.surface", owned)
+	}
+	if slices.Contains(launcher.args, "--commit-only") {
+		t.Errorf("a full success must ingest, not --commit-only: %v", launcher.args)
 	}
 	if launcher.binary != "" {
 		t.Errorf("ingester binary = %q, want \"\" (self re-exec)", launcher.binary)
@@ -553,10 +578,35 @@ func TestSessionEndReportsArchiveSuccessReceiptFailure(t *testing.T) {
 		t.Fatalf("archive should remain available for retry: %+v", entries)
 	}
 	// A receipt that failed means the note the drain would index is not there
-	// yet; the ingester must not be told to prioritise this archive.
-	if launcher.calls != 0 {
-		t.Errorf("a failed receipt launched the ingester %d times", launcher.calls)
+	// yet; the ingester must not be told to prioritise this archive. The
+	// archive pair is on disk and uncommitted though, so a --commit-only child
+	// is launched for it.
+	if launcher.calls != 1 {
+		t.Fatalf("a failed receipt launched %d children, want one --commit-only", launcher.calls)
 	}
+	if slices.Contains(launcher.args, "--first") || !slices.Contains(launcher.args, "--commit-only") {
+		t.Errorf("args = %v, want --commit-only and no --first", launcher.args)
+	}
+	owned := ownedFlagValues(launcher.args)
+	var blob, manifest bool
+	for _, o := range owned {
+		blob = blob || strings.HasSuffix(o, ".jsonl.zst")
+		manifest = manifest || strings.HasSuffix(o, ".manifest.json")
+	}
+	if !blob || !manifest {
+		t.Errorf("--owned = %v, want the archive pair", owned)
+	}
+}
+
+// ownedFlagValues returns every value of a repeated --owned flag.
+func ownedFlagValues(args []string) []string {
+	var out []string
+	for i, a := range args {
+		if a == "--owned" && i+1 < len(args) {
+			out = append(out, args[i+1])
+		}
+	}
+	return out
 }
 
 func runGit(t *testing.T, dir string, args ...string) {

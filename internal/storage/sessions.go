@@ -890,31 +890,31 @@ func preferCanonical(curMeta SessionMeta, cur SessionRef, nextMeta SessionMeta, 
 // Idempotent: a note whose Breakdown is already non-nil is left untouched, so a
 // second SessionEnd does not rewrite a real score. Same lock order as
 // TryLinkArchiveToSessions (directory, then note path).
-func (v *Vault) ScoreUnscoredNotes(project, archiveSessionID string, score int, breakdown *FrictionBreakdown) (int, error) {
+func (v *Vault) ScoreUnscoredNotes(project, archiveSessionID string, score int, breakdown *FrictionBreakdown) ([]string, error) {
 	if archiveSessionID == "" {
-		return 0, fmt.Errorf("archive session id is empty")
+		return nil, fmt.Errorf("archive session id is empty")
 	}
 	if breakdown == nil {
-		return 0, fmt.Errorf("friction breakdown is nil")
+		return nil, fmt.Errorf("friction breakdown is nil")
 	}
 
 	dir, err := v.SessionDir(project)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 
 	release, err := vaultlock.Acquire(v.Root, dir)
 	if err != nil {
-		return 0, fmt.Errorf("storage: lock sessions dir: %w", err)
+		return nil, fmt.Errorf("storage: lock sessions dir: %w", err)
 	}
 	defer func() { _ = release() }()
 
 	matches, err := filepath.Glob(filepath.Join(dir, "*.md"))
 	if err != nil {
-		return 0, fmt.Errorf("glob sessions: %w", err)
+		return nil, fmt.Errorf("glob sessions: %w", err)
 	}
 
-	updated := 0
+	var updated []string
 	for _, m := range matches {
 		if frontmatterFieldFromHead(m, "archive_session_id") != archiveSessionID {
 			continue
@@ -949,7 +949,9 @@ func (v *Vault) ScoreUnscoredNotes(project, archiveSessionID string, score int, 
 		if len(norm) > 0 {
 			return updated, fmt.Errorf("score session %s: %w", stem, errRewriteWouldNormalize(norm))
 		}
-		updated++
+		if rel, relErr := v.SessionRelPath(project, date, fp, iteration); relErr == nil {
+			updated = append(updated, rel)
+		}
 	}
 	return updated, nil
 }

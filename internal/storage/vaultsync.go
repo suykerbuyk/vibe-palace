@@ -505,6 +505,14 @@ func prepareCommitPaths(vaultPath string, paths []string) (*PushResult, []string
 // dropped is the paths the staging guard left out because the vault ignores
 // them; the caller reports them (PushResult.skipIgnored).
 func stageAndCommitLocked(vaultPath string, caller *vaultlock.Held, limits commitLimits, message, trailers string, keep []string) (committed bool, dropped []string, err error) {
+	// The departed-project check runs BEFORE anything is staged, so a refusal
+	// leaves the index byte-for-byte as it was: staging first and restoring
+	// after rewrites the index file even when it ends up holding the same
+	// entries. commitOnlyPathsFor keeps refuseDepartedInCommit as the backstop.
+	if err := refuseDepartedBeforeStaging(vaultPath, keep); err != nil {
+		return false, nil, err
+	}
+
 	// What the index held for these paths BEFORE this call staged anything.
 	// On any failure below, the index is put back to exactly this — every
 	// entry this call staged is undone, and nothing it did not stage moves:
@@ -1695,6 +1703,43 @@ func refuseDepartedInCommit(vaultPath string, paths []string) error {
 		out, err := cmd.Output()
 		if err != nil {
 			return fmt.Errorf("check departed trees: git diff: %w", err)
+		}
+		for _, rel := range strings.Split(string(out), "\x00") {
+			if rel == "" {
+				continue
+			}
+			if err := vaultfs.RefuseDepartedWrite(vaultPath, rel); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// refuseDepartedBeforeStaging is the pre-staging form of the departed-project
+// check: it refuses when ANY path a commit of paths would take lies under a
+// departed project's tree, before `git add` has touched the index.
+//
+// It must see two sets. refuseDepartedInCommit asks `git diff HEAD`, which
+// lists tracked changes and anything already staged but NOT an untracked file,
+// and a new transcript pair or session note is exactly that until it is
+// staged. `git ls-files --others --exclude-standard` lists the untracked files
+// under the pathspec (a directory pathspec included); ignored files stay out,
+// as they stay out of the commit.
+func refuseDepartedBeforeStaging(vaultPath string, paths []string) error {
+	if err := refuseDepartedInCommit(vaultPath, paths); err != nil {
+		return err
+	}
+	const batch = 256
+	for start := 0; start < len(paths); start += batch {
+		end := min(start+batch, len(paths))
+		args := append([]string{"-c", "core.quotepath=off", "ls-files", "--others", "--exclude-standard", "-z", "--"}, paths[start:end]...)
+		cmd := exec.Command("git", args...)
+		cmd.Dir = vaultPath
+		cmd.Env = SafeGitEnv("GIT_TERMINAL_PROMPT=0")
+		out, err := cmd.Output()
+		if err != nil {
+			return fmt.Errorf("check departed trees: git ls-files: %w", err)
 		}
 		for _, rel := range strings.Split(string(out), "\x00") {
 			if rel == "" {

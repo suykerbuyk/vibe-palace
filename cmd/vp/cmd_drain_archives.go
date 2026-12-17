@@ -28,6 +28,8 @@ var drainArchivesFlags = []cli.FlagDef{
 	{Name: "--vault-root", Arg: "PATH", Help: "Absolute path to the vault root (required; never inferred)"},
 	{Name: "--project", Arg: "SLUG", Help: "The project the trigger resolved (required; never inferred)"},
 	{Name: "--first", Arg: "SHA256", Help: "source_sha256 of the archive the trigger just created (optional)"},
+	{Name: "--owned", Arg: "REL", Help: "Vault-relative capture artifact the triggering hook wrote; repeatable. The child commits exactly these (locally, never pushed) before it ingests"},
+	{Name: "--commit-only", Help: "Commit the --owned artifacts and exit without ingesting"},
 }
 
 var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -35,15 +37,18 @@ var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 func cmdDrainArchives() *cli.Command {
 	return &cli.Command{
 		Name:     "drain archives",
-		Synopsis: "vp drain archives --vault-root PATH --project SLUG [--first SHA256]",
+		Synopsis: "vp drain archives --vault-root PATH --project SLUG [--first SHA256] [--owned REL ...] [--commit-only]",
 		Description: "Ingest the pending transcript archives of a vault into this host's " +
 			"local index (palace/.local/), the triggering project first: one bounded, " +
 			"idempotent pass, then exit. It is launched detached by the session hook, " +
 			"vp_capture_session, the pull paths and `vp mcp` startup; nothing else runs " +
 			"the automatic pass. --vault-root and --project are required and never " +
 			"inferred from the working directory. --first names the archive the trigger " +
-			"just created, by its source_sha256. It always exits 0: what happened goes " +
-			"to palace/.local/vp.log. It writes nothing tracked.",
+			"just created, by its source_sha256. --owned (repeatable) names the capture " +
+			"artifacts the session hook itself wrote; they are committed locally, and " +
+			"only those, before any ingest (never pushed). --commit-only stops after " +
+			"that commit. It always exits 0: what happened goes to palace/.local/vp.log. " +
+			"Ingesting writes nothing tracked.",
 		Flags: drainArchivesFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp drain archives --vault-root /path/to/vault --project myproj", Comment: "Ingest pending archives, myproj first"},
@@ -54,9 +59,17 @@ func cmdDrainArchives() *cli.Command {
 				fmt.Fprintf(os.Stderr, "vp drain archives: %v\n", err)
 				return cli.ExitOK
 			}
-			return runDrainArchives(context.Background(), fv.Get("--vault-root"), fv.Get("--project"), fv.Get("--first"), os.Stderr)
+			return runDrainArchives(context.Background(), fv.Get("--vault-root"), fv.Get("--project"), fv.Get("--first"), drainCommit{owned: fv.GetAll("--owned"), commitOnly: fv.Bool("--commit-only")}, os.Stderr)
 		},
 	}
+}
+
+// drainCommit is the hook hand-off a drain child may carry: the capture
+// artifacts the triggering session hook wrote, and whether to stop after
+// committing them.
+type drainCommit struct {
+	owned      []string
+	commitOnly bool
 }
 
 // runDrainArchives is the testable body of `vp drain archives` (Scope 5). It
@@ -66,7 +79,13 @@ func cmdDrainArchives() *cli.Command {
 // revision D12: a detached run's working directory is not the vault), and
 // runs ingest.Run with an engine over a lazy embedder, so the model loads
 // only on the first cache miss. It exits 0 whatever happened.
-func runDrainArchives(ctx context.Context, vaultRoot, project, first string, errOut io.Writer) int {
+// The capture-artifact commit (commit, below) runs FIRST: right after the log is
+// pointed at the vault and BEFORE the config load and ingest, so an unreadable
+// project config or an excluded transcript tier (both end the ingest early) can
+// never skip it. It is LOCAL only (storage.CommitOwnedCaptureArtifacts never
+// pushes), commits only the validated --owned list, and whatever it returns the
+// ingest still runs (unless commit.commitOnly) and the exit stays 0.
+func runDrainArchives(ctx context.Context, vaultRoot, project, first string, commit drainCommit, errOut io.Writer) int {
 	if vaultRoot == "" || project == "" {
 		fmt.Fprintln(errOut, "vp drain archives: --vault-root and --project are required; nothing ingested")
 		return cli.ExitOK
@@ -81,6 +100,22 @@ func runDrainArchives(ctx context.Context, vaultRoot, project, first string, err
 	}
 	v := storage.NewVault(vaultRoot)
 	initLoggingForVault(v)
+	if len(commit.owned) > 0 {
+		res, err := storage.CommitOwnedCaptureArtifacts(vaultRoot, commit.owned)
+		switch {
+		case err != nil:
+			slog.Warn("vp drain archives: capture commit failed; the artifacts are left for the next tidy",
+				"project", project, "error", err)
+		case res.Committed:
+			slog.Info("vp drain archives: committed the session's capture artifacts",
+				"project", project, "commit", res.CommitSHA, "paths", len(res.Swept), "left", len(res.Left))
+		default:
+			slog.Info("vp drain archives: no capture commit", "project", project, "why", res.Skipped, "left", len(res.Left))
+		}
+	}
+	if commit.commitOnly {
+		return cli.ExitOK
+	}
 	if first != "" && !sha256Pattern.MatchString(first) {
 		slog.Warn("vp drain archives: --first is not a source_sha256; ignored", "first", first, "project", project)
 		first = ""

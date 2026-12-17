@@ -519,7 +519,7 @@ func TestADrainPassResolvesEachProjectsOwnConfig(t *testing.T) {
 			writeHostProjectTranscripts(t, "q", true)
 		}
 
-		if code := runDrainArchives(context.Background(), vault, "p", mp.SourceSHA256, os.Stderr); code != cli.ExitOK {
+		if code := runDrainArchives(context.Background(), vault, "p", mp.SourceSHA256, drainCommit{}, os.Stderr); code != cli.ExitOK {
 			t.Fatalf("vp drain archives: exit %d", code)
 		}
 		nP, _ = ingestedArchivesOf(t, vault, "p", "SP", mp.SourceSHA256)

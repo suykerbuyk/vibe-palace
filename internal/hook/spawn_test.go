@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/suykerbuyk/vibe-palace/internal/archive"
@@ -175,9 +177,12 @@ func TestRun_DedupedArchiveStillSpawnsWithHash(t *testing.T) {
 	}
 }
 
-// TestRun_NoSpawnWhenArchiveFails: when the archive step fails (an unreadable
-// transcript path), no spawn is registered — there is no archive to ingest.
-func TestRun_NoSpawnWhenArchiveFails(t *testing.T) {
+// TestRun_ArchiveFailureStillHandsOffTheNoteItWrote: when the archive step
+// fails (an unreadable transcript path) there is no archive to ingest, so no
+// drain and no --first — but the session note the run still wrote is dirt this
+// hook owns, so a --commit-only child is launched for exactly it (the owned set
+// is armed before the archive, independent of its success).
+func TestRun_ArchiveFailureStillHandsOffTheNoteItWrote(t *testing.T) {
 	vaultRoot, cwd, _, claimDir := hookSpawnFixture(t)
 	launch, calls := newLaunchRecorder()
 
@@ -199,9 +204,39 @@ func TestRun_NoSpawnWhenArchiveFails(t *testing.T) {
 	if res.ArchivePath != "" {
 		t.Fatalf("expected the archive step to fail, but ArchivePath=%q", res.ArchivePath)
 	}
-	if len(*calls) != 0 {
-		t.Errorf("want no launch when the archive failed, got %d: %+v", len(*calls), *calls)
+	if res.SessionNoteID == "" {
+		t.Fatal("the capture wrote no note, so there is nothing to hand off")
 	}
+	if len(*calls) != 1 {
+		t.Fatalf("want one --commit-only launch, got %d: %+v", len(*calls), *calls)
+	}
+	args := (*calls)[0].args
+	if _, ok := argValue(args, "--first"); ok {
+		t.Errorf("a failed archive must not name --first: %v", args)
+	}
+	if !slices.Contains(args, "--commit-only") {
+		t.Errorf("want --commit-only, got %v", args)
+	}
+	owned := ownedArgs(args)
+	if len(owned) == 0 {
+		t.Fatalf("no --owned in %v", args)
+	}
+	for _, o := range owned {
+		if !strings.HasPrefix(o, "Projects/test-project/sessions/") && o != "Projects/test-project/.surface" {
+			t.Errorf("owned %q is neither this run's note nor its stamp", o)
+		}
+	}
+}
+
+// ownedArgs returns every value of a repeated --owned flag, in order.
+func ownedArgs(args []string) []string {
+	var out []string
+	for i, a := range args {
+		if a == "--owned" && i+1 < len(args) {
+			out = append(out, args[i+1])
+		}
+	}
+	return out
 }
 
 // TestRun_NoSpawnAtStop: a Stop run never archives (hook.go), so it never

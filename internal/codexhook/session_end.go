@@ -157,6 +157,10 @@ func HandleSessionEnd(in io.Reader, out io.Writer, opts Options) error {
 var (
 	afterEndMarked func()
 	atSlowWork     func()
+	// writeReceipt is the receipt writer; a test replaces it to return the
+	// populated-ref-plus-error shape the real writer has when the note landed
+	// and the link step did not.
+	writeReceipt = capture.WriteCodexArchiveReceipt
 )
 
 // markSessionEnded annotates this session's marker with ended_at. It never
@@ -244,6 +248,11 @@ func ProcessSessionEnd(parent context.Context, event SessionEndEvent, vault *sto
 	}
 	ctx, cancel := context.WithTimeout(parent, sessionEndArchiveBudget)
 	defer cancel()
+	// The owned set is armed before the first capture write: it snapshots the
+	// project's .surface stamp as it is now. This hook runs NO git. What it
+	// wrote is handed to the detached `vp drain archives` child, which commits
+	// exactly those paths with no 3 s ceiling over it (hook.LaunchCaptureFollowUp).
+	owned := hook.NewOwnedSet(vault.Root, projectSlug)
 	var archiveNow time.Time
 	if opts.Now != nil {
 		archiveNow = opts.Now()
@@ -260,17 +269,34 @@ func ProcessSessionEnd(parent context.Context, event SessionEndEvent, vault *sto
 			"project", projectSlug, "session_id", event.SessionID, "host", storage.HostCodex, "err", err)
 		return fmt.Errorf("archive Codex transcript: %w", err)
 	}
+	owned.AddAbs(created.ManifestPath)
+	owned.AddAbs(created.ArchivePath)
+	owned.AddIfExists(created.ManifestPath + ".sig")
 	if err := ctx.Err(); err != nil {
 		slog.Warn("codex hook: archive created but the receipt budget expired; note and link incomplete",
 			"project", projectSlug, "session_id", event.SessionID, "host", storage.HostCodex, "err", err)
+		// The archive pair is on disk and uncommitted: hand it off with no ingest.
+		hook.LaunchCaptureFollowUp(opts.Launch, vault.Root, projectSlug, "", false, owned)
 		return fmt.Errorf("archive created; note/link incomplete: receipt budget exhausted: %w", err)
 	}
-	if _, err := capture.WriteCodexArchiveReceipt(vault, projectSlug, event.SessionID, created.ManifestPath); err != nil {
+	receipt, repointed, err := writeReceipt(vault, projectSlug, event.SessionID, created.ManifestPath)
+	// A receipt can fail AFTER its note landed (the note upsert succeeded and
+	// the link step did not): the ref comes back populated beside the error,
+	// and that note is this run's write whether or not the call succeeded.
+	owned.AddRel(receipt.NotePath)
+	// The link step also re-points OTHER notes of this session (an MCP wrap note,
+	// say) at the archive; each is this run's write, partial error or not.
+	for _, rel := range repointed {
+		owned.AddRel(rel)
+	}
+	if err != nil {
 		slog.Warn("codex hook: archive created but the receipt failed; note and link incomplete",
 			"project", projectSlug, "session_id", event.SessionID, "host", storage.HostCodex, "err", err)
+		hook.LaunchCaptureFollowUp(opts.Launch, vault.Root, projectSlug, "", false, owned)
 		return fmt.Errorf("archive created; note/link incomplete: %w", err)
 	}
 	if _, err := fmt.Fprintf(out, "archived: %s\n", created.ManifestPath); err != nil {
+		hook.LaunchCaptureFollowUp(opts.Launch, vault.Root, projectSlug, "", false, owned)
 		return fmt.Errorf("write SessionEnd result: %w", err)
 	}
 	// LAST, and only on full success. After the receipt so the detached drain
@@ -280,6 +306,6 @@ func ProcessSessionEnd(parent context.Context, event SessionEndEvent, vault *sto
 	//
 	// 🔴 The --first argument is the archive's source_sha256, never its path:
 	// `vp drain archives` silently ignores a non-hash --first.
-	hook.LaunchArchiveIngester(opts.Launch, vault.Root, projectSlug, created.Manifest.SourceSHA256)
+	hook.LaunchCaptureFollowUp(opts.Launch, vault.Root, projectSlug, created.Manifest.SourceSHA256, true, owned)
 	return nil
 }
