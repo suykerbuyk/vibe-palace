@@ -1259,3 +1259,42 @@ caller of the shared path (tidy, harvest, `vp vault commit`, this commit).
    until the child's commit lands (seconds). A failed launch, a busy or wedged
    lock, a foreign merge/rebase in progress, or `git_enabled = false` leaves
    them for the next tidy.
+
+## Amendment 2026-12-18 — single-field session-note writers refuse before they write, and SessionEnd rescoring never waits
+
+### Refuse before the write
+
+Four writers change a fixed set of fields of a session note they just read:
+`TryLinkArchiveToSessions`, `TryScoreUnscoredNotes` (friction scoring),
+`BackfillArchiveLink` and the dedupe relink (`RelinkArchive`). If the write-side
+normalization guard would also repair prose they do not own, they refuse. They
+now refuse on the marshal result, BEFORE the note lock and the write
+(`tryWriteSingleFieldSession` non-blocking, `writeSingleFieldSession` blocking),
+so a refused note is byte-for-byte unchanged. Previously `RewriteSession` wrote
+the normalized bytes and the writer refused afterwards. `RewriteSession` itself is
+unchanged: its prose-owning callers (the summarizer, the enrichment drain,
+`UpsertSessionByKey`'s merge) still normalize and report. The seam is per entry
+point, never a boolean threaded through the shared writer.
+
+### `BackfillArchiveLink` is all-or-nothing on identity
+
+Under the one sessions-directory lock it first PREFLIGHTS every candidate (one
+shared candidate filter chain) and refuses the whole call on an identity conflict
+before any write. The preflight is detection only: the write pass re-reads each
+note right before writing it, re-checks the conflict, and changes only the fields
+Backfill owns. The summarizer and the enrichment drain rewrite notes WITHOUT the
+directory lock, so a cached preflight snapshot written back would erase their
+prose. A note-path lock spanning read and write for every single-field writer
+would close the remaining (pre-existing) window; it is not part of this change.
+
+### SessionEnd rescoring is non-blocking and best-effort
+
+`TryScoreUnscoredNotes`, called only by the SessionEnd/PreCompact hook, never
+waits: a held sessions-directory lock returns `ErrSessionsDirLocked` with nothing
+scored, and a held note lock (`ErrSessionNoteLocked`) or a normalizing note is
+skipped while the scan continues. A hook that Claude kills at its timeout never
+hands off its capture artifacts, so waiting is the costlier failure. The contract
+is BEST-EFFORT: a skipped note or a missed directory lock is retried only if
+another SessionEnd or PreCompact event for the session occurs; there is no
+durable retry queue. The hook owns the one Warn and still owns and counts every
+path that was scored.

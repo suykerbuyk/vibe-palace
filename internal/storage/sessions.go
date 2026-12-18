@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -520,7 +521,7 @@ func (v *Vault) TryUpsertSessionByKey(project, sessionKey string, meta SessionMe
 //
 // It OWNS the prose it is given: normalization repairs it and the repair is
 // reported in SessionRef.Normalized, never refused. A single-field rewrite of a
-// note already at rest must not use it; see tryLinkWriteSession.
+// note already at rest must not use it; see tryWriteSingleFieldSession.
 func (v *Vault) tryWriteSessionAt(project, date, fp string, iteration int, meta SessionMeta, body string) (SessionRef, error) {
 	m, err := v.marshalSessionAt(project, date, fp, iteration, meta, body)
 	if err != nil {
@@ -532,17 +533,19 @@ func (v *Vault) tryWriteSessionAt(project, date, fp string, iteration int, meta 
 	return m.ref(date, fp, iteration), nil
 }
 
-// tryLinkWriteSession is the link path's write: it changes exactly one field
-// (archive:) of a note it just read, so it must not also rewrite prose it does
-// not own (session_yaml_safety.go, errRewriteWouldNormalize). It marshals first
-// and refuses on normalization BEFORE the note lock and the write, so a refused
-// note is left byte-for-byte unchanged and the caller never reports it as
-// rewritten. The lock and write are the shared tail, tryLockedWriteNote.
+// tryWriteSingleFieldSession is the single-field writers' non-blocking write: it
+// changes only the fields its caller owns on a note it just read, so it must not
+// also rewrite prose it does not own (session_yaml_safety.go,
+// errRewriteWouldNormalize). It marshals first and refuses on normalization
+// BEFORE the note lock and the write, so a refused note is left byte-for-byte
+// unchanged and the caller never reports it as rewritten. The lock and write are
+// the shared tail, tryLockedWriteNote; a held note lock is ErrSessionNoteLocked.
 //
-// A purpose-named entry point rather than a flag on tryWriteSessionAt: which
-// callers may move prose is decided per entry point and visible to a reader,
-// never a boolean threaded through a shared writer.
-func (v *Vault) tryLinkWriteSession(project, date, fp string, iteration int, meta SessionMeta, body string) (SessionRef, error) {
+// writeSingleFieldSession is its blocking sibling. A purpose-named entry point
+// rather than a flag on tryWriteSessionAt: which callers may move prose is
+// decided per entry point and visible to a reader, never a boolean threaded
+// through a shared writer.
+func (v *Vault) tryWriteSingleFieldSession(project, date, fp string, iteration int, meta SessionMeta, body string) (SessionRef, error) {
 	m, err := v.marshalSessionAt(project, date, fp, iteration, meta, body)
 	if err != nil {
 		return SessionRef{}, err
@@ -551,6 +554,22 @@ func (v *Vault) tryLinkWriteSession(project, date, fp string, iteration int, met
 		return SessionRef{}, errRewriteWouldNormalize(m.normalized)
 	}
 	if err := tryLockedWriteNote(v, m.path, m.data); err != nil {
+		return SessionRef{}, err
+	}
+	return m.ref(date, fp, iteration), nil
+}
+
+// writeSingleFieldSession refuses a normalizing note before writing it, then
+// takes the BLOCKING note lock (for the CLI and apply paths, which may wait).
+func (v *Vault) writeSingleFieldSession(project, date, fp string, iteration int, meta SessionMeta, body string) (SessionRef, error) {
+	m, err := v.marshalSessionAt(project, date, fp, iteration, meta, body)
+	if err != nil {
+		return SessionRef{}, err
+	}
+	if len(m.normalized) > 0 {
+		return SessionRef{}, errRewriteWouldNormalize(m.normalized)
+	}
+	if err := v.lockedWrite(m.path, m.data, atomicfile.WithFsync()); err != nil {
 		return SessionRef{}, err
 	}
 	return m.ref(date, fp, iteration), nil
@@ -600,7 +619,7 @@ func tryLockedWriteNote(v *Vault, path string, data []byte) error {
 		return fmt.Errorf("storage: try lock session note: %w", err)
 	}
 	if !ok {
-		return fmt.Errorf("storage: session note is locked: %s", path)
+		return fmt.Errorf("%w: %s", ErrSessionNoteLocked, path)
 	}
 	defer func() { _ = release() }()
 	if err := atomicfile.Write(v.Root, path, data, atomicfile.WithFsync()); err != nil {
@@ -899,10 +918,10 @@ func (v *Vault) TryLinkArchiveToSessions(project, archiveSessionID, archiveRel s
 		// history on every SessionEnd for no gain.
 		if meta.Archive != archiveRel {
 			meta.Archive = archiveRel
-			// Refuses a normalizing note BEFORE writing it (tryLinkWriteSession), so
+			// Refuses a normalizing note BEFORE writing it (tryWriteSingleFieldSession), so
 			// a failure here leaves THIS note untouched and res names exactly the
 			// notes already rewritten: returned with the error, never discarded.
-			if _, werr := v.tryLinkWriteSession(project, date, fp, iteration, meta, body); werr != nil {
+			if _, werr := v.tryWriteSingleFieldSession(project, date, fp, iteration, meta, body); werr != nil {
 				return res, fmt.Errorf("link session %s: %w", stem, werr)
 			}
 			res.Updated = append(res.Updated, ref)
@@ -923,6 +942,11 @@ func (v *Vault) TryLinkArchiveToSessions(project, archiveSessionID, archiveRel s
 // archive.ErrManifestLocked one layer up.
 var ErrSessionsDirLocked = errors.New("storage: sessions directory is locked by another writer")
 
+// ErrSessionNoteLocked reports that a non-blocking note write found the note's
+// path lock held. A contention outcome: the note was left untouched. Its text
+// is the message the try-writers have always produced, so assertions on it hold.
+var ErrSessionNoteLocked = errors.New("storage: session note is locked")
+
 // preferCanonical reports whether candidate (nextMeta, next) should displace the
 // incumbent (curMeta, cur) as the note a transcript points back at. A real note
 // always beats the auto-capture stub; between two of the same kind, the later
@@ -940,7 +964,7 @@ func preferCanonical(curMeta SessionMeta, cur SessionRef, nextMeta SessionMeta, 
 	return next.Iteration > cur.Iteration
 }
 
-// ScoreUnscoredNotes writes a precomputed friction breakdown onto every note of
+// TryScoreUnscoredNotes writes a precomputed friction breakdown onto every note of
 // one host session that has never been scored, except the auto-capture stub.
 //
 // The stub is skipped because it is a crash-net, not an interaction record:
@@ -956,8 +980,24 @@ func preferCanonical(curMeta SessionMeta, cur SessionRef, nextMeta SessionMeta, 
 //
 // Idempotent: a note whose Breakdown is already non-nil is left untouched, so a
 // second SessionEnd does not rewrite a real score. Same lock order as
-// TryLinkArchiveToSessions (directory, then note path).
-func (v *Vault) ScoreUnscoredNotes(project, archiveSessionID string, score int, breakdown *FrictionBreakdown) ([]string, error) {
+// TryLinkArchiveToSessions (directory, then note path), and like it NEVER WAITS:
+// its one caller is the SessionEnd/PreCompact hook, which Claude kills at its
+// timeout, and a killed hook never hands off its capture artifacts.
+//
+//   - A held sessions-directory lock returns ErrSessionsDirLocked with nothing
+//     scored.
+//   - A held note lock, or a note whose rewrite would normalize prose this
+//     writer does not own, is SKIPPED: left byte-for-byte unchanged, absent from
+//     the returned paths, and the scan continues. The refusals come back joined
+//     in the error (errors.Is(err, ErrSessionNoteLocked) still works), together
+//     with the paths that WERE scored, so a caller owns what it wrote.
+//   - A read or other write failure aborts, as before.
+//
+// BEST-EFFORT: a skipped note, or a missed directory lock, is retried only if
+// another SessionEnd or PreCompact event for the session occurs. There is no
+// durable retry queue. Per-note refusals are logged at Debug here; the caller
+// owns the one Warn.
+func (v *Vault) TryScoreUnscoredNotes(project, archiveSessionID string, score int, breakdown *FrictionBreakdown) ([]string, error) {
 	if archiveSessionID == "" {
 		return nil, fmt.Errorf("archive session id is empty")
 	}
@@ -970,9 +1010,12 @@ func (v *Vault) ScoreUnscoredNotes(project, archiveSessionID string, score int, 
 		return nil, err
 	}
 
-	release, err := vaultlock.Acquire(v.Root, dir)
+	release, ok, err := vaultlock.TryAcquire(v.Root, dir)
 	if err != nil {
-		return nil, fmt.Errorf("storage: lock sessions dir: %w", err)
+		return nil, fmt.Errorf("storage: try lock sessions dir: %w", err)
+	}
+	if !ok {
+		return nil, ErrSessionsDirLocked
 	}
 	defer func() { _ = release() }()
 
@@ -982,6 +1025,7 @@ func (v *Vault) ScoreUnscoredNotes(project, archiveSessionID string, score int, 
 	}
 
 	var updated []string
+	var refused []error
 	for _, m := range matches {
 		if frontmatterFieldFromHead(m, "archive_session_id") != archiveSessionID {
 			continue
@@ -993,7 +1037,7 @@ func (v *Vault) ScoreUnscoredNotes(project, archiveSessionID string, score int, 
 		}
 		meta, body, rerr := v.ReadSession(project, date, fp, iteration)
 		if rerr != nil {
-			return updated, fmt.Errorf("read session %s: %w", stem, rerr)
+			return updated, errors.Join(append(refused, fmt.Errorf("read session %s: %w", stem, rerr))...)
 		}
 		if meta.Tag == TagAutoCapture {
 			continue
@@ -1009,18 +1053,21 @@ func (v *Vault) ScoreUnscoredNotes(project, archiveSessionID string, score int, 
 		cp := *breakdown
 		meta.Breakdown = &cp
 		meta.FrictionScore = score
-		norm, werr := v.RewriteSession(project, date, fp, iteration, meta, body)
+		_, werr := v.tryWriteSingleFieldSession(project, date, fp, iteration, meta, body)
 		if werr != nil {
-			return updated, fmt.Errorf("score session %s: %w", stem, werr)
-		}
-		if len(norm) > 0 {
-			return updated, fmt.Errorf("score session %s: %w", stem, errRewriteWouldNormalize(norm))
+			var norm *wouldNormalizeError
+			if errors.As(werr, &norm) || errors.Is(werr, ErrSessionNoteLocked) {
+				slog.Debug("friction rescoring skipped a note", "note", stem, "err", werr)
+				refused = append(refused, fmt.Errorf("score session %s: %w", stem, werr))
+				continue
+			}
+			return updated, errors.Join(append(refused, fmt.Errorf("score session %s: %w", stem, werr))...)
 		}
 		if rel, relErr := v.SessionRelPath(project, date, fp, iteration); relErr == nil {
 			updated = append(updated, rel)
 		}
 	}
-	return updated, nil
+	return updated, errors.Join(refused...)
 }
 
 // CallerKeyedNote is one session note whose capture key was PUSHED by the hook
@@ -1180,6 +1227,11 @@ func stubTag(isStub bool) string {
 	return ""
 }
 
+// backfillAfterPreflight is a test seam: it runs once, after the identity
+// preflight and before the write pass, while the sessions-directory lock is held.
+// Nil in production; set only from a _test.go file and restored with defer.
+var backfillAfterPreflight func()
+
 // BackfillArchiveLink is the Phase-4 APPLIER for
 // capture-note-archive-link-never-closes: it stamps archiveRel (and the
 // recovered archive_session_id, provenance "backfilled") onto every note whose
@@ -1193,8 +1245,9 @@ func stubTag(isStub bool) string {
 //   - session_key_source must be "caller" — a minted key is a random UUID, and
 //     one that collides with a manifest's session id identifies nothing.
 //   - a note already stamped with a DIFFERENT archive_session_id is an identity
-//     CONFLICT and fails the whole call loudly. Identity is never overwritten:
-//     a wrong stamp is sticky (mergeCaptureMeta carries it forward), so writing
+//     CONFLICT and fails the whole call loudly, BEFORE any note is written (a
+//     preflight over every candidate; the write pass re-reads and re-checks).
+//     Identity is never overwritten: a wrong stamp is sticky (mergeCaptureMeta carries it forward), so writing
 //     over one would trade a visible conflict for a silent mis-link.
 //   - a note already stamped with THIS id converges: nothing is rewritten
 //     unless its archive: field is still empty.
@@ -1204,7 +1257,7 @@ func stubTag(isStub bool) string {
 //
 // LOCK ORDER — DIRECTORY BEFORE FILE, exactly as TryLinkArchiveToSessions: one
 // sessions-directory lock spans the whole scan-and-write, with the note-path
-// lock nested inside via RewriteSession. It does NOT call TryLinkArchiveToSessions
+// lock nested inside via writeSingleFieldSession. It does NOT call TryLinkArchiveToSessions
 // (which re-acquires the directory lock — a permanent hang, since
 // vaultlock.Acquire is a blocking LOCK_EX with no LOCK_NB and no timeout).
 func (v *Vault) BackfillArchiveLink(project, sessionID, archiveRel string) (ArchiveLinkResult, error) {
@@ -1226,45 +1279,44 @@ func (v *Vault) BackfillArchiveLink(project, sessionID, archiveRel string) (Arch
 	}
 	defer func() { _ = release() }()
 
-	matches, err := filepath.Glob(filepath.Join(dir, "*.md"))
+	cands, err := backfillCandidates(v, project, dir, sessionID)
 	if err != nil {
-		return ArchiveLinkResult{}, fmt.Errorf("glob sessions: %w", err)
+		return ArchiveLinkResult{}, err
+	}
+
+	// PREFLIGHT: the identity conflict refuses the WHOLE call, so it is decided
+	// before the first write. Detection only: nothing read here is kept, because
+	// the summarizer and the enrichment drain rewrite notes WITHOUT the directory
+	// lock, and a snapshot written back later would erase their prose.
+	for _, c := range cands {
+		meta, _, rerr := v.ReadSession(project, c.date, c.fp, c.iteration)
+		if rerr != nil {
+			return ArchiveLinkResult{}, fmt.Errorf("read session %s: %w", c.stem, rerr)
+		}
+		if cerr := backfillIdentityConflict(c.stem, meta, sessionID); cerr != nil {
+			return ArchiveLinkResult{}, cerr
+		}
+	}
+	if backfillAfterPreflight != nil {
+		backfillAfterPreflight()
 	}
 
 	var res ArchiveLinkResult
 	var canonicalMeta SessionMeta
 
-	for _, m := range matches {
-		if sessionKeyFromHead(m) != sessionID {
-			continue
-		}
-		if frontmatterFieldFromHead(m, "session_key_source") != KeySourceCaller {
-			continue
-		}
-		stem := strings.TrimSuffix(filepath.Base(m), ".md")
-		date, fp, iteration, ok := parseSessionStem(stem)
-		if !ok {
-			continue
-		}
-		rel, relErr := v.SessionRelPath(project, date, fp, iteration)
-		if relErr != nil {
-			continue
-		}
-		meta, body, rerr := v.ReadSession(project, date, fp, iteration)
+	// WRITE PASS: re-read each note immediately before writing it (the same
+	// read-to-write window the single-pass loop had), re-check the conflict on the
+	// fresh read, and change only the fields Backfill owns.
+	for _, c := range cands {
+		meta, body, rerr := v.ReadSession(project, c.date, c.fp, c.iteration)
 		if rerr != nil {
-			return res, fmt.Errorf("read session %s: %w", stem, rerr)
+			return res, fmt.Errorf("read session %s: %w", c.stem, rerr)
+		}
+		if cerr := backfillIdentityConflict(c.stem, meta, sessionID); cerr != nil {
+			return res, cerr
 		}
 
-		// Identity conflict: this note already claims to come from a DIFFERENT
-		// host session. Refuse the whole call — a human must look, because one
-		// of the two identities is wrong and the writer cannot know which.
-		if meta.ArchiveSessionID != "" && meta.ArchiveSessionID != sessionID {
-			return ArchiveLinkResult{}, fmt.Errorf(
-				"identity conflict: note %s carries archive_session_id %q, refusing to backfill %q over it",
-				stem, meta.ArchiveSessionID, sessionID)
-		}
-
-		ref := SessionRef{ID: stem, NotePath: rel, Date: date, Fingerprint: fp, Iteration: iteration}
+		ref := SessionRef{ID: c.stem, NotePath: c.rel, Date: c.date, Fingerprint: c.fp, Iteration: c.iteration}
 
 		changed := false
 		if meta.ArchiveSessionID == "" {
@@ -1281,12 +1333,10 @@ func (v *Vault) BackfillArchiveLink(project, sessionID, archiveRel string) (Arch
 			changed = true
 		}
 		if changed {
-			norm, werr := v.RewriteSession(project, date, fp, iteration, meta, body)
-			if werr != nil {
-				return ArchiveLinkResult{}, fmt.Errorf("backfill session %s: %w", stem, werr)
-			}
-			if len(norm) > 0 {
-				return ArchiveLinkResult{}, fmt.Errorf("backfill session %s: %w", stem, errRewriteWouldNormalize(norm))
+			// Refuses a normalizing note BEFORE writing it: this note is left
+			// untouched and res names exactly the notes already rewritten.
+			if _, werr := v.writeSingleFieldSession(project, c.date, c.fp, c.iteration, meta, body); werr != nil {
+				return res, fmt.Errorf("backfill session %s: %w", c.stem, werr)
 			}
 			res.Updated = append(res.Updated, ref)
 		}
@@ -1298,6 +1348,56 @@ func (v *Vault) BackfillArchiveLink(project, sessionID, archiveRel string) (Arch
 	}
 
 	return res, nil
+}
+
+// backfillCandidate is one note BackfillArchiveLink may stamp.
+type backfillCandidate struct {
+	stem, rel, fp string
+	date          string
+	iteration     int
+}
+
+// backfillCandidates is the ONE candidate filter chain, shared by the preflight
+// and the write pass so they cannot disagree about which notes are in play: glob,
+// session_key == sessionID, session_key_source == caller, a parseable stem, a
+// valid SessionRelPath. A note failing any of them is simply not a candidate.
+func backfillCandidates(v *Vault, project, dir, sessionID string) ([]backfillCandidate, error) {
+	matches, err := filepath.Glob(filepath.Join(dir, "*.md"))
+	if err != nil {
+		return nil, fmt.Errorf("glob sessions: %w", err)
+	}
+	var out []backfillCandidate
+	for _, m := range matches {
+		if sessionKeyFromHead(m) != sessionID {
+			continue
+		}
+		if frontmatterFieldFromHead(m, "session_key_source") != KeySourceCaller {
+			continue
+		}
+		stem := strings.TrimSuffix(filepath.Base(m), ".md")
+		date, fp, iteration, ok := parseSessionStem(stem)
+		if !ok {
+			continue
+		}
+		rel, relErr := v.SessionRelPath(project, date, fp, iteration)
+		if relErr != nil {
+			continue
+		}
+		out = append(out, backfillCandidate{stem: stem, rel: rel, fp: fp, date: date, iteration: iteration})
+	}
+	return out, nil
+}
+
+// backfillIdentityConflict: a note already claiming to come from a DIFFERENT host
+// session refuses the whole call — a human must look, because one of the two
+// identities is wrong and the writer cannot know which.
+func backfillIdentityConflict(stem string, meta SessionMeta, sessionID string) error {
+	if meta.ArchiveSessionID != "" && meta.ArchiveSessionID != sessionID {
+		return fmt.Errorf(
+			"identity conflict: note %s carries archive_session_id %q, refusing to backfill %q over it",
+			stem, meta.ArchiveSessionID, sessionID)
+	}
+	return nil
 }
 
 // SessionRef identifies a session note that was just written: its ID plus the

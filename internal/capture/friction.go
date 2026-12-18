@@ -27,6 +27,12 @@ type WeeklyMetric struct {
 // skipped by the storage writer — they are not an interaction record. It
 // returns the vault-relative path of every note it rewrote, so a caller that
 // commits what it wrote names exactly those.
+//
+// It never waits on a lock (storage.TryScoreUnscoredNotes): a held sessions-
+// directory lock scores nothing, and a held note lock or a note whose rewrite
+// would normalize prose is skipped. The paths scored are returned WITH the joined
+// error. Best-effort: a missed note is retried only if another SessionEnd or
+// PreCompact event occurs; there is no retry queue.
 func ScoreUnscoredNotesFromTranscript(vault *storage.Vault, project, archiveSessionID, transcript string) ([]string, error) {
 	if strings.TrimSpace(transcript) == "" {
 		return nil, nil
@@ -35,7 +41,7 @@ func ScoreUnscoredNotesFromTranscript(vault *storage.Vault, project, archiveSess
 	if err != nil {
 		return nil, err
 	}
-	return vault.ScoreUnscoredNotes(project, archiveSessionID, b.Total(), b)
+	return vault.TryScoreUnscoredNotes(project, archiveSessionID, b.Total(), b)
 }
 
 // AnalyzeFrictionBreakdown scores a transcript and returns the four capped

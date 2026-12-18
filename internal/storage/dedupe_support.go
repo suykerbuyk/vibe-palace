@@ -532,12 +532,10 @@ func (v *Vault) RelinkArchive(project, noteRel, fromArchiveRel, toArchiveRel str
 		return false, fmt.Errorf("%w: %s now names %q, not %q", ErrArchiveRelinkConflict, noteRel, meta.Archive, fromArchiveRel)
 	}
 	meta.Archive = toArchiveRel
-	norm, err := v.RewriteSession(project, date, fp, iteration, meta, body)
-	if err != nil {
+	// Refuses a normalizing note BEFORE writing it, so a refused note is left
+	// byte-for-byte unchanged (and the caller has nothing to restore).
+	if _, err := v.writeSingleFieldSession(project, date, fp, iteration, meta, body); err != nil {
 		return false, fmt.Errorf("relink session %s: %w", stem, err)
-	}
-	if len(norm) > 0 {
-		return false, fmt.Errorf("relink session %s: %w", stem, errRewriteWouldNormalize(norm))
 	}
 	return true, nil
 }

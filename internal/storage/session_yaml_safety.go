@@ -234,24 +234,35 @@ func verifySessionRoundTrip(data []byte, want SessionMeta) error {
 }
 
 // errRewriteWouldNormalize is what a SINGLE-FIELD rewrite of a note already at
-// rest returns when the write-side guard had to repair something else.
+// rest returns when the write-side guard would have to repair something else.
 //
-// TryLinkArchiveToSessions, ScoreUnscoredNotes and BackfillArchiveLink each
-// change exactly one field of a note they just read. If normalization fires
-// during one of those, the rewrite would ALSO alter prose those operations do
-// not own — so they refuse instead. The precedent is
-// OverwriteTaskFileRewritingHeader: which callers may move content is a
-// decision made per entry point and visible to a reader, never a boolean
-// threaded through a shared writer.
+// TryLinkArchiveToSessions, TryScoreUnscoredNotes, BackfillArchiveLink and the
+// dedupe relink (RelinkArchive) each change a fixed set of fields of a note they
+// just read. If normalization would fire during one of those, the rewrite would
+// ALSO alter prose those operations do not own, so they refuse instead, and they
+// refuse BEFORE the write (marshal, check, then lock and write: see
+// tryWriteSingleFieldSession and writeSingleFieldSession), so a refused note is
+// left byte-for-byte unchanged. The precedent is OverwriteTaskFileRewritingHeader:
+// which callers may move content is a decision made per entry point and visible
+// to a reader, never a boolean threaded through a shared writer.
 //
-// The capture and enrichment paths do own that prose, so they normalize and
-// report rather than refusing — losing a whole note to a leading newline would
-// be capture loss, and capture loss fails hard with no `partial` tier.
+// The capture, enrichment and summarizer paths (UpsertSessionByKey's merge,
+// RewriteSession's other callers) own that prose, so they normalize and report
+// rather than refusing: losing a whole note to a leading newline would be capture
+// loss, and capture loss fails hard with no `partial` tier.
 func errRewriteWouldNormalize(fields []string) error {
-	return fmt.Errorf(
+	return &wouldNormalizeError{fields: fields}
+}
+
+// wouldNormalizeError is the refusal errRewriteWouldNormalize returns; a type so
+// a caller that skips refused notes can tell it from a read or write failure.
+type wouldNormalizeError struct{ fields []string }
+
+func (e *wouldNormalizeError) Error() string {
+	return fmt.Sprintf(
 		"this note needs YAML repair in %s, and a single-field rewrite must not silently "+
 			"alter prose it does not own. Repair the note through the capture path, or fix it by hand",
-		strings.Join(fields, ", "))
+		strings.Join(e.fields, ", "))
 }
 
 // vaultRelPath renders an absolute vault path relative to the vault root,

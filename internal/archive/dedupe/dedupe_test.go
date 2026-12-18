@@ -4,6 +4,7 @@
 package dedupe
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -716,5 +717,55 @@ func TestDefaultScopeExcludesOtherAdaptersAndRejectsThem(t *testing.T) {
 			t.Fatalf("adapter %q: status %s refusal %q", bad, rr.Status, rr.Refusal)
 		}
 		e.mustEqual(before, e.snapshot())
+	}
+}
+
+// A note naming a victim whose rewrite would also normalize prose the relink does
+// not own is refused BEFORE the write: the note stays byte-for-byte identical,
+// the victim is kept, and the session is reported relink-failed (S1-F3: the
+// fixture names the victim, so it passes the compare-and-set and reaches the
+// normalization refusal).
+func TestRelinkRefusesANormalizingNoteBeforeWritingIt(t *testing.T) {
+	e := newEnv(t, "alpha")
+	vC := e.put(arch{project: "alpha", day: "2026-12-10", session: "c1", adapter: "claude-code", at: "2026-12-10T10:00:00Z", content: recs(30)})
+	e.put(arch{project: "alpha", day: "2026-12-11", session: "c1", adapter: "claude-code", at: "2026-12-11T10:00:00Z", content: recs(90)})
+	own, err := e.v.WriteSessionRef("alpha", storage.SessionMeta{Date: "2026-12-10", Title: "own", Tag: "implementation", Archive: vC}, "body\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	notePath := e.abs(own.NotePath)
+	data, err := os.ReadFile(notePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := bytes.Index(data[4:], []byte("\n---\n")) + 4
+	raw := append(append(append([]byte{}, data[:i]...), []byte("\nsummary: |+\n  one line\n\n")...), data[i+1:]...)
+	if err := os.WriteFile(notePath, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.commit("normalizing note")
+
+	r := e.run(e.opts(true))
+	if r.Status != StatusOK {
+		t.Fatalf("%s %s %s", r.Status, r.Refusal, r.Error)
+	}
+	if got, _ := os.ReadFile(notePath); !bytes.Equal(got, raw) {
+		t.Error("the refused note changed on disk")
+	}
+	if !e.exists(vC) {
+		t.Error("the victim was removed although its note could not be relinked")
+	}
+	cc := findSession(t, r, "alpha", "c1")
+	skipped := false
+	for _, vp := range cc.Victims {
+		if vp.Skip == SkipRelinkFailed {
+			skipped = true
+		}
+	}
+	if !skipped {
+		t.Errorf("c1 report = %+v, want a %s victim", cc, SkipRelinkFailed)
+	}
+	if out := git(t, e.root, "status", "--porcelain"); out != "" {
+		t.Errorf("the run left the worktree dirty:\n%s", out)
 	}
 }

@@ -568,19 +568,26 @@ func Run(ctx context.Context, payload Payload, opts RunOptions) (*Result, error)
 	// Runs BEFORE the claim gate so an MCP-captured (claimed) session still
 	// gets scored. Non-fatal: a scoring miss must not cost the note or the
 	// archive. Idempotent: notes that already carry a breakdown are left
-	// untouched. Auto-capture stubs are skipped.
+	// untouched. Auto-capture stubs are skipped. NEVER WAITS on a lock held by
+	// another writer (TryScoreUnscoredNotes): a hook Claude kills at its timeout
+	// never hands off its capture artifacts.
 	if payload.HookEventName == "SessionEnd" || payload.HookEventName == "PreCompact" {
 		if payload.TranscriptPath == "" {
 			slog.Debug("hook: skipping friction backfill (no transcript path)")
 		} else if data, rerr := os.ReadFile(payload.TranscriptPath); rerr != nil {
 			slog.Warn("hook: could not read transcript for friction backfill (non-fatal)", "err", rerr)
 		} else if scored, serr := capture.ScoreUnscoredNotesFromTranscript(vault, opts.ProjectSlug, payload.SessionID, string(data)); serr != nil {
-			slog.Warn("hook: friction backfill failed (non-fatal)", "err", serr)
-			// A partial run may already have rewritten notes; whatever path it
-			// returned alongside the error is still this run's write.
+			// The ONE Warn for this step (storage logs per-note skips at Debug).
+			// A partial run may already have rewritten notes: whatever paths it
+			// returned alongside the error are this run's write, so they are owned
+			// and counted. Best-effort: a note skipped here (note lock held, or a
+			// rewrite that would normalize prose) or a missed directory lock is
+			// retried only if another SessionEnd/PreCompact event occurs.
+			slog.Warn("hook: friction rescoring skipped or partial (non-fatal)", "scored", len(scored), "err", serr)
 			for _, rel := range scored {
 				owned.AddRel(rel)
 			}
+			res.FrictionScored = len(scored)
 		} else if len(scored) > 0 {
 			for _, rel := range scored {
 				owned.AddRel(rel)
