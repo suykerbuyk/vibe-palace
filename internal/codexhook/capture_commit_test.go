@@ -16,6 +16,7 @@ import (
 	"github.com/suykerbuyk/vibe-palace/internal/gitenv"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
 	"github.com/suykerbuyk/vibe-palace/internal/testutil"
+	"github.com/suykerbuyk/vibe-palace/internal/vaultlock"
 )
 
 func gitIn(t *testing.T, dir string, args ...string) string {
@@ -204,5 +205,64 @@ func TestSessionEndOwnsAndTheChildCommitsANoteTheLinkStepRepointed(t *testing.T)
 	}
 	if strings.Contains(gitIn(t, root, "status", "--porcelain"), wrap.NotePath) {
 		t.Fatal("the re-pointed wrap note is still dirty")
+	}
+}
+
+// The Codex receipt's link step rewrites a first wrap note, then fails on a
+// second it cannot lock. The first note is still this hook's write: it rides
+// --owned beside the receipt, and the child commit carries it.
+func TestSessionEndOwnsTheNotesALinkStepRewroteBeforeFailing(t *testing.T) {
+	root := t.TempDir()
+	testutil.InitProject(t, root, "demo")
+	v := storage.NewVault(root)
+	meta := storage.SessionMeta{Date: "2026-12-16", ArchiveSessionID: "thr_partial", Host: storage.HostCodex,
+		HostSource: storage.HostSourceDerived, Tag: "implementation"}
+	meta.Title = "first"
+	first, err := v.WriteSessionRef("demo", meta, "one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.Title = "second"
+	second, err := v.WriteSessionRef("demo", meta, "two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.NotePath >= second.NotePath {
+		t.Fatalf("fixture: %s must sort before %s", first.NotePath, second.NotePath)
+	}
+	gitIn(t, root, "init", "-q", "-b", "main")
+	gitIn(t, root, "config", "user.email", "test@example.com")
+	gitIn(t, root, "config", "user.name", "Test")
+	gitIn(t, root, "add", "-A")
+	gitIn(t, root, "commit", "-q", "-m", "seed")
+	release, err := vaultlock.Acquire(root, filepath.Join(root, filepath.FromSlash(second.NotePath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = release() }()
+
+	cwd := markedCwd(t, "demo")
+	var out bytes.Buffer
+	launcher := &recordingLauncher{out: &out}
+	source := writeTranscript(t, []byte("{\"codex_record\":\"x\"}\n"))
+	if err := ProcessSessionEnd(nil, SessionEndEvent{SessionID: "thr_partial", TranscriptPath: source, CWD: cwd}, v, "demo", &out,
+		Options{Launch: launcher.launch}); err == nil {
+		t.Fatal("want the receipt's link failure reported")
+	}
+	if launcher.calls != 1 {
+		t.Fatalf("launches = %d, want 1", launcher.calls)
+	}
+	owned := ownedFlagValues(launcher.args)
+	if !slices.Contains(owned, first.NotePath) {
+		t.Fatalf("--owned = %v, want the rewritten first note %s", owned, first.NotePath)
+	}
+	if slices.Contains(owned, second.NotePath) {
+		t.Fatalf("--owned carries %s, whose rewrite failed", second.NotePath)
+	}
+	if res, err := storage.CommitOwnedCaptureArtifacts(root, owned); err != nil || !res.Committed {
+		t.Fatalf("child commit: res=%+v err=%v", res, err)
+	}
+	if !slices.Contains(strings.Split(gitIn(t, root, "show", "--name-only", "--format=", "HEAD"), "\n"), first.NotePath) {
+		t.Fatal("the child commit does not carry the first note")
 	}
 }

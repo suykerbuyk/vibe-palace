@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/suykerbuyk/vibe-palace/internal/archive"
 	"github.com/suykerbuyk/vibe-palace/internal/gitenv"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
 	"github.com/suykerbuyk/vibe-palace/internal/vaultlock"
@@ -303,5 +304,76 @@ func TestRun_OptOutDropsTheHandOff(t *testing.T) {
 	}
 	if _, ok := argValue((*calls)[0].args, "--first"); !ok {
 		t.Fatalf("the plain drain lost --first: %v", (*calls)[0].args)
+	}
+}
+
+// A later note that cannot be rewritten must not hide the earlier rewrite from
+// the owned set: TryLinkArchiveToSessions returns the partial result with its
+// error, the hook warns, still owns and counts what it rewrote, and writes no
+// back-link (the canonical note is not known to be complete).
+func TestRun_SessionEndPartialLinkStillOwnsTheNotesItRewrote(t *testing.T) {
+	vaultRoot, cwd, transcriptPath, claimDir := hookSpawnFixture(t)
+	v := storage.NewVault(vaultRoot)
+	// A friction breakdown keeps the rescoring step from touching (and, for the
+	// locked note, blocking on) these notes: only the link step is under test.
+	meta := storage.SessionMeta{Date: "2026-12-16", ArchiveSessionID: "test-session", Tag: "implementation",
+		Breakdown: &storage.FrictionBreakdown{}}
+	meta.Title = "first wrap"
+	first, err := v.WriteSessionRef("test-project", meta, "one\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta.Title = "second wrap"
+	second, err := v.WriteSessionRef("test-project", meta, "two\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.NotePath >= second.NotePath {
+		t.Fatalf("fixture: %s must sort before %s", first.NotePath, second.NotePath)
+	}
+	gitVaultAt(t, vaultRoot)
+	release, err := vaultlock.Acquire(vaultRoot, filepath.Join(vaultRoot, filepath.FromSlash(second.NotePath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = release() }()
+	launch, calls := childEmulator(t, vaultRoot)
+
+	res, err := Run(context.Background(), Payload{
+		SessionID: "test-session", TranscriptPath: transcriptPath, CWD: cwd, HookEventName: "SessionEnd",
+	}, RunOptions{VaultRoot: vaultRoot, ProjectSlug: "test-project", VPVersion: "t", ClaimDir: claimDir, Launch: launch})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.LinkedNotes != 1 {
+		t.Errorf("LinkedNotes = %d, want 1 (the one note this run rewrote)", res.LinkedNotes)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("launches = %d, want 1", len(*calls))
+	}
+	owned := ownedArgs((*calls)[0])
+	if !slices.Contains(owned, first.NotePath) {
+		t.Errorf("--owned = %v, want the rewritten first note %s", owned, first.NotePath)
+	}
+	if slices.Contains(owned, second.NotePath) {
+		t.Errorf("--owned carries %s, whose rewrite failed", second.NotePath)
+	}
+	committed := strings.Split(gitOut(t, vaultRoot, "show", "--name-only", "--format=", "HEAD"), "\n")
+	if !slices.Contains(committed, first.NotePath) {
+		t.Errorf("HEAD files = %v, want the first note", committed)
+	}
+	if slices.Contains(committed, second.NotePath) {
+		t.Errorf("HEAD carries %s", second.NotePath)
+	}
+	manifests, _ := filepath.Glob(filepath.Join(vaultRoot, "Projects", "test-project", "transcripts", "*.manifest.json"))
+	if len(manifests) != 1 {
+		t.Fatalf("manifests = %v", manifests)
+	}
+	m, err := archive.ReadManifest(manifests[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.VaultRelSessionNote == first.NotePath || m.VaultRelSessionNote == second.NotePath {
+		t.Errorf("back-link = %q: written although the link step failed", m.VaultRelSessionNote)
 	}
 }

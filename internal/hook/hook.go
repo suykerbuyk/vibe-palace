@@ -506,10 +506,18 @@ func Run(ctx context.Context, payload Payload, opts RunOptions) (*Result, error)
 		// entry, closeable later via `vp archive backfill` / `vp archive
 		// link` (ADR-007).
 		link, linkErr := vault.TryLinkArchiveToSessions(opts.ProjectSlug, payload.SessionID, archiveRel)
+		// link.Updated names every note rewritten, ALSO when a later note failed:
+		// those rewrites are on disk and are this run's writes, so they are owned
+		// (and counted) whatever the error. Nothing else of a failed link is used.
+		for _, ref := range link.Updated {
+			owned.AddRel(ref.NotePath)
+		}
+		res.LinkedNotes = len(link.Updated)
 		switch {
 		case linkErr != nil:
 			slog.Warn("hook: could not link session notes to transcript (non-fatal, recoverable via vp archive backfill)",
-				"err", linkErr, "archive_session_id", payload.SessionID, "archive", archiveRel)
+				"err", linkErr, "archive_session_id", payload.SessionID, "archive", archiveRel,
+				"updated", len(link.Updated))
 		case !link.Found:
 			// No note carries this session id. Expected and fine: a session captured
 			// before ArchiveSessionID was recorded, or one whose only capture is still
@@ -544,10 +552,6 @@ func Run(ctx context.Context, payload Payload, opts RunOptions) (*Result, error)
 				slog.Warn("hook: archive manifest back-link failed; transcript is reachable from the note but not the reverse (non-fatal)",
 					"err", err, "manifest", archiveManifestPath, "note_path", link.Canonical.NotePath)
 			}
-			for _, ref := range link.Updated {
-				owned.AddRel(ref.NotePath)
-			}
-			res.LinkedNotes = len(link.Updated)
 			slog.Info("hook: linked session notes to transcript",
 				"updated", len(link.Updated), "canonical", link.Canonical.NotePath, "archive", archiveRel)
 		}

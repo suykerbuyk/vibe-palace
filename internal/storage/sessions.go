@@ -517,37 +517,96 @@ func (v *Vault) TryUpsertSessionByKey(project, sessionKey string, meta SessionMe
 
 // tryWriteSessionAt writes to a path while holding exactly one non-blocking
 // note-path lock. The caller already holds the sessions-directory lock.
+//
+// It OWNS the prose it is given: normalization repairs it and the repair is
+// reported in SessionRef.Normalized, never refused. A single-field rewrite of a
+// note already at rest must not use it; see tryLinkWriteSession.
 func (v *Vault) tryWriteSessionAt(project, date, fp string, iteration int, meta SessionMeta, body string) (SessionRef, error) {
-	path, err := v.SessionFile(project, date, fp, iteration)
+	m, err := v.marshalSessionAt(project, date, fp, iteration, meta, body)
 	if err != nil {
 		return SessionRef{}, err
 	}
+	if err := tryLockedWriteNote(v, m.path, m.data); err != nil {
+		return SessionRef{}, err
+	}
+	return m.ref(date, fp, iteration), nil
+}
+
+// tryLinkWriteSession is the link path's write: it changes exactly one field
+// (archive:) of a note it just read, so it must not also rewrite prose it does
+// not own (session_yaml_safety.go, errRewriteWouldNormalize). It marshals first
+// and refuses on normalization BEFORE the note lock and the write, so a refused
+// note is left byte-for-byte unchanged and the caller never reports it as
+// rewritten. The lock and write are the shared tail, tryLockedWriteNote.
+//
+// A purpose-named entry point rather than a flag on tryWriteSessionAt: which
+// callers may move prose is decided per entry point and visible to a reader,
+// never a boolean threaded through a shared writer.
+func (v *Vault) tryLinkWriteSession(project, date, fp string, iteration int, meta SessionMeta, body string) (SessionRef, error) {
+	m, err := v.marshalSessionAt(project, date, fp, iteration, meta, body)
+	if err != nil {
+		return SessionRef{}, err
+	}
+	if len(m.normalized) > 0 {
+		return SessionRef{}, errRewriteWouldNormalize(m.normalized)
+	}
+	if err := tryLockedWriteNote(v, m.path, m.data); err != nil {
+		return SessionRef{}, err
+	}
+	return m.ref(date, fp, iteration), nil
+}
+
+// marshaledSession is a note ready to write: where it goes, its bytes, and the
+// fields normalization repaired on the way.
+type marshaledSession struct {
+	path, rel, id string
+	data          []byte
+	normalized    []string
+}
+
+func (m marshaledSession) ref(date, fp string, iteration int) SessionRef {
+	return SessionRef{ID: m.id, NotePath: m.rel, Date: date, Fingerprint: fp, Iteration: iteration, Normalized: m.normalized}
+}
+
+// marshalSessionAt resolves a note's coordinates and marshals it. It writes
+// nothing and takes no lock.
+func (v *Vault) marshalSessionAt(project, date, fp string, iteration int, meta SessionMeta, body string) (marshaledSession, error) {
+	path, err := v.SessionFile(project, date, fp, iteration)
+	if err != nil {
+		return marshaledSession{}, err
+	}
 	if err := v.EnsureVaultDir(filepath.Dir(path)); err != nil {
-		return SessionRef{}, fmt.Errorf("ensure sessions dir: %w", err)
+		return marshaledSession{}, fmt.Errorf("ensure sessions dir: %w", err)
 	}
 	meta.Project, meta.Date, meta.Iteration = project, date, iteration
 	meta.ID = SessionStem(date, fp, iteration)
 	rel, err := v.SessionRelPath(project, date, fp, iteration)
 	if err != nil {
-		return SessionRef{}, err
+		return marshaledSession{}, err
 	}
 	meta.NotePath = rel
 	data, normalized, err := marshalSessionFile(meta, body)
 	if err != nil {
-		return SessionRef{}, err
+		return marshaledSession{}, err
 	}
+	return marshaledSession{path: path, rel: rel, id: meta.ID, data: data, normalized: normalized}, nil
+}
+
+// tryLockedWriteNote is the shared tail of the try-writers: one non-blocking
+// note-path lock, then the atomic fsynced write.
+func tryLockedWriteNote(v *Vault, path string, data []byte) error {
 	release, ok, err := vaultlock.TryAcquire(v.Root, path)
 	if err != nil {
-		return SessionRef{}, fmt.Errorf("storage: try lock session note: %w", err)
+		return fmt.Errorf("storage: try lock session note: %w", err)
 	}
 	if !ok {
-		return SessionRef{}, fmt.Errorf("storage: session note is locked: %s", path)
+		return fmt.Errorf("storage: session note is locked: %s", path)
 	}
 	defer func() { _ = release() }()
 	if err := atomicfile.Write(v.Root, path, data, atomicfile.WithFsync()); err != nil {
-		return SessionRef{}, fmt.Errorf("write session file: %w", err)
+		return fmt.Errorf("write session file: %w", err)
 	}
-	return SessionRef{ID: meta.ID, NotePath: rel, Date: date, Fingerprint: fp, Iteration: iteration, Normalized: normalized}, nil
+	return nil
 }
 
 // TagAutoCapture marks the note the hook writes unattended at the first Stop — a
@@ -685,6 +744,13 @@ type ArchiveLinkResult struct {
 	// Updated names every note whose archive: field now points at the manifest.
 	// Empty when the notes already carried it — the operation is idempotent, and
 	// "nothing to do" is reported as nothing updated, never as a failure.
+	//
+	// On an ERROR it still names the notes rewritten BEFORE the failure (the
+	// earlier rewrites are on disk and are not rolled back), so a caller that
+	// commits what it wrote can name them. It never names the note that failed:
+	// one whose read failed, whose write failed, or which was refused because
+	// rewriting it would also alter prose the linker does not own — that note is
+	// untouched on disk. Errors raised before the loop return the zero result.
 	Updated []SessionRef
 
 	// Canonical is the note the MANIFEST should point back at, and Found reports
@@ -747,9 +813,11 @@ type ArchiveLinkResult struct {
 //
 // # WHY THIS IS NON-BLOCKING AND HAS NO BLOCKING SIBLING
 //
-// internal/hook is this function's ONLY caller, once per SessionEnd, and that
-// hook has no timeout and no cancellation of its own (cmd/vp/cmd_hook.go passes
-// context.Background()). A blocking Acquire on the sessions-directory lock is
+// Its two callers are the Claude SessionEnd hook (internal/hook) and the Codex
+// receipt (capture.WriteCodexArchiveReceipt, from internal/codexhook), once per
+// SessionEnd each. The Claude hook has no timeout and no cancellation of its
+// own (cmd/vp/cmd_hook.go passes context.Background()) and the Codex hook has a
+// 3 s one. A blocking Acquire on the sessions-directory lock is
 // fine when only one session ends at a time. It is not fine under a
 // Chair-orchestrated multi-pane workflow where several subordinate panes'
 // SessionEnd hooks land on the SAME project within the same fraction of a
@@ -821,7 +889,7 @@ func (v *Vault) TryLinkArchiveToSessions(project, archiveSessionID, archiveRel s
 		}
 		meta, body, rerr := v.ReadSession(project, date, fp, iteration)
 		if rerr != nil {
-			return ArchiveLinkResult{}, fmt.Errorf("read session %s: %w", stem, rerr)
+			return res, fmt.Errorf("read session %s: %w", stem, rerr)
 		}
 
 		ref := SessionRef{ID: stem, NotePath: rel, Date: date, Fingerprint: fp, Iteration: iteration}
@@ -831,12 +899,11 @@ func (v *Vault) TryLinkArchiveToSessions(project, archiveSessionID, archiveRel s
 		// history on every SessionEnd for no gain.
 		if meta.Archive != archiveRel {
 			meta.Archive = archiveRel
-			written, werr := v.tryWriteSessionAt(project, date, fp, iteration, meta, body)
-			if werr != nil {
-				return ArchiveLinkResult{}, fmt.Errorf("link session %s: %w", stem, werr)
-			}
-			if len(written.Normalized) > 0 {
-				return ArchiveLinkResult{}, fmt.Errorf("link session %s: %w", stem, errRewriteWouldNormalize(written.Normalized))
+			// Refuses a normalizing note BEFORE writing it (tryLinkWriteSession), so
+			// a failure here leaves THIS note untouched and res names exactly the
+			// notes already rewritten: returned with the error, never discarded.
+			if _, werr := v.tryLinkWriteSession(project, date, fp, iteration, meta, body); werr != nil {
+				return res, fmt.Errorf("link session %s: %w", stem, werr)
 			}
 			res.Updated = append(res.Updated, ref)
 		}
@@ -1185,7 +1252,7 @@ func (v *Vault) BackfillArchiveLink(project, sessionID, archiveRel string) (Arch
 		}
 		meta, body, rerr := v.ReadSession(project, date, fp, iteration)
 		if rerr != nil {
-			return ArchiveLinkResult{}, fmt.Errorf("read session %s: %w", stem, rerr)
+			return res, fmt.Errorf("read session %s: %w", stem, rerr)
 		}
 
 		// Identity conflict: this note already claims to come from a DIFFERENT
