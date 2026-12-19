@@ -77,24 +77,32 @@ build-ort: ## Build the OPTIONAL native ONNX-Runtime embedder (CGO, -tags ORT, o
 vet: ## Run go vet
 	go vet ./...
 
-# GO_SOURCES is the formatting gate's file list, and the two prunes are both
-# load-bearing.
+# GO_SOURCES is the formatting gate's file list: every .go file cmd/go would
+# compile. The prunes are load-bearing.
 #
 # 🔴 `find`, NEVER `git ls-files`. ls-files lists only TRACKED files, so a gate
 # run before `git add` silently skips the new files just written and reports
 # CLEAN BY OMISSION — the standing rule in the project's resume, and a
 # formatting gate is exactly where it bites: new files are the ones most likely
-# to be unformatted.
+# to be unformatted. (`git ls-files --cached --others --exclude-standard` does
+# list untracked files, but it also lists third_party and needs a git checkout:
+# in a tarball it fails and leaves an empty list.)
 #
-# The .claude and .wt prunes keep a subagent/plan worktree's checked-out copy of
-# this module (under .claude/worktrees/ or, per ADR-017, <root>/.wt/) out of the
-# count; without them the gate reports the same file twice and can fail on a tree
-# the developer cannot edit.
+# The prune is cmd/go's own rule (testutil.GoIgnoredDir): a directory whose name
+# begins with "." or "_" is never compiled, so it is never listed. That covers
+# .git, .claude and .wt (a subagent/plan worktree's checked-out copy of this
+# module, per ADR-017) and every git-ignored scratch tree an operator or Chair
+# checkout accumulates (.chair-scratch, .cache, .vp/tmp) BY CONSTRUCTION, not by
+# a hand-list the next scratch directory would escape. Without it the gate
+# reports every scratch copy too and, at a few tens of thousands of files,
+# overflows the shell's argument limit. An untracked ORDINARY directory is still
+# listed. `.?*` does not match the walk root `.`, so the root is never pruned.
+# testdata is deliberately NOT pruned: gofmt covers it today.
 #
 # The third_party prune keeps `make fmt` from ever rewriting a vendored copy:
 # third_party/coder-hnsw must stay byte-identical to upstream plus its patch,
 # which scripts/check-hnsw-vendor.sh verifies.
-GO_SOURCES = $(shell find . -name '*.go' -not -path './.git/*' -not -path './.claude/*' -not -path './.wt/*' -not -path './third_party/*')
+GO_SOURCES = $(shell find . \( -name '.?*' -o -name '_*' -o -path ./third_party \) -prune -o -name '*.go' -print)
 
 .PHONY: fmt
 fmt: ## Rewrite every Go source in place with gofmt
@@ -105,9 +113,16 @@ fmt: ## Rewrite every Go source in place with gofmt
 # sat at HEAD unnoticed. Nothing in this Makefile and nothing in
 # .github/workflows ran gofmt at all before this target existed. The non-empty
 # check is what turns the report into a failure.
+#
+# gofmt's own status is a failure too: a syntax error or an unreadable path
+# prints to stderr and exits nonzero with nothing on stdout, which the non-empty
+# check alone read as clean. And with no file arguments gofmt reads stdin and
+# exits 0, so an empty source list (run from the wrong directory) must fail
+# rather than pass vacuously.
 .PHONY: fmt-check
 fmt-check: ## FAIL if any Go source is not gofmt-clean
-	@drift="$$(gofmt -l $(GO_SOURCES))"; \
+	@[ -n "$(GO_SOURCES)" ] || { echo "fmt-check: no Go sources found" >&2; exit 1; }; \
+	drift="$$(gofmt -l $(GO_SOURCES))" || { echo "fmt-check: gofmt failed" >&2; exit 1; }; \
 	if [ -n "$$drift" ]; then \
 		echo "gofmt drift — run 'make fmt':" >&2; \
 		echo "$$drift" | sed 's/^/  /' >&2; \

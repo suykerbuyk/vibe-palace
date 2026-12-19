@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/suykerbuyk/vibe-palace/internal/testutil"
 )
 
 func repoRoot(t *testing.T) string {
@@ -25,15 +27,24 @@ func repoRoot(t *testing.T) string {
 // nonTestGoFiles maps every non-test .go file under the repo (relative path) to its text.
 func nonTestGoFiles(t *testing.T) map[string]string {
 	t.Helper()
-	root := repoRoot(t)
+	return nonTestGoFilesUnder(t, repoRoot(t))
+}
+
+// nonTestGoFilesUnder is nonTestGoFiles over an explicit root, so a fixture tree
+// can drive it. Directories are pruned by cmd/go's own rule (testutil.GoIgnoredDir),
+// not a hand-list: code under a "." or "_" dir or testdata can never be compiled
+// into vp, and the hand-list read an operator scratch copy of the whole tree
+// (.chair-scratch) and reported its copies of the label floor as second homes.
+// An untracked ORDINARY directory is still read. The root itself is never pruned.
+func nonTestGoFilesUnder(t *testing.T, root string) map[string]string {
+	t.Helper()
 	out := map[string]string{}
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if d.IsDir() {
-			switch d.Name() {
-			case ".git", ".wt", "node_modules", "vendor":
+			if p != root && testutil.GoIgnoredDir(d.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -106,5 +117,38 @@ func TestLabelMigrationsAreNeverReachableFromAHookOrMCP(t *testing.T) {
 				t.Errorf("%s (hook/MCP side) calls %s", rel, f)
 			}
 		}
+	}
+}
+
+// TestNonTestGoFilesSkipsGoIgnoredDirs pins the walk's prune: ignored scratch
+// copies of the source (".scratch", "_old", testdata) are not read, an ordinary
+// untracked directory is, and _test.go files are never returned.
+func TestNonTestGoFilesSkipsGoIgnoredDirs(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{
+		".scratch/cmd/vp/label_floor.go",
+		"_old/x.go",
+		"internal/newpkg/x.go",
+		"internal/newpkg/x_test.go",
+		"internal/testdata/y.go",
+	} {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("package p\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := nonTestGoFilesUnder(t, root)
+	if len(got) != 1 {
+		var names []string
+		for k := range got {
+			names = append(names, k)
+		}
+		t.Fatalf("want only internal/newpkg/x.go, got %v", names)
+	}
+	if _, ok := got["internal/newpkg/x.go"]; !ok {
+		t.Errorf("the untracked ordinary directory's file was not read: %v", got)
 	}
 }

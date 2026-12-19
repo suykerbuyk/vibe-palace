@@ -74,7 +74,11 @@ awk -v root="$root" '
 		return (r == "y")
 	}
 	function find_unique(base,   cmd, line, hits, only) {
-		cmd = "find . -type f -name \"" base "\" -not -path \"./.git/*\" -not -path \"./.claude/*\" -not -path \"./.wt/*\" 2>/dev/null"
+		# Prune dot- and underscore-prefixed DIRECTORIES (the set cmd/go ignores:
+		# .git, .claude, .wt and every git-ignored scratch tree). -type d keeps a
+		# dotfile such as .goreleaser.yml findable. No apostrophes in this awk
+		# program: it lives inside a shell single-quoted string.
+		cmd = "find . -type d \\( -name \".?*\" -o -name \"_*\" \\) -prune -o -type f -name \"" base "\" -print 2>/dev/null"
 		hits = 0; only = ""
 		while ((cmd | getline line) > 0) { hits++; only = line }
 		close(cmd)
