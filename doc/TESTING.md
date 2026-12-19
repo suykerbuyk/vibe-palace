@@ -536,7 +536,7 @@ context resolver, and config into a single test fixture.
 | `FrictionScoringOnCapture` | tools → capture → storage | No | `vp_capture_session` computes and persists friction score; high-friction transcript scores >= 50, smooth < 20 |
 | `FrictionScoringNoTranscript` | tools → storage | No | Session without transcript gets friction_score = 0 |
 | `FrictionTrendsEndToEnd` | tools → capture → storage | No | `vp_get_friction_trends` returns correctly aggregated weekly metrics from stored sessions |
-| `HostParityFootprint` | MCP stdio → capture → archive → storage | No | Post-defaults hook-less path: derived `clientInfo=grok`, flag omitted → note + inline archive bi-link + friction + zero makeHandler WARN; Claude SessionEnd leg on a separate temp vault; structural equivalence not byte identity |
+| `HostParityFootprint` | MCP stdio → capture → archive → storage; real `vp codex hook session-end` binary for the Codex leg | No | Three hosts under one shared matrix (`assertSharedMatrix`). Post-defaults hook-less path: derived `clientInfo=grok`, flag omitted → note + inline archive bi-link + friction + zero makeHandler WARN; Claude SessionEnd leg on a separate temp vault; Codex SessionEnd leg through the built binary under the detach-disabled env, adapter `codex-raw`, back-link asserted through the matrix only, and friction pinned at exactly 0 as a TRIPWIRE (Codex scores none by design, task `friction-scoring-for-codex-sessions`; a `>= 0` bound could never fire). `structural_equivalence` requires all three footprints and three pairwise-distinct adapters (`inline`, `claude-code`, `codex-raw`); structural equivalence, not byte identity |
 | `HostParityNoAutoArchiveUnknownHost` | MCP stdio → capture | No | Unknown host without `archive_transcript` stays thin (no auto inline archive) |
 | `FrictionTrendsEmpty` | tools → capture → storage | No | Trends for project with no sessions returns empty result |
 | `FrictionSearchByMinScore` | storage | No | `SearchSessions` with minFriction filter returns only sessions above threshold |
@@ -4128,7 +4128,39 @@ The CLI integration test skips only when `codex` is absent and otherwise uses an
 isolated `CODEX_HOME`. Hook and session-end tests assert the actual archive hash,
 receipt provenance, note-to-archive link, no self-backlink from a stub receipt,
 prompt lock refusal, and failure output without a success-shaped archive line.
-`internal/codexhook` has a hermetic `TestMain`. Run
+`internal/codexhook` has a hermetic `TestMain`.
+
+`vp check --check codex-host` is structural. Its verdicts are `Pass` (our MCP
+entry and both hooks correct; the text still says hook trust is not observable,
+so a pass means configured, not that the hooks will run), `Fail` (our entry is
+registered but an owned hook row is missing, duplicated or wrong; the summary
+names `vp mcp install --codex` and states the re-trust cost conditionally), and
+`Info` for everything vp cannot qualify (not configured, a disabled or foreign
+entry, `features.hooks=false`, an unreadable or malformed file, a working
+legacy command form). `internal/check/codex_host_test.go` drives it with
+hand-written literal JSON fixtures, never ones generated from the descriptor
+they check: absent event keys, `{"hooks":{}}` and empty event lists fail while a
+present but malformed structure is `Info`; `timeout` and
+`additionalContextLimit` must be JSON integers (`3.0`, `1200.0`, `1.2e3` and
+strings fail); an omitted SessionEnd matcher passes and any other matcher
+fails; a command must be a vp executable followed by exactly
+`codex hook <event>` (a quoted absolute vp path is legacy `Info`, a non-vp
+command that merely ends in the suffix fails; the basename compares
+case-insensitively on Windows only and leading and trailing ASCII
+space, tab, CR and LF are trimmed, not Unicode space); `commandWindows` counts
+only on Windows, where the effective command is `commandWindows` if present and
+`command` otherwise; and the owned row's position is reported as group index N
+of M, hook index H of K. `TestCodexHostAgreesWithTheInstaller` is the one
+generated fixture and catches a value re-spelled in `internal/check`. The
+`internal/codexhook` descriptor (`OwnedHookSpecs`) is pinned by
+`TestOwnedHookSpecsHandWrittenPins` (literal values) and
+`TestOwnedHookSpecsMatchTheInstalledFile`. The real-entry-point tests set
+`HOME`, `USERPROFILE` and `CODEX_HOME` to distinct temp directories and prove
+each is read: `CODEX_HOME` selects config and hooks, `HOME` selects the skills
+directory (two calls, two HOME fixtures, differing results), and an empty
+`CODEX_HOME` falls back to `HOME/.codex`. None touches the real `~/.codex`.
+
+Run
 `go test ./internal/sourceaudit -count=1` separately because `make test` uses
 `-short` and skips the derived writer gate. Live IDE discovery and trusted
 SessionStart ordering remain release smokes; a skipped or unrun smoke is not a

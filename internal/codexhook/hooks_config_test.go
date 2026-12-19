@@ -44,7 +44,7 @@ func TestHooksInstallPreservesOtherHooksAndUnknownFields(t *testing.T) {
 	if _, ok := hooks["SessionEnd"]; !ok {
 		t.Fatalf("unrelated hook event was lost: %s", raw)
 	}
-	if !strings.Contains(string(raw), sessionStartMatcher) {
+	if !strings.Contains(string(raw), SessionStartMatcher) {
 		t.Fatalf("Codex hook registration missing matcher: %s", raw)
 	}
 	commandHook := rows[1].(map[string]any)["hooks"].([]any)[0].(map[string]any)
@@ -181,7 +181,7 @@ func TestInstallHooksReportsChangedOnlyOnChange(t *testing.T) {
 // operator gets two hooks per event and Codex runs vp twice per session.
 func TestInstallHooksReplacesLegacyAbsoluteCommandWithoutDuplicating(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hooks.json")
-	legacy := `{"hooks":{"SessionStart":[{"matcher":"` + sessionStartMatcher + `","hooks":[{"type":"command","command":"\"/home/someone/.local/bin/vp\" codex hook session-start","additionalContextLimit":1200}]}],"SessionEnd":[{"matcher":"other","hooks":[{"type":"command","command":"\"/home/someone/.local/bin/vp\" codex hook session-end","timeout":3}]}]}}`
+	legacy := `{"hooks":{"SessionStart":[{"matcher":"` + SessionStartMatcher + `","hooks":[{"type":"command","command":"\"/home/someone/.local/bin/vp\" codex hook session-start","additionalContextLimit":1200}]}],"SessionEnd":[{"matcher":"other","hooks":[{"type":"command","command":"\"/home/someone/.local/bin/vp\" codex hook session-end","timeout":3}]}]}}`
 	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -329,5 +329,243 @@ func TestInstallHooksReportsChangedOnAFormattingOnlyRewrite(t *testing.T) {
 	}
 	if !changed {
 		t.Fatal("a formatting-only difference reported changed=false; the no-op guard would then hide a real rewrite")
+	}
+}
+
+// TestOwnedHookSpecsMatchTheInstalledFile proves the installer builds its rows
+// from the descriptor: every field InstallHooks writes equals what
+// OwnedHookSpecs says it writes.
+func TestOwnedHookSpecsMatchTheInstalledFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	if _, err := InstallHooks(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+			Hooks   []struct {
+				Type    string `json:"type"`
+				Command string `json:"command"`
+				Timeout *int   `json:"timeout"`
+				Limit   *int   `json:"additionalContextLimit"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	specs := OwnedHookSpecs()
+	if len(specs) != 2 {
+		t.Fatalf("specs = %d, want 2", len(specs))
+	}
+	for _, spec := range specs {
+		groups := doc.Hooks[spec.Event]
+		if len(groups) != 1 || len(groups[0].Hooks) != 1 {
+			t.Fatalf("%s: installed %d groups, want exactly one group with one handler", spec.Event, len(groups))
+		}
+		g, h := groups[0], groups[0].Hooks[0]
+		if g.Matcher != spec.Matcher || h.Type != "command" || h.Command != spec.Command {
+			t.Errorf("%s: installed matcher=%q type=%q command=%q, spec wants %q %q", spec.Event, g.Matcher, h.Type, h.Command, spec.Matcher, spec.Command)
+		}
+		if (spec.Timeout == 0) != (h.Timeout == nil) || (h.Timeout != nil && *h.Timeout != spec.Timeout) {
+			t.Errorf("%s: installed timeout %v, spec wants %d (0 = absent)", spec.Event, h.Timeout, spec.Timeout)
+		}
+		if (spec.AdditionalContextLimit == 0) != (h.Limit == nil) || (h.Limit != nil && *h.Limit != spec.AdditionalContextLimit) {
+			t.Errorf("%s: installed additionalContextLimit %v, spec wants %d (0 = absent)", spec.Event, h.Limit, spec.AdditionalContextLimit)
+		}
+		if !strings.HasSuffix(spec.Command, spec.Suffix) {
+			t.Errorf("%s: command %q does not end in its identity suffix %q", spec.Event, spec.Command, spec.Suffix)
+		}
+	}
+}
+
+// TestOwnedHookSpecsHandWrittenPins spells every descriptor value as a literal.
+// TestOwnedHookSpecsMatchTheInstalledFile cannot catch a value changed in the
+// descriptor alone, because the installer follows the descriptor; this one
+// does, and internal/check's literal fixtures then depend on it.
+func TestOwnedHookSpecsHandWrittenPins(t *testing.T) {
+	specs := OwnedHookSpecs()
+	if len(specs) != 2 {
+		t.Fatalf("specs = %d, want 2", len(specs))
+	}
+	start, end := specs[0], specs[1]
+	if start.Event != "SessionStart" || start.Matcher != "^(startup|resume|clear|compact|fork)$" ||
+		start.MatcherMayBeOmitted || start.Command != "vp codex hook session-start" ||
+		start.Suffix != " codex hook session-start" || strings.Join(start.Args, " ") != "codex hook session-start" ||
+		start.Timeout != 0 || start.AdditionalContextLimit != 1200 {
+		t.Errorf("SessionStart spec drifted: %+v", start)
+	}
+	if end.Event != "SessionEnd" || end.Matcher != "other" || !end.MatcherMayBeOmitted ||
+		end.Command != "vp codex hook session-end" || end.Suffix != " codex hook session-end" ||
+		strings.Join(end.Args, " ") != "codex hook session-end" || end.Timeout != 3 || end.AdditionalContextLimit != 0 {
+		t.Errorf("SessionEnd spec drifted: %+v", end)
+	}
+	if SessionStartMatcher != "^(startup|resume|clear|compact|fork)$" || SessionEndMatcher != "other" || SessionEndTimeout != 3 {
+		t.Errorf("exported constants drifted: %q %q %d", SessionStartMatcher, SessionEndMatcher, SessionEndTimeout)
+	}
+}
+
+// A command the shell runs fine can carry trailing ASCII delimiters. Ownership
+// is ONE rule shared by the installer, the remover and internal/check, and it
+// trims the same ASCII space, tab, CR and LF the checker's command parse does,
+// so such a row is ours, not a foreign row a second install would sit beside.
+func TestInstallHooksReplacesATrailingSpaceRowWithoutDuplicating(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	trailing := `{"hooks":{"SessionStart":[{"matcher":"^(startup|resume|clear|compact|fork)$","hooks":[{"type":"command","command":"vp codex hook session-start \t","additionalContextLimit":1200}]}],"SessionEnd":[{"matcher":"other","hooks":[{"type":"command","command":"vp codex hook session-end  ","timeout":3}]}]}}`
+	if err := os.WriteFile(path, []byte(trailing), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallHooks(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for event, want := range map[string]string{"SessionStart": "vp codex hook session-start", "SessionEnd": "vp codex hook session-end"} {
+		groups := doc.Hooks[event]
+		if len(groups) != 1 || len(groups[0].Hooks) != 1 || groups[0].Hooks[0].Command != want {
+			t.Errorf("%s after install = %+v, want exactly one row %q (a trailing-space row must be REPLACED, not sat beside)", event, groups, want)
+		}
+	}
+}
+
+func TestOwnershipDoesNotTrimANonBreakingSpace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	nbsp := `{"hooks":{"SessionEnd":[{"matcher":"other","hooks":[{"type":"command","command":"vp codex hook session-end\u00a0","timeout":3}]}]}}`
+	if err := os.WriteFile(path, []byte(nbsp), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallHooks(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	// U+00A0 is not a shell delimiter, so that row is not ours: it is kept as a
+	// foreign row and a canonical owned row is added beside it.
+	if got := strings.Count(string(raw), "session-end"); got != 2 {
+		t.Errorf("rows mentioning session-end = %d, want 2 (the NBSP row stays foreign, ours is added):\n%s", got, raw)
+	}
+	if !strings.Contains(string(raw), `"command": "vp codex hook session-end"`) {
+		t.Errorf("canonical owned row not written:\n%s", raw)
+	}
+}
+
+func TestRemoveHooksRemovesATrailingSpaceRow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	body := `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"vp codex hook session-start  "}]}],"SessionEnd":[{"hooks":[{"type":"command","command":"vp codex hook session-end\r\n"}]}]}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveSessionStartHook(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveSessionEndHook(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	if strings.Contains(string(raw), "codex hook") {
+		t.Errorf("a trailing-delimiter row survived removal:\n%s", raw)
+	}
+}
+
+// vp must never replace or remove a hook row that does not run vp. A command
+// that merely ENDS in the identity suffix (echo codex hook session-end) is
+// foreign, with or without trailing delimiters.
+func TestInstallHooksKeepsForeignCommandsThatEndInTheSuffix(t *testing.T) {
+	for name, foreign := range map[string]string{
+		"echo":           `echo codex hook session-end`,
+		"echo trailing":  `echo codex hook session-end  `,
+		"quoted echo":    `\"/bin/echo\" codex hook session-end`,
+		"extra arg":      `vp codex hook session-end --extra`,
+		"vpx executable": `vpx codex hook session-end`,
+	} {
+		path := filepath.Join(t.TempDir(), "hooks.json")
+		body := `{"hooks":{"SessionEnd":[{"matcher":"other","hooks":[{"type":"command","command":"` + foreign + `"}]}]}}`
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := InstallHooks(path); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := os.ReadFile(path)
+		var doc struct {
+			Hooks map[string][]struct {
+				Hooks []struct {
+					Command string `json:"command"`
+				} `json:"hooks"`
+			} `json:"hooks"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		var cmds []string
+		for _, g := range doc.Hooks["SessionEnd"] {
+			for _, h := range g.Hooks {
+				cmds = append(cmds, h.Command)
+			}
+		}
+		want := strings.ReplaceAll(strings.ReplaceAll(foreign, `\"`, `"`), `\\`, `\`)
+		canonical := 0
+		kept := false
+		for _, c := range cmds {
+			if c == "vp codex hook session-end" {
+				canonical++
+			}
+			if c == want {
+				kept = true
+			}
+		}
+		if !kept || canonical != 1 || len(cmds) != 2 {
+			t.Errorf("%s: SessionEnd commands after install = %q, want the foreign %q kept plus exactly one canonical row", name, cmds, want)
+		}
+	}
+}
+
+func TestRemoveHooksKeepForeignCommandsThatEndInTheSuffix(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	body := `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo codex hook session-start"},{"type":"command","command":"echo codex hook session-start  "}]}],"SessionEnd":[{"hooks":[{"type":"command","command":"echo codex hook session-end"},{"type":"command","command":"echo codex hook session-end  "}]}]}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveSessionStartHook(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveSessionEndHook(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	for _, want := range []string{"echo codex hook session-start\"", "echo codex hook session-start  \"", "echo codex hook session-end\"", "echo codex hook session-end  \""} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("foreign command %q was removed:\n%s", want, raw)
+		}
+	}
+}
+
+func TestInstallHooksStillReplacesLegacyVPForms(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hooks.json")
+	body := `{"hooks":{"SessionEnd":[{"matcher":"other","hooks":[{"type":"command","command":"\"/home/x/.local/bin/vp\" codex hook session-end"},{"type":"command","command":"/usr/bin/vp codex hook session-end  "},{"type":"command","command":"vp codex hook session-end\t"}]}]}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallHooks(path); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	if got := strings.Count(string(raw), "session-end"); got != 1 {
+		t.Errorf("session-end rows after install = %d, want exactly 1:\n%s", got, raw)
 	}
 }

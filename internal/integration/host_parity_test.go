@@ -424,19 +424,100 @@ func TestIntegrationHostParityFootprint(t *testing.T) {
 		}
 	})
 
-	t.Run("structural_equivalence", func(t *testing.T) {
-		// Both legs must have populated footprints (subtests ran).
-		if grokFP.NotePath == "" || claudeFP.NotePath == "" {
-			t.Fatal("both host legs must run before equivalence check")
+	var codexFP structuralFootprint
+	t.Run("codex_session_end", func(t *testing.T) {
+		// Drives the REAL `vp codex hook session-end` through a built binary, the
+		// way TestIntegrationCodexSessionEndArchivesExactTranscriptAndLinksReceipt
+		// does, and holds its footprint to the shared matrix. env.iso.Environ()
+		// carries detachlaunch.DisableEnv, so no detached `vp drain archives`
+		// child outlives the test and writes into the vault during cleanup. The
+		// marker and back-link behaviours have their own tests (codexhook's
+		// marker_lifecycle_test.go, codex_session_e2e_test.go); the back-link is
+		// asserted here through assertSharedMatrix and nowhere else.
+		env := setupFreshEnv(t)
+		bin := buildVPBinary(t)
+		runVP(t, bin, env, nil, "init", env.projectDir, "--name", "parity-codex", "--vault-path", env.vaultPath, "--no-git")
+		source := filepath.Join(t.TempDir(), "rollout.jsonl")
+		if err := os.WriteFile(source, []byte("{\"codex_record\":\"PARITY_ARCHIVE_MARKER_42\"}\n"), 0o600); err != nil {
+			t.Fatal(err)
 		}
-		// Shared: both have real notes, archives, bi-links, adapters.
-		for _, tt := range []struct {
+		event, _ := json.Marshal(map[string]string{"session_id": "thr_parity", "cwd": env.projectDir, "transcript_path": source, "hook_event_name": "SessionEnd"})
+		run := testinfra.RunCLI(t, env.iso.Environ(), env.projectDir, event, "codex", "hook", "session-end")
+		if run.ExitCode != 0 || !strings.Contains(run.Stdout, "archived:") {
+			t.Fatalf("SessionEnd exit=%d stdout=%s stderr=%s", run.ExitCode, run.Stdout, run.Stderr)
+		}
+		vault := storage.NewVault(env.vaultPath)
+		sessions, _, err := vault.ListSessions("parity-codex", "", "", 10)
+		if err != nil {
+			t.Fatalf("ListSessions: %v", err)
+		}
+		if len(sessions) != 1 {
+			t.Fatalf("expected exactly 1 session note (the receipt), got %d", len(sessions))
+		}
+		meta := sessions[0]
+		entry, err := archive.ResolveEntry(env.vaultPath, "parity-codex", "thr_parity")
+		if err != nil {
+			t.Fatalf("ResolveEntry: %v", err)
+		}
+		m, err := archive.ReadManifest(entry.ManifestPath)
+		if err != nil {
+			t.Fatalf("ReadManifest: %v", err)
+		}
+		codexFP = structuralFootprint{
+			NotePath:          meta.NotePath,
+			SessionID:         meta.ID,
+			ArchiveRel:        meta.Archive,
+			ArchiveSessionID:  meta.ArchiveSessionID,
+			ManifestPath:      entry.ManifestPath,
+			ArchivePath:       entry.ArchivePath,
+			ManifestBackLink:  m.VaultRelSessionNote,
+			FrictionScore:     meta.FrictionScore,
+			Adapter:           m.Adapter,
+			ArchiveSessionSrc: meta.ArchiveSessionIDSource,
+		}
+		assertSharedMatrix(t, vault, codexFP, 0)
+
+		// Codex-specific provenance (honest differences, off the shared matrix).
+		if meta.ArchiveSessionID != "thr_parity" {
+			t.Errorf("archive_session_id = %q, want the Codex session id", meta.ArchiveSessionID)
+		}
+		if codexFP.Adapter != archive.CodexRawAdapterName {
+			t.Errorf("manifest adapter = %q, want %q", codexFP.Adapter, archive.CodexRawAdapterName)
+		}
+		if codexFP.ArchiveSessionSrc != storage.ArchiveIDSourceCodexSessionEnd {
+			t.Errorf("archive source = %q, want %q", codexFP.ArchiveSessionSrc, storage.ArchiveIDSourceCodexSessionEnd)
+		}
+		if meta.Host != storage.HostCodex {
+			t.Errorf("host = %q, want %q", meta.Host, storage.HostCodex)
+		}
+		// FRICTION IS A TRIPWIRE, NOT A FLOOR. Codex scores no friction by
+		// construction: capture/codex_receipt.go bypasses the scoring pipeline on
+		// purpose and no call site exists on any Codex path (task
+		// friction-scoring-for-codex-sessions). assertSharedMatrix would accept
+		// minFriction 0 here, but ">= 0" can never fire. Pinning == 0 means the day
+		// Codex gains friction scoring this reddens and points whoever did it at
+		// the parity bar, instead of leaving a silent hole. Failing on an
+		// improvement is chosen deliberately: it fails loudly.
+		if codexFP.FrictionScore != 0 {
+			t.Errorf("friction_score = %d, want exactly 0: Codex scores no friction by design (friction-scoring-for-codex-sessions); if that task landed, update this tripwire", codexFP.FrictionScore)
+		}
+	})
+
+	t.Run("structural_equivalence", func(t *testing.T) {
+		// All three legs must have populated footprints (subtests ran).
+		if grokFP.NotePath == "" || claudeFP.NotePath == "" || codexFP.NotePath == "" {
+			t.Fatal("all three host legs must run before equivalence check")
+		}
+		// Shared: every host has real notes, archives, bi-links, adapters.
+		fps := []struct {
 			name string
 			fp   structuralFootprint
 		}{
 			{"grok", grokFP},
 			{"claude", claudeFP},
-		} {
+			{"codex", codexFP},
+		}
+		for _, tt := range fps {
 			if tt.fp.NotePath == "" || tt.fp.ArchiveRel == "" || tt.fp.ArchivePath == "" {
 				t.Errorf("%s missing core footprint fields: %+v", tt.name, tt.fp)
 			}
@@ -447,15 +528,22 @@ func TestIntegrationHostParityFootprint(t *testing.T) {
 				t.Errorf("%s missing adapter", tt.name)
 			}
 		}
-		// Honest differences that must NOT be equal:
-		if grokFP.Adapter == claudeFP.Adapter {
-			t.Errorf("adapters unexpectedly equal (%q) — provenance requires they differ (inline vs claude-code)", grokFP.Adapter)
+		// Honest differences that must NOT be equal: provenance requires every
+		// host to carry its own adapter (inline vs claude-code vs codex-raw).
+		wantAdapter := map[string]string{
+			"grok":   archive.InlineAdapterName,
+			"claude": archive.ClaudeCodeAdapterName,
+			"codex":  archive.CodexRawAdapterName,
 		}
-		if grokFP.Adapter != archive.InlineAdapterName {
-			t.Errorf("grok adapter = %q, want inline", grokFP.Adapter)
-		}
-		if claudeFP.Adapter != archive.ClaudeCodeAdapterName {
-			t.Errorf("claude adapter = %q, want claude-code", claudeFP.Adapter)
+		seen := map[string]string{}
+		for _, tt := range fps {
+			if tt.fp.Adapter != wantAdapter[tt.name] {
+				t.Errorf("%s adapter = %q, want %q", tt.name, tt.fp.Adapter, wantAdapter[tt.name])
+			}
+			if other, dup := seen[tt.fp.Adapter]; dup {
+				t.Errorf("adapters unexpectedly equal (%q) for %s and %s — provenance requires they differ", tt.fp.Adapter, other, tt.name)
+			}
+			seen[tt.fp.Adapter] = tt.name
 		}
 		if grokFP.ArchiveSessionSrc != storage.ArchiveIDSourceInline {
 			t.Errorf("grok archive source = %q, want inline", grokFP.ArchiveSessionSrc)

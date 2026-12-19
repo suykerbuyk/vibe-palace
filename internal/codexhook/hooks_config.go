@@ -9,10 +9,24 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
-const sessionStartMatcher = "^(startup|resume|clear|compact|fork)$"
+// The matchers and timeout Vibe-Palace writes for its two Codex hooks. They are
+// exported, together with OwnedHookSpecs, so internal/check validates a
+// hooks.json against the SAME values the installer writes instead of keeping a
+// second copy of them.
+const (
+	// SessionStartMatcher covers every SessionStart source Codex defines: its
+	// embedded schema declares `source` as exactly these five values.
+	SessionStartMatcher = "^(startup|resume|clear|compact|fork)$"
+	// SessionEndMatcher is the only SessionEnd reason Codex has: its schema
+	// declares `reason` as `const: "other"`.
+	SessionEndMatcher = "other"
+	// SessionEndTimeout is the SessionEnd hook's timeout in seconds.
+	SessionEndTimeout = 3
+)
 
 // vpHookCommand is the executable name Codex runs for both Vibe-Palace hooks.
 //
@@ -33,12 +47,160 @@ const vpHookCommand = "vp"
 // Identity is the command's SUFFIX, deliberately: it holds for the legacy
 // quoted-absolute command, for the bare one, and for any path a past vp wrote,
 // so an install replaces whichever form it finds instead of appending a second
-// row beside it. RemoveSessionStartHook and RemoveSessionEndHook spell the same
-// two strings inline; they are out of scope for this change.
+// row beside it. The identity TEST is OwnsHandler (shared by the installer, both
+// removers and internal/check): the suffix alone is not enough, because a
+// foreign command can end in the same words.
 const (
 	sessionStartSuffix = " codex hook session-start"
 	sessionEndSuffix   = " codex hook session-end"
 )
+
+// CommandKind says how a hook command relates to Vibe-Palace's own command.
+type CommandKind int
+
+const (
+	// CommandCanonical is exactly HookSpec.Command (after the ASCII trim).
+	CommandCanonical CommandKind = iota
+	// CommandLegacy runs vp with exactly HookSpec.Args but is spelled otherwise:
+	// an absolute path, a double-quoted path, or a vp.exe basename.
+	CommandLegacy
+	// CommandForeign does not run vp as spec requires.
+	CommandForeign
+)
+
+// isShellDelimiter is the command-line delimiter set: ASCII space, tab, CR, LF.
+// It is deliberately NOT unicode.IsSpace: to a shell U+00A0 is part of a token,
+// so a command ending in one is not the command it looks like.
+func isShellDelimiter(r rune) bool { return r == ' ' || r == '\t' || r == '\r' || r == '\n' }
+
+// ClassifyCommand is THE parser for a hook command, shared by the installer,
+// both removers and internal/check. It trims the ASCII delimiters, then reports
+// CommandCanonical for spec.Command itself, CommandLegacy for a vp executable
+// (basename vp or vp.exe, bare or a double-quoted path) followed by exactly
+// spec.Args, and CommandForeign for anything else, including an empty string,
+// an unterminated quote and any other executable. The basename comparison
+// ignores case when goos is "windows" and is exact elsewhere.
+func ClassifyCommand(cmd string, spec HookSpec, goos string) CommandKind {
+	cmd = strings.Trim(cmd, " \t\r\n")
+	if cmd == spec.Command {
+		return CommandCanonical
+	}
+	if cmd == "" {
+		return CommandForeign
+	}
+	var exe, rest string
+	if cmd[0] == '"' {
+		end := strings.IndexByte(cmd[1:], '"')
+		if end < 0 {
+			return CommandForeign
+		}
+		exe, rest = cmd[1:1+end], cmd[2+end:]
+		if rest != "" && !isShellDelimiter(rune(rest[0])) {
+			return CommandForeign
+		}
+	} else if i := strings.IndexFunc(cmd, isShellDelimiter); i >= 0 {
+		exe, rest = cmd[:i], cmd[i:]
+	} else {
+		exe = cmd
+	}
+	base := exe
+	if i := strings.LastIndexAny(base, `/\`); i >= 0 {
+		base = base[i+1:]
+	}
+	isVP := base == "vp" || base == "vp.exe"
+	if goos == "windows" {
+		isVP = strings.EqualFold(base, "vp") || strings.EqualFold(base, "vp.exe")
+	}
+	if !isVP {
+		return CommandForeign
+	}
+	if strings.Join(strings.FieldsFunc(rest, isShellDelimiter), " ") != strings.Join(spec.Args, " ") {
+		return CommandForeign
+	}
+	return CommandLegacy
+}
+
+// EffectiveCommand is the command Codex runs for handler on goos: commandWindows
+// when goos is "windows" and the key is present, otherwise command. ok is false
+// when that value is not a string.
+func EffectiveCommand(handler map[string]any, goos string) (cmd string, ok bool) {
+	val := handler["command"]
+	if goos == "windows" {
+		if cw, has := handler["commandWindows"]; has {
+			val = cw
+		}
+	}
+	cmd, ok = val.(string)
+	return cmd, ok
+}
+
+// OwnsHandler is THE ownership rule for a hook handler: it is Vibe-Palace's when
+// the command Codex runs on goos parses, through ClassifyCommand, as vp with
+// exactly spec.Args (canonical or legacy form). The installer, both removers
+// and internal/check all call it. A command that merely ENDS in the identity
+// suffix (echo codex hook session-end) is foreign: vp never replaces or removes
+// a row that does not run vp.
+func OwnsHandler(handler map[string]any, spec HookSpec, goos string) bool {
+	cmd, ok := EffectiveCommand(handler, goos)
+	return ok && ClassifyCommand(cmd, spec, goos) != CommandForeign
+}
+
+// HookSpec is Vibe-Palace's own hook row for one Codex event, exactly as
+// InstallHooks writes it. OwnedHookSpecs is its only source: the installer
+// builds each owned row from it, and internal/check validates a hooks.json
+// against it, so the two cannot drift.
+type HookSpec struct {
+	// Event is the Codex event name: "SessionStart" or "SessionEnd".
+	Event string
+	// Matcher is the matcher InstallHooks writes.
+	Matcher string
+	// MatcherMayBeOmitted reports that a row with NO matcher is equivalent to
+	// Matcher. It is true for SessionEnd only: Codex's SessionEnd reason is the
+	// single constant "other", so an omitted matcher runs on every SessionEnd
+	// exactly as "other" does. The installer always writes the matcher; only a
+	// checker accepts its absence.
+	MatcherMayBeOmitted bool
+	// Command is the exact command string InstallHooks writes.
+	Command string
+	// Suffix names the row; ownership additionally requires the command to run vp (OwnsHandler).
+	Suffix string
+	// Args are the arguments a vp command must carry after the executable.
+	Args []string
+	// Timeout is the row's timeout in seconds; 0 means the row carries none.
+	Timeout int
+	// AdditionalContextLimit is the row's additionalContextLimit; 0 means none.
+	AdditionalContextLimit int
+}
+
+// OwnedHookSpecs returns the specs for both events, SessionStart first.
+func OwnedHookSpecs() []HookSpec {
+	return []HookSpec{
+		{
+			Event: "SessionStart", Matcher: SessionStartMatcher,
+			Command: vpHookCommand + sessionStartSuffix, Suffix: sessionStartSuffix,
+			Args:                   []string{"codex", "hook", "session-start"},
+			AdditionalContextLimit: AdditionalContextLimit,
+		},
+		{
+			Event: "SessionEnd", Matcher: SessionEndMatcher, MatcherMayBeOmitted: true,
+			Command: vpHookCommand + sessionEndSuffix, Suffix: sessionEndSuffix,
+			Args:    []string{"codex", "hook", "session-end"},
+			Timeout: SessionEndTimeout,
+		},
+	}
+}
+
+// ownedRow builds the row InstallHooks writes for spec.
+func ownedRow(spec HookSpec) map[string]any {
+	handler := map[string]any{"type": "command", "command": spec.Command}
+	if spec.Timeout != 0 {
+		handler["timeout"] = spec.Timeout
+	}
+	if spec.AdditionalContextLimit != 0 {
+		handler["additionalContextLimit"] = spec.AdditionalContextLimit
+	}
+	return map[string]any{"matcher": spec.Matcher, "hooks": []any{handler}}
+}
 
 // InstallHooks writes both Vibe-Palace Codex hooks in ONE update, retaining
 // every other hook event, entry, and unknown JSON field.
@@ -71,30 +233,25 @@ func InstallHooks(path string) (changed bool, err error) {
 // sessionStartRows returns the SessionStart rows with Vibe-Palace's handler
 // replaced. Pure: it mutates nothing on disk and cannot fail.
 func sessionStartRows(existing any) []any {
-	return replaceOwnedRows(existing, sessionStartSuffix, map[string]any{
-		"matcher": sessionStartMatcher,
-		"hooks": []any{map[string]any{
-			"type": "command", "command": vpHookCommand + sessionStartSuffix, "additionalContextLimit": AdditionalContextLimit,
-		}},
-	})
+	spec := OwnedHookSpecs()[0]
+	return replaceOwnedRows(existing, spec, ownedRow(spec))
 }
 
 // sessionEndRows returns the SessionEnd rows with Vibe-Palace's handler
 // replaced. Pure: it mutates nothing on disk and cannot fail.
 func sessionEndRows(existing any) []any {
-	return replaceOwnedRows(existing, sessionEndSuffix, map[string]any{
-		"matcher": "other",
-		"hooks":   []any{map[string]any{"type": "command", "command": vpHookCommand + sessionEndSuffix, "timeout": 3}},
-	})
+	spec := OwnedHookSpecs()[1]
+	return replaceOwnedRows(existing, spec, ownedRow(spec))
 }
 
-// replaceOwnedRows drops every command row whose command ends in suffix, keeps
+// replaceOwnedRows drops every command row OwnsHandler claims for spec, keeps
 // every foreign row and unknown field, and appends owned as Vibe-Palace's row.
 //
-// Row identity is the command SUFFIX, never a path. That is what lets the
-// absolute-to-bare rewrite — and its rollback — replace the previous row
-// instead of duplicating it, with no migration code anywhere.
-func replaceOwnedRows(existing any, suffix string, owned map[string]any) []any {
+// Row identity is "runs vp as spec requires", never a path or a bare suffix.
+// That is what lets the absolute-to-bare rewrite — and its rollback — replace
+// the previous row instead of duplicating it, with no migration code anywhere,
+// while a foreign command that merely ends in the same words is left alone.
+func replaceOwnedRows(existing any, spec HookSpec, owned map[string]any) []any {
 	existingRows := rows(existing)
 	filtered := make([]any, 0, len(existingRows)+1)
 	for _, raw := range existingRows {
@@ -103,7 +260,7 @@ func replaceOwnedRows(existing any, suffix string, owned map[string]any) []any {
 		kept := make([]any, 0, len(commands))
 		for _, rawCommand := range commands {
 			cmd := object(rawCommand)
-			if strings.HasSuffix(stringField(cmd["command"]), suffix) {
+			if OwnsHandler(cmd, spec, runtime.GOOS) {
 				continue
 			}
 			kept = append(kept, rawCommand)
@@ -139,7 +296,7 @@ func RemoveSessionStartHook(path string) error {
 		kept := make([]any, 0, len(commands))
 		for _, rawCommand := range commands {
 			cmd := object(rawCommand)
-			if strings.HasSuffix(stringField(cmd["command"]), " codex hook session-start") {
+			if OwnsHandler(cmd, OwnedHookSpecs()[0], runtime.GOOS) {
 				continue
 			}
 			kept = append(kept, rawCommand)
@@ -184,7 +341,7 @@ func RemoveSessionEndHook(path string) error {
 		kept := make([]any, 0, len(commands))
 		for _, rawCommand := range commands {
 			cmd := object(rawCommand)
-			if strings.HasSuffix(stringField(cmd["command"]), " codex hook session-end") {
+			if OwnsHandler(cmd, OwnedHookSpecs()[1], runtime.GOOS) {
 				continue
 			}
 			kept = append(kept, rawCommand)
@@ -296,9 +453,4 @@ func rows(value any) []any {
 		return result
 	}
 	return nil
-}
-
-func stringField(value any) string {
-	result, _ := value.(string)
-	return result
 }
