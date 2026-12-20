@@ -87,3 +87,54 @@ func TestSafeGitEnvReadsPathspecsLiterally(t *testing.T) {
 		t.Errorf("with GlobPathspecs, GIT_LITERAL_PATHSPECS = %q, want the opt-out 0 to win", v)
 	}
 }
+
+// countOf returns how many entries in env set name.
+func countOf(env []string, name string) int {
+	n := 0
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); k == name {
+			n++
+		}
+	}
+	return n
+}
+
+// TestSafeGitEnvIsLockFreeAuthoritatively pins GIT_OPTIONAL_LOCKS=0: a status or
+// diff that finds the index stat-dirty otherwise takes .git/index.lock to write
+// the refresh back, and a concurrent vp `git add` then dies with "index.lock:
+// File exists" (capture-commit-git-status-races-index-lock). The value is not a
+// default a caller may override: neither an inherited GIT_OPTIONAL_LOCKS=1 nor
+// an extra of the same name may turn it back on, and exactly one entry remains.
+func TestSafeGitEnvIsLockFreeAuthoritatively(t *testing.T) {
+	cases := []struct {
+		name      string
+		inherited string
+		extra     []string
+	}{
+		{"unset", "", nil},
+		{"inherited on", "1", nil},
+		{"extra on", "", []string{"GIT_OPTIONAL_LOCKS=1"}},
+		{"inherited and extra on", "1", []string{"GIT_OPTIONAL_LOCKS=1", "GIT_TERMINAL_PROMPT=0"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.inherited != "" {
+				t.Setenv("GIT_OPTIONAL_LOCKS", tc.inherited)
+			}
+			env := SafeGitEnv(tc.extra...)
+			if n := countOf(env, "GIT_OPTIONAL_LOCKS"); n != 1 {
+				// Count only: the environment holds the developer's credentials and
+				// must never land in test output or logs.
+				t.Errorf("GIT_OPTIONAL_LOCKS appears %d times, want exactly 1", n)
+			}
+			if v, ok := lastValue(env, "GIT_OPTIONAL_LOCKS"); !ok || v != "0" {
+				t.Errorf("effective GIT_OPTIONAL_LOCKS = %q (set=%v), want \"0\"", v, ok)
+			}
+			if len(tc.extra) > 1 {
+				if v, _ := lastValue(env, "GIT_TERMINAL_PROMPT"); v != "0" {
+					t.Errorf("an unrelated extra was dropped: GIT_TERMINAL_PROMPT=%q", v)
+				}
+			}
+		})
+	}
+}

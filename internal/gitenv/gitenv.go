@@ -72,6 +72,12 @@ const literalPathspecs = "GIT_LITERAL_PATHSPECS=1"
 // leading ':' as pathspec magic, so its caller must neutralise that itself.
 const GlobPathspecs = "GIT_LITERAL_PATHSPECS=0"
 
+// optionalLocksName is git's switch for opportunistic index-refresh locks.
+const optionalLocksName = "GIT_OPTIONAL_LOCKS"
+
+// lockFree is the one value vp ever gives it.
+const lockFree = optionalLocksName + "=0"
+
 func isPathspecMode(name string) bool {
 	for _, m := range inheritedPathspecModes {
 		if strings.EqualFold(name, m) {
@@ -119,14 +125,32 @@ func isPathspecMode(name string) bool {
 // The git-exec-unsafe-env source-audit rule checks that git subprocesses use
 // this, but it recognises only exec.Command calls naming a literal "git"; a
 // runner that names git through a variable is not seen by it.
+//
+// GIT_OPTIONAL_LOCKS=0 is set here too, and unlike GIT_LITERAL_PATHSPECS it is
+// authoritative: it follows extra, and an inherited or caller-supplied
+// GIT_OPTIONAL_LOCKS is dropped, so no caller can turn it back on. A `git
+// status` or `git diff HEAD` that finds tracked files stat-dirty otherwise takes
+// .git/index.lock to write the refreshed index back, and a concurrent vp
+// `git add` then fails with "index.lock: File exists" (the capture-commit race:
+// the scan runs before the vault commit lock). The variable suppresses only
+// those optional refresh locks; add, commit, reset, checkout and update-index
+// take theirs unconditionally and are unaffected. Hooks git runs inherit it, so
+// their own status no longer refreshes the index (slower, never wrong).
 func SafeGitEnv(extra ...string) []string {
 	env := withoutRepoLocalGitEnv(os.Environ())
 	out := make([]string, 0, len(env)+1+len(extra))
 	for _, kv := range env {
-		if name, _, _ := strings.Cut(kv, "="); !isPathspecMode(name) {
+		if name, _, _ := strings.Cut(kv, "="); !isPathspecMode(name) && name != optionalLocksName {
 			out = append(out, kv)
 		}
 	}
 	out = append(out, literalPathspecs)
-	return append(out, extra...)
+	for _, kv := range extra {
+		if name, _, _ := strings.Cut(kv, "="); name != optionalLocksName {
+			out = append(out, kv)
+		}
+	}
+	// Last, after the inherited environment and the caller's extras, and the
+	// only entry of its name: nothing can switch it back on.
+	return append(out, lockFree)
 }
