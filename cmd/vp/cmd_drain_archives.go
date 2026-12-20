@@ -10,10 +10,15 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
+	"time"
 
+	"github.com/suykerbuyk/vibe-palace/internal/archive"
+	"github.com/suykerbuyk/vibe-palace/internal/capture"
 	"github.com/suykerbuyk/vibe-palace/internal/cli"
 	"github.com/suykerbuyk/vibe-palace/internal/detachlaunch"
 	"github.com/suykerbuyk/vibe-palace/internal/embedder"
@@ -29,6 +34,7 @@ var drainArchivesFlags = []cli.FlagDef{
 	{Name: "--project", Arg: "SLUG", Help: "The project the trigger resolved (required; never inferred)"},
 	{Name: "--first", Arg: "SHA256", Help: "source_sha256 of the archive the trigger just created (optional)"},
 	{Name: "--owned", Arg: "REL", Help: "Vault-relative capture artifact the triggering hook wrote; repeatable. The child commits exactly these (locally, never pushed) before it ingests"},
+	{Name: "--receipt-manifest", Arg: "REL", Help: "Vault-relative codex archive manifest whose session receipt the hook could not write in its budget; must also be one of the --owned paths. The child writes the receipt (retrying up to 30 s) and commits it with the pair before it ingests"},
 	{Name: "--commit-only", Help: "Commit the --owned artifacts and exit without ingesting"},
 }
 
@@ -37,7 +43,7 @@ var sha256Pattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 func cmdDrainArchives() *cli.Command {
 	return &cli.Command{
 		Name:     "drain archives",
-		Synopsis: "vp drain archives --vault-root PATH --project SLUG [--first SHA256] [--owned REL ...] [--commit-only]",
+		Synopsis: "vp drain archives --vault-root PATH --project SLUG [--first SHA256] [--owned REL ...] [--receipt-manifest REL] [--commit-only]",
 		Description: "Ingest the pending transcript archives of a vault into this host's " +
 			"local index (palace/.local/), the triggering project first: one bounded, " +
 			"idempotent pass, then exit. It is launched detached by the session hook, " +
@@ -46,8 +52,11 @@ func cmdDrainArchives() *cli.Command {
 			"inferred from the working directory. --first names the archive the trigger " +
 			"just created, by its source_sha256. --owned (repeatable) names the capture " +
 			"artifacts the session hook itself wrote; they are committed locally, and " +
-			"only those, before any ingest (never pushed). --commit-only stops after " +
-			"that commit. It always exits 0: what happened goes to palace/.local/vp.log. " +
+			"only those (plus, under --receipt-manifest, the receipt note and the notes the " +
+			"child re-pointed), before any ingest (never pushed). --receipt-manifest names " +
+			"an --owned codex archive manifest whose receipt the hook could not write; the " +
+			"child writes it first, retrying its non-blocking locks for up to 30 s. " +
+			"--commit-only stops after that commit. It always exits 0: what happened goes to palace/.local/vp.log. " +
 			"Ingesting writes nothing tracked.",
 		Flags: drainArchivesFlags,
 		Examples: []cli.Example{
@@ -59,7 +68,7 @@ func cmdDrainArchives() *cli.Command {
 				fmt.Fprintf(os.Stderr, "vp drain archives: %v\n", err)
 				return cli.ExitOK
 			}
-			return runDrainArchives(context.Background(), fv.Get("--vault-root"), fv.Get("--project"), fv.Get("--first"), drainCommit{owned: fv.GetAll("--owned"), commitOnly: fv.Bool("--commit-only")}, os.Stderr)
+			return runDrainArchives(context.Background(), fv.Get("--vault-root"), fv.Get("--project"), fv.Get("--first"), drainCommit{owned: fv.GetAll("--owned"), commitOnly: fv.Bool("--commit-only"), receiptManifest: fv.Get("--receipt-manifest")}, os.Stderr)
 		},
 	}
 }
@@ -70,7 +79,16 @@ func cmdDrainArchives() *cli.Command {
 type drainCommit struct {
 	owned      []string
 	commitOnly bool
+	// receiptManifest, when set, is a vault-relative codex archive manifest the
+	// hook could not write a receipt for. It must be one of owned.
+	receiptManifest string
 }
+
+// drainReceiptBound bounds the child's receipt retries. The child has no hook
+// ceiling; it may give up slightly earlier, by design: capture.RetryReceipt
+// stops admitting attempts once the remaining budget is under max(2 x the
+// longest attempt observed, 250 ms).
+const drainReceiptBound = 30 * time.Second
 
 // runDrainArchives is the testable body of `vp drain archives` (Scope 5). It
 // resolves nothing: an empty or relative vault root, or a missing or invalid
@@ -100,8 +118,12 @@ func runDrainArchives(ctx context.Context, vaultRoot, project, first string, com
 	}
 	v := storage.NewVault(vaultRoot)
 	initLoggingForVault(v)
-	if len(commit.owned) > 0 {
-		res, err := storage.CommitOwnedCaptureArtifacts(vaultRoot, commit.owned)
+	owned := commit.owned
+	if commit.receiptManifest != "" {
+		owned = append(owned, writeDrainReceipt(ctx, v, project, commit)...)
+	}
+	if len(owned) > 0 {
+		res, err := storage.CommitOwnedCaptureArtifacts(vaultRoot, owned)
 		switch {
 		case err != nil:
 			slog.Warn("vp drain archives: capture commit failed; the artifacts are left for the next tidy",
@@ -162,6 +184,58 @@ func runDrainArchives(ctx context.Context, vaultRoot, project, first string, com
 	slog.Info("vp drain archives: done", "project", project, "committed", res.Committed, "failed", res.Failed,
 		"changed", res.Changed, "repaired", res.Repaired, "stopped", res.Stopped, "passes", res.Passes)
 	return cli.ExitOK
+}
+
+// writeDrainReceipt writes the codex session receipt the SessionEnd hook could
+// not, and returns the vault-relative paths the child itself wrote so they join
+// the owned commit: the receipt note and every note the link step re-pointed.
+// They are returned on a final failure too (a partial write is still a write).
+//
+// The manifest must be one of the --owned paths (the hook always owns it),
+// sit under Projects/<project>/transcripts/, end in .manifest.json and name a
+// codex-raw archive; anything else is one Warn and nothing is written. The
+// session id comes from the manifest, never from the argv. Every lock the
+// receipt takes is released before the caller takes the vault root lock for
+// the commit (ADR-003 lock order).
+func writeDrainReceipt(ctx context.Context, v *storage.Vault, project string, commit drainCommit) []string {
+	rel := path.Clean(commit.receiptManifest)
+	refuse := func(why string) []string {
+		slog.Warn("vp drain archives: --receipt-manifest refused; no receipt written", "project", project, "manifest", commit.receiptManifest, "why", why)
+		return nil
+	}
+	owned := false
+	for _, o := range commit.owned {
+		owned = owned || path.Clean(o) == rel
+	}
+	if !owned {
+		return refuse("not one of the --owned paths")
+	}
+	if !strings.HasPrefix(rel, "Projects/"+project+"/transcripts/") || !strings.HasSuffix(rel, ".manifest.json") || strings.Contains(rel, "..") {
+		return refuse("not a manifest under this project's transcripts")
+	}
+	abs := filepath.Join(v.Root, filepath.FromSlash(rel))
+	man, err := archive.ReadManifest(abs)
+	if err != nil {
+		return refuse("manifest unreadable: " + err.Error())
+	}
+	if man.Adapter != archive.CodexRawAdapterName || man.SessionID == "" {
+		return refuse("not a codex-raw archive manifest")
+	}
+	rctx, cancel := context.WithTimeout(ctx, drainReceiptBound)
+	defer cancel()
+	ref, repointed, err := capture.WriteCodexArchiveReceiptWithin(rctx, v, project, man.SessionID, abs)
+	var wrote []string
+	if ref.NotePath != "" {
+		wrote = append(wrote, ref.NotePath)
+	}
+	wrote = append(wrote, repointed...)
+	if err != nil {
+		slog.Warn("vp drain archives: the receipt could not be written; the pair is still committed",
+			"project", project, "session_id", man.SessionID, "error", err)
+		return wrote
+	}
+	slog.Info("vp drain archives: wrote the session receipt the hook could not", "project", project, "session_id", man.SessionID, "note", ref.NotePath)
+	return wrote
 }
 
 // spawnRebuildFor returns the ingest.Deps.RebuildSpawner for this vault: it

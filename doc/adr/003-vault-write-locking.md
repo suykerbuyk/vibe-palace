@@ -1198,13 +1198,17 @@ half-staged index.
 
 ### What the hooks do, and what they do not
 
-**Neither hook runs git, takes the vault root lock, or waits on a lock.** Each
+**Neither hook runs git or takes the vault root lock, and neither blocks in
+`Acquire` or holds a lock while it waits** (2026-12-20: the Codex hook retries its
+non-blocking receipt try-locks inside its own deadline; see that amendment). Each
 collects the vault-relative paths it wrote (`hook.OwnedSet`, armed before its
 first write and appended as each writer succeeds, independent of whether the
 archive succeeded) and hands them to the detached `vp drain archives` child as
 repeated `--owned` flags (`--commit-only` when no ingest is wanted). The child
 has no hook deadline and calls `storage.CommitOwnedCaptureArtifacts`, which
-commits exactly those paths, LOCALLY, through the unchanged seated path
+commits exactly the validated `--owned` paths (and, under `--receipt-manifest`,
+the receipt note and the notes the child itself wrote or re-pointed; see the
+2026-12-20 amendment), LOCALLY, through the unchanged seated path
 (`CommitAndPushPaths`: git_enabled gate, the blocking vault root lock,
 pending-departure guard, pathspec commit, hostname stamp). It never pushes; the
 next harvest, tidy or sync does. The commit runs before the child's config load
@@ -1298,3 +1302,68 @@ is BEST-EFFORT: a skipped note or a missed directory lock is retried only if
 another SessionEnd or PreCompact event for the session occurs; there is no
 durable retry queue. The hook owns the one Warn and still owns and counts every
 path that was scored.
+
+## Amendment 2026-12-20 — a Codex SessionEnd that loses the receipt lock retries, then hands the receipt to the drain child
+
+### Why
+
+A daemon restart ends every live Codex session of a project at once, so N
+SessionEnd hooks race for one sessions-directory lock. `WriteCodexArchiveReceipt`
+took it with a single non-blocking attempt: the loser kept its archive pair but
+got no receipt and no manifest back-link, and its follow-up was `--commit-only`,
+which writes nothing. Six concurrent real hooks left 1 receipt (5 of 5 runs).
+
+### What changes (the 2026-12-17 claims are edited above)
+
+- **The hook retries; it still never blocks.** It calls the receipt sequence
+  through `capture.RetryReceipt` inside the SAME 2.6 s budget that bounds its
+  archive. Every lock in the sequence stays non-blocking (the sessions directory,
+  a session note, the archive manifest); the retry waits 2-10 ms between whole
+  attempts, in a timer/context select, holding NO lock. A hook never calls
+  `Acquire`. The retry is limited to those three lock sentinels
+  (`ErrSessionsDirLocked`, `ErrSessionNoteLocked`, `ErrManifestLocked`);
+  a normalization refusal, a malformed manifest or any other error is permanent
+  and returned at once.
+- **Admission control.** The first attempt is always made (today's single-call
+  behaviour). A retry starts only if the remaining budget is at least
+  max(2 x the longest attempt seen in this call, 250 ms): the writer is not
+  preemptible, so an attempt the budget cannot cover is not begun. 250 ms is about
+  4.6x a receipt attempt measured on a 1806-note copy of a real sessions
+  directory (47-55 ms).
+- **The receipt moves to the child when the hook cannot finish it.** A failed
+  receipt, or one not attempted because the archive step already spent the hook's
+  budget, launches `vp drain archives --first <sha256> --owned <pair> ...
+  --receipt-manifest <manifest>` instead of `--commit-only`. The child writes the
+  receipt through the same retry helper under a 30 s bound (it may give up
+  slightly before 30 s: the same admission cutoff applies), then commits, then
+  ingests. `--receipt-manifest` is refused unless it is one of the validated
+  `--owned` paths, sits under `Projects/<project>/transcripts/`, ends in
+  `.manifest.json`, and names a `codex-raw` archive; the session id comes from the
+  manifest, never from the argv. A refusal writes nothing and the owned pair is
+  still committed.
+- **The child's commit set grows by exactly what the child wrote.** The receipt
+  note and every note the link step re-pointed (also on a partial failure) join
+  the owned commit. All receipt locks are released before the commit takes the
+  vault root lock, so the lock order is unchanged.
+- **Idempotent.** The receipt is an upsert by `codex-session-end:<session id>`,
+  already-correct links are left alone and a matching back-link is a no-op, so a
+  hook that finishes after its child, or a second SessionEnd for the same
+  session, converges on one note and one link.
+
+### Residuals (accepted; not closed in code)
+
+1. **The writer is not preemptible.** Any admitted attempt that is an outlier can
+   outlast the remaining budget, not only the first; a single attempt that itself
+   exceeds the hook's ceiling is today's pre-existing exposure, unchanged. A
+   follow-on makes the sessions note scan context-aware.
+2. **Launch failure.** `LaunchArchiveIngester` logs one Warn and drops a failed
+   launch; the receipt is then retried only by the next SessionEnd or tidy.
+3. **The child's bound.** A lock held for more than about 30 s ends the child's
+   retry (one Warn; the pair is still committed, the receipt is left).
+4. **Contention costs time.** Under heavy contention the hook may now use up to
+   ~2.6 s instead of ~26 ms.
+5. **Commit policy still applies.** With `commit_capture_artifacts` off or git
+   disabled the receipt is written but left uncommitted, as for every capture
+   artifact; the receipt hand-off passes its `--owned` list regardless and the
+   child's commit step re-checks the opt-in.
+6. **Receipts lost before this change are not backfilled.**

@@ -559,6 +559,11 @@ func TestSessionEndReportsArchiveSuccessReceiptFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
+	// The lock is held for the whole run, so the hook retries until its budget
+	// runs out: shrink the budget rather than wait 2.6 s.
+	oldBudget := archiveBudget
+	archiveBudget = 400 * time.Millisecond
+	defer func() { archiveBudget = oldBudget }()
 	path := writeTranscript(t, []byte("x"))
 	var out bytes.Buffer
 	launcher := &recordingLauncher{out: &out}
@@ -577,15 +582,15 @@ func TestSessionEndReportsArchiveSuccessReceiptFailure(t *testing.T) {
 	if len(entries) != 1 {
 		t.Fatalf("archive should remain available for retry: %+v", entries)
 	}
-	// A receipt that failed means the note the drain would index is not there
-	// yet; the ingester must not be told to prioritise this archive. The
-	// archive pair is on disk and uncommitted though, so a --commit-only child
-	// is launched for it.
+	// A receipt that failed hands the session to the drain child WITH the
+	// receipt directive: it writes the note (30 s of retries, no hook ceiling),
+	// commits it with the pair, then ingests, so --first stays and --commit-only
+	// is gone. The archive pair is on disk and uncommitted either way.
 	if launcher.calls != 1 {
-		t.Fatalf("a failed receipt launched %d children, want one --commit-only", launcher.calls)
+		t.Fatalf("a failed receipt launched %d children, want one receipt hand-off", launcher.calls)
 	}
-	if slices.Contains(launcher.args, "--first") || !slices.Contains(launcher.args, "--commit-only") {
-		t.Errorf("args = %v, want --commit-only and no --first", launcher.args)
+	if slices.Contains(launcher.args, "--commit-only") || !slices.Contains(launcher.args, "--first") || !slices.Contains(launcher.args, "--receipt-manifest") {
+		t.Errorf("args = %v, want --first and --receipt-manifest and no --commit-only", launcher.args)
 	}
 	owned := ownedFlagValues(launcher.args)
 	var blob, manifest bool

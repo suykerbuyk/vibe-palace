@@ -119,7 +119,7 @@ func TestSessionEndHandsOffAndTheChildCommitsExactlyWhatItWrote(t *testing.T) {
 
 // D3-F1: the receipt writer returns a POPULATED ref beside an error when the
 // note upsert landed and the link step did not. That note is this run's write,
-// so it is owned (and handed to a --commit-only child) even though the call
+// so it is owned (and handed to the receipt child) even though the call
 // failed.
 func TestSessionEndKeepsAPartialReceiptRef(t *testing.T) {
 	root := gitVault(t, "demo")
@@ -139,8 +139,12 @@ func TestSessionEndKeepsAPartialReceiptRef(t *testing.T) {
 	if err == nil {
 		t.Fatal("a failed receipt must still return its error")
 	}
-	if launcher.calls != 1 || !slices.Contains(launcher.args, "--commit-only") || slices.Contains(launcher.args, "--first") {
-		t.Fatalf("want one --commit-only launch, got calls=%d args=%v", launcher.calls, launcher.args)
+	// A failed receipt hands the session to the drain child WITH the receipt
+	// directive (and --first: the child writes the note before it ingests), not
+	// to a --commit-only child that would commit a bare pair and write nothing.
+	if launcher.calls != 1 || slices.Contains(launcher.args, "--commit-only") ||
+		!slices.Contains(launcher.args, "--first") || !slices.Contains(launcher.args, "--receipt-manifest") {
+		t.Fatalf("want one receipt-hand-off launch, got calls=%d args=%v", launcher.calls, launcher.args)
 	}
 	if owned := ownedFlagValues(launcher.args); !slices.Contains(owned, note) {
 		t.Fatalf("--owned = %v, want the partial receipt note %s", owned, note)

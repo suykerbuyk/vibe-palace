@@ -23,6 +23,10 @@ import (
 
 const sessionEndArchiveBudget = 2600 * time.Millisecond
 
+// archiveBudget is sessionEndArchiveBudget in production; a test shrinks it to
+// prove the hook returns inside its ceiling when a receipt attempt is slow.
+var archiveBudget = sessionEndArchiveBudget
+
 // Options carries what cmd/vp resolves once per process and the handler cannot
 // resolve for itself.
 type Options struct {
@@ -157,6 +161,9 @@ func HandleSessionEnd(in io.Reader, out io.Writer, opts Options) error {
 var (
 	afterEndMarked func()
 	atSlowWork     func()
+	// afterArchive runs right after archive.Create succeeds: a test sleeps here
+	// to spend the hook's budget on the archive step.
+	afterArchive func()
 	// writeReceipt is the receipt writer; a test replaces it to return the
 	// populated-ref-plus-error shape the real writer has when the note landed
 	// and the link step did not.
@@ -246,7 +253,7 @@ func ProcessSessionEnd(parent context.Context, event SessionEndEvent, vault *sto
 	if skip := hook.GateCapture(storage.HostCodex, vault.Root, projectSlug, event.CWD, event.SessionID); skip != hook.SkipNone {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(parent, sessionEndArchiveBudget)
+	ctx, cancel := context.WithTimeout(parent, archiveBudget)
 	defer cancel()
 	// The owned set is armed before the first capture write: it snapshots the
 	// project's .surface stamp as it is now. This hook runs NO git. What it
@@ -272,14 +279,35 @@ func ProcessSessionEnd(parent context.Context, event SessionEndEvent, vault *sto
 	owned.AddAbs(created.ManifestPath)
 	owned.AddAbs(created.ArchivePath)
 	owned.AddIfExists(created.ManifestPath + ".sig")
-	if err := ctx.Err(); err != nil {
-		slog.Warn("codex hook: archive created but the receipt budget expired; note and link incomplete",
-			"project", projectSlug, "session_id", event.SessionID, "host", storage.HostCodex, "err", err)
-		// The archive pair is on disk and uncommitted: hand it off with no ingest.
-		hook.LaunchCaptureFollowUp(opts.Launch, vault.Root, projectSlug, "", false, owned)
-		return fmt.Errorf("archive created; note/link incomplete: receipt budget exhausted: %w", err)
+	if afterArchive != nil {
+		afterArchive()
 	}
-	receipt, repointed, err := writeReceipt(vault, projectSlug, event.SessionID, created.ManifestPath)
+	// Retried inside the SAME ctx that bounds the archive: a loser of the
+	// sessions-directory lock race (every SessionEnd of a daemon restart for one
+	// project contends for it) retries its non-blocking try-locks with 2-10 ms
+	// jitter, holding no lock while it waits, and stops admitting attempts the
+	// remaining budget cannot cover (capture.RetryReceipt). The hook never
+	// blocks in Acquire and never outlives its ceiling for the retry's sake.
+	//
+	// An already-expired budget attempts NOTHING (not even RetryReceipt's
+	// unconditional first attempt: the archive used the hook's time) and takes the
+	// same failure path below, so the receipt is handed to the child instead of
+	// being lost to a --commit-only launch.
+	var (
+		receipt   storage.SessionRef
+		repointed []string
+	)
+	budgetSpent := false
+	if cerr := ctx.Err(); cerr != nil {
+		budgetSpent = true
+		slog.Warn("codex hook: archive created but the receipt budget expired; note and link incomplete",
+			"project", projectSlug, "session_id", event.SessionID, "host", storage.HostCodex, "err", cerr)
+		err = fmt.Errorf("receipt budget exhausted: %w", cerr)
+	} else {
+		receipt, repointed, err = capture.RetryReceipt(ctx, func() (storage.SessionRef, []string, error) {
+			return writeReceipt(vault, projectSlug, event.SessionID, created.ManifestPath)
+		})
+	}
 	// A receipt can fail AFTER its note landed (the note upsert succeeded and
 	// the link step did not): the ref comes back populated beside the error,
 	// and that note is this run's write whether or not the call succeeded.
@@ -290,9 +318,15 @@ func ProcessSessionEnd(parent context.Context, event SessionEndEvent, vault *sto
 		owned.AddRel(rel)
 	}
 	if err != nil {
-		slog.Warn("codex hook: archive created but the receipt failed; note and link incomplete",
-			"project", projectSlug, "session_id", event.SessionID, "host", storage.HostCodex, "err", err)
-		hook.LaunchCaptureFollowUp(opts.Launch, vault.Root, projectSlug, "", false, owned)
+		if !budgetSpent {
+			slog.Warn("codex hook: archive created but the receipt failed; note and link incomplete",
+				"project", projectSlug, "session_id", event.SessionID, "host", storage.HostCodex, "err", err)
+		}
+		// Hand the receipt to the detached child: it has no 3 s ceiling, retries
+		// for up to 30 s, then commits what it wrote with the pair. The archive
+		// is on disk, so --first still tells it which archive to ingest first.
+		hook.LaunchReceiptFollowUp(opts.Launch, vault.Root, projectSlug, created.Manifest.SourceSHA256,
+			archive.VaultRelPath(vault.Root, created.ManifestPath), owned)
 		return fmt.Errorf("archive created; note/link incomplete: %w", err)
 	}
 	if _, err := fmt.Fprintf(out, "archived: %s\n", created.ManifestPath); err != nil {

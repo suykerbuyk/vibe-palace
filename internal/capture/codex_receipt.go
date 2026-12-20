@@ -26,6 +26,13 @@ const codexReceiptBody = "Codex supplied a transcript file at a SessionEnd event
 // link step re-pointed at this archive (links.Updated). It is returned beside a
 // partial error too: a note that was rewritten before the failure is still a
 // write the caller made, and a caller that commits what it wrote must name it.
+//
+// This is ONE attempt: every lock it takes is non-blocking, so contention
+// comes back as storage.ErrSessionsDirLocked, storage.ErrSessionNoteLocked or
+// archive.ErrManifestLocked. Its production callers go through
+// WriteCodexArchiveReceiptWithin, which retries those inside a deadline: the
+// Codex SessionEnd hook (2.6 s) and the detached `vp drain archives
+// --receipt-manifest` child (30 s).
 func WriteCodexArchiveReceipt(vault *storage.Vault, project, sessionID, manifestPath string) (storage.SessionRef, []string, error) {
 	if vault == nil || project == "" || sessionID == "" || manifestPath == "" {
 		return storage.SessionRef{}, nil, fmt.Errorf("Codex archive receipt requires vault, project, session id and manifest path")

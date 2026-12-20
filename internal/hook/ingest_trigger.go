@@ -37,6 +37,15 @@ import (
 // commits exactly those (storage.CommitOwnedCaptureArtifacts) BEFORE it
 // ingests; commitOnly skips the ingest. An empty firstSHA omits --first.
 func LaunchArchiveIngester(launch detachlaunch.LaunchFunc, vaultRoot, projectSlug, firstSHA string, owned []string, commitOnly bool) {
+	launchIngester(launch, vaultRoot, projectSlug, firstSHA, owned, commitOnly, "")
+}
+
+// launchIngester is LaunchArchiveIngester plus the optional receipt hand-off:
+// a non-empty receiptManifest adds `--receipt-manifest REL`, which tells the
+// child to write that archive's receipt (retrying for up to 30 s) before it
+// commits and ingests. REL must also be one of owned; the child refuses it
+// otherwise.
+func launchIngester(launch detachlaunch.LaunchFunc, vaultRoot, projectSlug, firstSHA string, owned []string, commitOnly bool, receiptManifest string) {
 	if launch == nil {
 		return
 	}
@@ -46,6 +55,9 @@ func LaunchArchiveIngester(launch detachlaunch.LaunchFunc, vaultRoot, projectSlu
 	}
 	for _, rel := range owned {
 		args = append(args, "--owned", rel)
+	}
+	if receiptManifest != "" {
+		args = append(args, "--receipt-manifest", receiptManifest)
 	}
 	if commitOnly {
 		args = append(args, "--commit-only")
@@ -60,10 +72,15 @@ func LaunchArchiveIngester(launch detachlaunch.LaunchFunc, vaultRoot, projectSlu
 // LaunchCaptureFollowUp is the one place the launch matrix lives, shared by
 // the Claude and Codex SessionEnd hooks:
 //
-//   - archive ok: the usual drain (--first), carrying --owned when there are any;
-//   - owned non-empty but no ingest wanted (the archive failed, or the host's
-//     receipt did): a --commit-only child, so the artifacts are still committed
-//     without a drain racing a missing note;
+//   - archive ok, receipt ok: the usual drain (--first), carrying --owned when
+//     there are any;
+//   - archive ok, receipt FAILED (LaunchReceiptFollowUp): the same drain plus
+//     --receipt-manifest, so the child writes the receipt itself (30 s of
+//     retries, no hook ceiling), commits it with the pair, then ingests. This
+//     used to be --commit-only, which committed a bare pair and wrote nothing;
+//   - owned non-empty but no ingest wanted (the archive failed): a --commit-only
+//     child, so the artifacts are still committed without a drain racing a
+//     missing note;
 //   - nothing owned and no archive: no launch.
 //
 // owned is dropped when the host has opted out of committing capture
@@ -85,4 +102,33 @@ func LaunchCaptureFollowUp(launch detachlaunch.LaunchFunc, vaultRoot, projectSlu
 	case len(paths) > 0:
 		LaunchArchiveIngester(launch, vaultRoot, projectSlug, "", paths, true)
 	}
+}
+
+// LaunchReceiptFollowUp is the receipt-failed row of the launch matrix: the
+// archive pair is on disk and the hook could not write the receipt inside its
+// budget. It launches the drain with --first, every --owned path, and
+// --receipt-manifest manifestRel (vault-relative; it is added to the owned list
+// if the hook's set somehow lacks it, because the child refuses a manifest that
+// is not owned).
+//
+// owned is passed even when the host opted out of committing capture
+// artifacts: the receipt is not a commit and must still be written, and the
+// child's own commit step (CommitOwnedCaptureArtifacts) re-checks that opt-in
+// and leaves the files uncommitted.
+func LaunchReceiptFollowUp(launch detachlaunch.LaunchFunc, vaultRoot, projectSlug, firstSHA, manifestRel string, owned *OwnedSet) {
+	if launch == nil || manifestRel == "" {
+		return
+	}
+	var paths []string
+	if owned != nil {
+		paths = owned.Paths()
+	}
+	has := false
+	for _, p := range paths {
+		has = has || p == manifestRel
+	}
+	if !has {
+		paths = append(paths, manifestRel)
+	}
+	launchIngester(launch, vaultRoot, projectSlug, firstSHA, paths, false, manifestRel)
 }

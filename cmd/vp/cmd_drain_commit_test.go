@@ -85,6 +85,17 @@ func pairOf(t *testing.T, vault, session string) (manifest, blob string) {
 }
 
 // The child's flags: --owned repeats and --commit-only is a bool.
+func TestDrainArchivesParsesReceiptManifest(t *testing.T) {
+	fv, err := cli.ParseFlags(drainArchivesFlags, []string{"--vault-root", "/v", "--project", "p",
+		"--owned", "Projects/p/transcripts/m.manifest.json", "--receipt-manifest", "Projects/p/transcripts/m.manifest.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fv.Get("--receipt-manifest"); got != "Projects/p/transcripts/m.manifest.json" {
+		t.Fatalf("--receipt-manifest = %q", got)
+	}
+}
+
 func TestDrainArchivesParsesOwnedAndCommitOnly(t *testing.T) {
 	fv, err := cli.ParseFlags(drainArchivesFlags, []string{
 		"--vault-root", "/v", "--project", "p", "--first", "abc",

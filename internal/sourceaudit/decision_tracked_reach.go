@@ -53,6 +53,7 @@ var decisionTrackedWriterRoots = []string{
 	"capture.fileDecisionDrawers",
 	"capture.WriteSession",
 	"capture.WriteCodexArchiveReceipt",
+	"capture.WriteCodexArchiveReceiptWithin",
 	"capture.DrainEnrichmentQueue",
 	// The MCP handlers that drive them.
 	"tools.refreshIndexHandler",   // vp_refresh_index
