@@ -63,8 +63,8 @@ func TestBuildStatusReport_InSyncWithDirt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildStatusReport: %v", err)
 	}
-	if rep.Version != 4 {
-		t.Errorf("Version = %d, want 4", rep.Version)
+	if rep.Version != 5 {
+		t.Errorf("Version = %d, want 5", rep.Version)
 	}
 	if rep.Branch != "main" {
 		t.Errorf("Branch = %q, want main", rep.Branch)
@@ -106,8 +106,8 @@ func TestBuildStatusReport_NoRemotes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildStatusReport: %v", err)
 	}
-	if rep.Version != 4 {
-		t.Errorf("Version = %d, want 4", rep.Version)
+	if rep.Version != 5 {
+		t.Errorf("Version = %d, want 5", rep.Version)
 	}
 	if len(rep.Remotes) != 0 {
 		t.Errorf("expected no remotes, got %#v", rep.Remotes)

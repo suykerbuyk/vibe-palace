@@ -228,6 +228,15 @@ func pullCore(vaultPath string, remotes []string) (*PullResult, error) {
 		// move on — mirrors GetRemoteStatus's clean handling of an unreachable
 		// remote rather than crashing the whole sweep.
 		if out, err := gitCmd(vaultPath, 60*time.Second, "fetch", remote, branch); err != nil {
+			// A remote that advertises no refs at all has nothing to pull and is
+			// waiting for its first publication. The same fetch failure from a
+			// remote holding any ref (another branch, a tag) or from one that
+			// cannot be read stands, so it strands.
+			if remoteHasNoRefs(vaultPath, remote) {
+				result.RemoteResults[remote] = nil
+				result.RemoteOutput[remote] = fmt.Sprintf("%s is empty (no refs); nothing to pull", remote)
+				continue
+			}
 			result.RemoteResults[remote] = fmt.Errorf("fetch %s: %w", remote, err)
 			result.RemoteOutput[remote] = out
 			continue

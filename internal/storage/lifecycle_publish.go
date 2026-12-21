@@ -195,6 +195,34 @@ func liveTip(vaultPath, remote, branch string) (string, error) {
 	return tip, nil
 }
 
+// remoteHasNoRefs reports whether remote answered and advertises no refs at
+// all: no branch, no tag, nothing. Only that is a first publication; a remote
+// holding ANY ref (another branch such as master under a local main, or just a
+// tag) may be the same vault under another name, and publishing into it would
+// create a second, unrelated history.
+//
+// It is a fail-closed decision and nothing else. Any error (unreachable,
+// auth, protocol, timeout) answers false, and the error text is dropped on
+// purpose: ls-remote's output can carry the remote's URL, and neither this
+// function nor its callers put it in RemoteOutput or any message. It runs the
+// same ls-remote as liveTip, through lifecycleGit's environment and deadline.
+func remoteHasNoRefs(vaultPath, remote string) bool {
+	answered, noRefs := probeRemoteRefs(vaultPath, remote)
+	return answered && noRefs
+}
+
+// probeRemoteRefs is remoteHasNoRefs's one ls-remote, split into the two facts
+// a caller may need: whether the remote answered, and (only if it did) whether
+// it advertised nothing. The same rule holds: any error is "did not answer",
+// and its text is dropped.
+func probeRemoteRefs(vaultPath, remote string) (answered, noRefs bool) {
+	out, err := lifecycleGit(vaultPath, lifecycleNetTimeout, "ls-remote", remote)
+	if err != nil {
+		return false, false
+	}
+	return true, out == ""
+}
+
 // tipContains reports whether tip is sha or has sha as an ancestor.
 func tipContains(vaultPath, sha, tip string) (bool, error) {
 	if tip == "" {

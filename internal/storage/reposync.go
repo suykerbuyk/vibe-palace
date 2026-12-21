@@ -129,6 +129,12 @@ func CheckRepoFreshness(repoPath, remote, branch string, fetch bool, subjectLimi
 			// this branch.
 			continue
 		}
+		// An empty remote has no branch either, and GetRemoteStatus now answers
+		// it instead of erroring. It still contributes no freshness signal here:
+		// nothing upstream can be ahead of this checkout.
+		if st.RemoteEmpty {
+			continue
+		}
 		rfr := RemoteFreshness{
 			Remote:      st.Remote,
 			Ahead:       st.Ahead,

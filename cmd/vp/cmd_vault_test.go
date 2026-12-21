@@ -296,8 +296,8 @@ func TestVaultStatusJSONInSync(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &rep); err != nil {
 		t.Fatalf("decode JSON: %v\n%s", err, out)
 	}
-	if rep.Version != 4 {
-		t.Errorf("Version = %d, want 4", rep.Version)
+	if rep.Version != 5 {
+		t.Errorf("Version = %d, want 5", rep.Version)
 	}
 	if rep.Branch != "main" {
 		t.Errorf("Branch = %q, want main", rep.Branch)
@@ -370,6 +370,13 @@ func TestVaultStatusLineLabels(t *testing.T) {
 			st:      storage.RemoteStatusJSON{Remote: "origin", Reachable: true, Ahead: 1, AheadKnown: false, Unpushed: true},
 			want:    "UNVERIFIED",
 			notWant: "UNPUSHED",
+		},
+		{
+			// An empty remote is its own state, not "in sync" and not an error.
+			name:    "empty remote says how many commits are waiting",
+			st:      storage.RemoteStatusJSON{Remote: "origin", Reachable: true, RemoteEmpty: true, Ahead: 3, AheadKnown: true, Unpushed: true, BehindKnown: true},
+			want:    "remote is empty — 3 commit(s) to publish",
+			notWant: "in sync",
 		},
 	}
 	for _, tc := range cases {

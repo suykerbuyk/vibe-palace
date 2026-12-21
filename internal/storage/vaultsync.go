@@ -225,8 +225,12 @@ func pushPlainCore(vaultPath string, remotes []string) (*PlainPushResult, error)
 	if err := RefuseIfNestedVaultGit(vaultPath, "push"); err != nil {
 		return result, err
 	}
+	// The vault's own branch, the one pullCore fetches and tidy pushes; a vault
+	// born on another branch name would otherwise fail `src refspec main does
+	// not match any`.
+	branch := branchOrMain(vaultPath)
 	for _, remote := range remotes {
-		out, err := gitCmd(vaultPath, 60*time.Second, "push", remote, "main")
+		out, err := gitCmd(vaultPath, 60*time.Second, "push", remote, branch)
 		result.RemoteOutput[remote] = out
 		result.RemoteResults[remote] = err
 	}

@@ -553,6 +553,8 @@ func printVaultRemoteLine(st storage.RemoteStatusJSON) {
 		return
 	}
 	switch {
+	case st.RemoteEmpty:
+		fmt.Printf("%s: remote is empty — %d commit(s) to publish (run `vp vault sync`)\n", st.Remote, st.Ahead)
 	case st.Diverged:
 		fmt.Printf("%s: DIVERGED — ahead %d, behind %d\n", st.Remote, st.Ahead, st.Behind)
 	case st.Ahead > 0:

@@ -49,6 +49,11 @@ type RemoteStatus struct {
 	// Reachable reports whether the remote answered: a successful fetch (fetch=true)
 	// or a successful ls-remote probe (fetch=false). False on network failure.
 	Reachable bool
+	// RemoteEmpty is true only when the remote answered and advertises no refs at
+	// all (see remoteHasNoRefs): it is waiting for its first publication. Ahead
+	// is then the vault branch's whole commit count, known, and Behind is a known
+	// 0. A remote that holds some other branch is never reported empty.
+	RemoteEmpty bool
 	// LastFetched is the mtime of the remote-tracking ref (or FETCH_HEAD) — the age
 	// of the cached behind data. Zero when it cannot be determined; never fails the call.
 	LastFetched time.Time
@@ -206,9 +211,33 @@ func GetRemoteStatus(vaultPath, remote, branch string, fetch bool) (RemoteStatus
 					st.AheadKnown = true
 				}
 			}
-		} else if _, err := gitCmd(vaultPath, 30*time.Second, "ls-remote", "--exit-code", remote, "HEAD"); err == nil {
-			// The remote answers but has no such branch — reachable, ahead unknown.
+		} else if answered, noRefs := probeRemoteRefs(vaultPath, remote); answered {
+			// The branch probe failed but the remote answered a full ref
+			// advertisement, so it is reachable and lacks this branch. (HEAD is
+			// no help here: an unborn remote HEAD fails its own probe.)
 			st.Reachable = true
+			if noRefs {
+				// Empty (no refs at all) is a state to report, not unreachable.
+				markRemoteEmpty(vaultPath, &st)
+				st.LastFetched = lastFetched(vaultPath, remote, branch)
+				return st, nil
+			}
+			// Holding other refs is a branch mismatch, said as on the fetch path.
+			return st, errRemoteLacksBranch(remote, branch)
+		}
+	}
+
+	if fetch && st.Reachable {
+		// The fetch succeeded, so a missing <remote>/<branch> means the remote has
+		// no such branch. Empty (no refs at all) is a state to report; a remote
+		// holding other refs is a branch mismatch and stays an error that says so.
+		if _, err := gitCmd(vaultPath, 10*time.Second, "rev-parse", "--verify", "--quiet", "refs/remotes/"+ref); err != nil {
+			if remoteHasNoRefs(vaultPath, remote) {
+				markRemoteEmpty(vaultPath, &st)
+				st.LastFetched = lastFetched(vaultPath, remote, branch)
+				return st, nil
+			}
+			return st, errRemoteLacksBranch(remote, branch)
 		}
 	}
 
@@ -252,6 +281,29 @@ func GetRemoteStatus(vaultPath, remote, branch string, fetch bool) (RemoteStatus
 	st.Diverged = st.Ahead > 0 && st.AheadKnown && st.Behind > 0 && st.BehindKnown
 	st.LastFetched = lastFetched(vaultPath, remote, branch)
 	return st, nil
+}
+
+// errRemoteLacksBranch is the one wording for a non-empty remote that does not
+// carry the vault branch, shared by the fetch and no-fetch paths.
+func errRemoteLacksBranch(remote, branch string) error {
+	return fmt.Errorf("remote %s has no branch %s but holds other refs: the vault branch may be named differently there", remote, branch)
+}
+
+// markRemoteEmpty fills st for a remote that advertises no refs: reachable,
+// nothing behind, and every commit on the vault branch waiting to be published.
+// An unborn HEAD has none, so the count stays 0.
+func markRemoteEmpty(vaultPath string, st *RemoteStatus) {
+	st.Reachable = true
+	st.RemoteEmpty = true
+	st.Behind = 0
+	st.BehindKnown = true
+	st.AheadKnown = true
+	st.Ahead = 0
+	if out, err := gitCmd(vaultPath, 10*time.Second, "rev-list", "--count", "HEAD"); err == nil {
+		if n, perr := strconv.Atoi(out); perr == nil {
+			st.Ahead = n
+		}
+	}
 }
 
 // StatusReport is the versioned, read-only vault status payload shared by the
@@ -323,6 +375,7 @@ type RemoteStatusJSON struct {
 	BehindKnown bool       `json:"behind_known"`
 	Diverged    bool       `json:"diverged"`
 	Reachable   bool       `json:"reachable"`
+	RemoteEmpty bool       `json:"remote_empty"`           // reachable, advertises no refs: awaiting first publication
 	LastFetched *time.Time `json:"last_fetched,omitempty"` // nil (omitted) when unknown
 }
 
@@ -401,6 +454,7 @@ func BuildStatusReport(vaultPath string, fetch bool) (StatusReport, error) {
 			BehindKnown: st.BehindKnown,
 			Diverged:    st.Diverged,
 			Reachable:   st.Reachable,
+			RemoteEmpty: st.RemoteEmpty,
 			LastFetched: last,
 		})
 	}
@@ -416,7 +470,7 @@ func BuildStatusReport(vaultPath string, fetch bool) (StatusReport, error) {
 	}
 
 	return StatusReport{
-		Version:   4,
+		Version:   5,
 		Branch:    branch,
 		VaultPath: vaultPath,
 		ID:        id,
