@@ -16,10 +16,12 @@ This keeps the Chair's context thin and makes the loop scrollback-proof and legi
 Chair and a reviewer read each other's files. Keep the inline prompt a SHORT POINTER at the
 brief file — a short prompt also sidesteps shell-quoting hazards.
 
-`.build/chair/<unit>-brief.md` / `-findings.md` is a fine convention in a single tree.
+Put a unit's `brief.md` / `findings.md` under `<root>/.vp/tmp/<unit>/` — `vp paths --tmp --unit <unit>`
+creates it, guarantees it is git-ignored, and prints the absolute path. Never `/tmp` (not durable
+on a tmpfs host) and never an ad hoc directory name.
 **Two caveats:** panes in different working trees do not share a relative dir — hand an
-ABSOLUTE path both can reach; and parallel subordinates each need a PRIVATE scratch dir,
-or they silently clobber each other's files. The durable record is still the vault task
+ABSOLUTE path both can reach (the one `vp paths` printed); and parallel subordinates each need a
+PRIVATE scratch dir (`vp paths --tmp --unit <unit>-<pane>`), or they silently clobber each other's files. The durable record is still the vault task
 (`amend`); these files are scratch.
 
 ---

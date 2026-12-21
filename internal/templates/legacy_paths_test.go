@@ -24,10 +24,6 @@ var legacyAllow = map[string][]string{
 	"commands/wrap.md":         {"(or the legacy `<root>/.wt/`)"},
 	"skills/epic-orchestrator/references/prompt-implement.md": {"-not -path './.wt/*'"},
 	"skills/chair/references/worktrees-and-composer.md":       {"a tree an older vp put under `<root>/.wt/<name>`"},
-	// HELD for the operator (task one-project-local-vp-dir-for-worktrees-and-scratch,
-	// "U4 plan review rulings"): changing the chair's scratch convention is
-	// operator-binding. Delete this allowance when that ruling lands.
-	"skills/chair/references/dispatch-files-and-live-infra.md": {"`.build/chair/<unit>-brief.md`"},
 }
 
 // factualPointers are the shipped files whose worktree text follows from the

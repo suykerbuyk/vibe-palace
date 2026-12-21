@@ -246,4 +246,4 @@ architecture-citation walk and sourceaudit already skip it; fixtures now pin tha
 root (role `orphan`, verdict `keep`, never deleted), and `vp paths` prints the canonical roots; `vp paths --tmp
 --unit <slug>` creates `<root>/.vp/tmp/<slug>` through the same locked, rollback-safe ignore transaction as
 `create`. The shipped command and skill text that names the worktree root follows the new layout. The chair
-skill's scratch convention (`.build/chair/` to `.vp/tmp/<unit>/`) is held for the operator's decision.
+skill's scratch convention moved from `.build/chair/` to `.vp/tmp/<unit>/` on the operator's approval (2026-12-21).
