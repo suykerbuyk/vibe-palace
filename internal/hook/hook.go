@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/suykerbuyk/vibe-palace/internal/archive"
 	"github.com/suykerbuyk/vibe-palace/internal/capture"
@@ -204,6 +205,10 @@ type RunOptions struct {
 	// a nil Launch (the library/test default) spawns nothing, so a hook library
 	// test never relaunches the test binary.
 	Launch detachlaunch.LaunchFunc
+	// Now is a test seam for the clock the archive names its day from. Nil in
+	// production, which leaves CreateOptions.Now zero so archive.Create keeps its
+	// time.Now() default; a test sets it to place two events on different days.
+	Now func() time.Time
 }
 
 // Result reports what the hook run produced.
@@ -365,7 +370,12 @@ func Run(ctx context.Context, payload Payload, opts RunOptions) (*Result, error)
 		// worse than losing the archive, which this project has already ruled is
 		// the trade never to take. Refusing instead lands in the non-fatal warn
 		// immediately below, exactly like any other archive failure.
+		var archiveNow time.Time
+		if opts.Now != nil {
+			archiveNow = opts.Now()
+		}
 		archiveResult, archiveErr := archive.Create(archive.CreateOptions{
+			Now:         archiveNow,
 			Adapter:     archive.ClaudeCodeAdapterName,
 			SessionID:   payload.SessionID,
 			SourcePath:  payload.TranscriptPath,

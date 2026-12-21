@@ -60,7 +60,7 @@ func seedForLock(t *testing.T, sessionID string, body []byte) (vaultRoot, srcPat
 		t.Fatal(err)
 	}
 	r, err := Create(CreateOptions{
-		Adapter:     ClaudeCodeAdapterName,
+		Adapter:     dayNamedTestAdapterName,
 		SessionID:   sessionID,
 		SourcePath:  srcPath,
 		VaultRoot:   vaultRoot,
@@ -146,7 +146,7 @@ func createBakRaceRound(t *testing.T) {
 				defer wg.Done()
 				start.Wait()
 				r, err := Create(CreateOptions{
-					Adapter:     ClaudeCodeAdapterName,
+					Adapter:     dayNamedTestAdapterName,
 					SessionID:   "sess-bak-race",
 					SourcePath:  srcPath,
 					VaultRoot:   vaultRoot,
@@ -194,7 +194,7 @@ func createBakRaceRound(t *testing.T) {
 	if got, want := live.SourceSHA256, sha256Hex(bodyB); got != want {
 		t.Errorf("live manifest source_sha256 = %q, want the NEW hash %q", got, want)
 	}
-	if live.SessionID != "sess-bak-race" || live.Adapter != ClaudeCodeAdapterName {
+	if live.SessionID != "sess-bak-race" || live.Adapter != dayNamedTestAdapterName {
 		t.Errorf("live manifest identity torn: session_id=%q adapter=%q", live.SessionID, live.Adapter)
 	}
 
@@ -312,7 +312,7 @@ func TestLinkSessionNote_ConcurrentWithCreateNeverRollsBackTheRecord(t *testing.
 			defer close(createDone)
 			start.Wait()
 			_, createErr = Create(CreateOptions{
-				Adapter:     ClaudeCodeAdapterName,
+				Adapter:     dayNamedTestAdapterName,
 				SessionID:   "sess-rollback",
 				SourcePath:  srcPath,
 				VaultRoot:   vaultRoot,
@@ -391,7 +391,7 @@ func TestCreate_NonBlockingPostureRefusesOnHeldLock(t *testing.T) {
 	var gotErr error
 	mustFinishWithin(t, 20*time.Second, "Create with LockNonBlocking against a held lock", func() {
 		_, gotErr = Create(CreateOptions{
-			Adapter:     ClaudeCodeAdapterName,
+			Adapter:     dayNamedTestAdapterName,
 			SessionID:   "sess-try",
 			SourcePath:  srcPath,
 			VaultRoot:   vaultRoot,
@@ -527,7 +527,7 @@ func TestCreate_ThenLinkSessionNote_NoSelfDeadlock(t *testing.T) {
 			return
 		}
 		if _, err := Create(CreateOptions{
-			Adapter:     ClaudeCodeAdapterName,
+			Adapter:     dayNamedTestAdapterName,
 			SessionID:   "sess-reentry",
 			SourcePath:  srcPath,
 			VaultRoot:   vaultRoot,

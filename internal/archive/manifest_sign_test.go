@@ -105,7 +105,7 @@ func (f *signFix) signOpts() SignOptions {
 func (f *signFix) create(t *testing.T, session string, sign bool) (*CreateResult, error) {
 	t.Helper()
 	opts := CreateOptions{
-		Adapter: ClaudeCodeAdapterName, SessionID: session, SourcePath: f.src,
+		Adapter: dayNamedTestAdapterName, SessionID: session, SourcePath: f.src,
 		VaultRoot: f.vault, ProjectSlug: signTestProject, Now: signTestNow,
 	}
 	if sign {

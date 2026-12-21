@@ -2714,9 +2714,10 @@ through its note, not its transcript.
 one idempotent, ledger-driven pass over the **pending** archives — chunking, classifying, embedding
 and extracting their triples. An archive is pending when its session is absent from the ledger, or
 the ledger records a different `source_sha256` for that session; a pending re-archive of a ledgered
-session is a supersede (below). This matters because a PreCompact archive and the SessionEnd archive
-of the same session on the same day share one path, and the second overwrites the first
-(`internal/archive/archive.go:181-184`). That one pass covers the hook's archives (SessionEnd and
+session is a supersede (below). This matters because a PreCompact archive and a later SessionEnd archive
+of the same session share ONE path, on the same day or a later one: claude-code and codex-raw are
+session-keyed (ADR-001, amendments 2026-12-16 and 2026-12-21), so a grown source replaces the first
+archive in place (`internal/archive/archive.go:181-184`). That one pass covers the hook's archives (SessionEnd and
 PreCompact), archives pulled from other hosts, and inline archives from hook-less hosts.
 
 - **Scope of an automatic run.** An automatic trigger ingests every pending

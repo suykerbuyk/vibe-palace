@@ -32,6 +32,8 @@ type kenv struct {
 	vault string
 	src   string
 	dir   string // transcripts dir
+	// adapter names the adapter create drives; empty means codex-raw.
+	adapter string
 }
 
 func newKenv(t *testing.T) *kenv {
@@ -52,7 +54,11 @@ func (e *kenv) create(session string, content []byte, now time.Time, mods ...fun
 	if err := os.WriteFile(e.src, content, 0o600); err != nil {
 		e.t.Fatal(err)
 	}
-	o := CreateOptions{Adapter: CodexRawAdapterName, SessionID: session, SourcePath: e.src,
+	adapter := e.adapter
+	if adapter == "" {
+		adapter = CodexRawAdapterName
+	}
+	o := CreateOptions{Adapter: adapter, SessionID: session, SourcePath: e.src,
 		VaultRoot: e.vault, ProjectSlug: "demo", LockPosture: LockNonBlocking, Now: now}
 	for _, m := range mods {
 		m(&o)
@@ -332,21 +338,52 @@ func TestSessionKeyedLegacyDayNamedArchivesStillRead(t *testing.T) {
 	}
 }
 
-// T7
-func TestSessionKeyedScopeIsCodexRawOnly(t *testing.T) {
-	tmp := t.TempDir()
-	vault := filepath.Join(tmp, "vault")
-	testutil.InitProject(t, vault, "demo")
-	src, _, _ := writeSource(t, tmp)
-	for i, day := range []int{0, 3} {
-		if _, err := Create(CreateOptions{Adapter: ClaudeCodeAdapterName, SessionID: "claude-1", SourcePath: src,
-			VaultRoot: vault, ProjectSlug: "demo", Now: dayAt(day), LockPosture: LockNonBlocking}); err != nil {
-			t.Fatalf("capture %d: %v", i, err)
-		}
+// T7 (amended 2026-12-21): the session-keyed layout covers codex-raw and
+// claude-code; inline and zed keep the day-named layout.
+func TestSessionKeyedScopeIsCodexRawAndClaudeCodeOnly(t *testing.T) {
+	for _, tc := range []struct {
+		adapter string
+		want    int
+	}{
+		{CodexRawAdapterName, 1},
+		{ClaudeCodeAdapterName, 1},
+		{InlineAdapterName, 2},
+	} {
+		t.Run(tc.adapter, func(t *testing.T) {
+			tmp := t.TempDir()
+			vault := filepath.Join(tmp, "vault")
+			testutil.InitProject(t, vault, "demo")
+			src, _, _ := writeSource(t, tmp)
+			content, err := os.ReadFile(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, day := range []int{0, 3} {
+				o := CreateOptions{Adapter: tc.adapter, SessionID: "scope-1", SourcePath: src,
+					VaultRoot: vault, ProjectSlug: "demo", Now: dayAt(day), LockPosture: LockNonBlocking}
+				if tc.adapter == InlineAdapterName {
+					o.SourcePath, o.SourceContent = "", content
+				}
+				if _, err := Create(o); err != nil {
+					t.Fatalf("capture %d: %v", i, err)
+				}
+			}
+			entries, err := ListEntries(vault, "demo")
+			if err != nil || len(entries) != tc.want {
+				t.Fatalf("%s later-day unchanged wrote %d archives (%v), want %d", tc.adapter, len(entries), err, tc.want)
+			}
+		})
 	}
-	entries, err := ListEntries(vault, "demo")
-	if err != nil || len(entries) != 2 {
-		t.Fatalf("claude-code later-day unchanged wrote %d archives (%v); this unit does not change it, want 2", len(entries), err)
+	// The interface itself, including zed (whose source is synthesised from a thread
+	// database, so its behaviour is pinned here rather than by a capture).
+	for name, want := range map[string]bool{CodexRawAdapterName: true, ClaudeCodeAdapterName: true, InlineAdapterName: false, ZedAdapterName: false} {
+		a, err := LookupAdapter(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := sessionKeyed(a); got != want {
+			t.Errorf("sessionKeyed(%s) = %v, want %v", name, got, want)
+		}
 	}
 }
 

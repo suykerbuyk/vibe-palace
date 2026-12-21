@@ -238,7 +238,7 @@ func TestCreate_IdempotentOnSameSource(t *testing.T) {
 	srcPath, _, _ := writeSource(t, tmp)
 
 	opts := CreateOptions{
-		Adapter:     ClaudeCodeAdapterName,
+		Adapter:     dayNamedTestAdapterName,
 		SessionID:   "sess-2",
 		SourcePath:  srcPath,
 		VaultRoot:   vault,
@@ -325,7 +325,7 @@ func TestCreate_SourceChangePreservesPriorManifest(t *testing.T) {
 	srcPath, _, _ := writeSource(t, srcDir)
 
 	opts := CreateOptions{
-		Adapter:     ClaudeCodeAdapterName,
+		Adapter:     dayNamedTestAdapterName,
 		SessionID:   "sess-3",
 		SourcePath:  srcPath,
 		VaultRoot:   vault,

@@ -27,6 +27,12 @@ type claudeAdapter struct{}
 func (claudeAdapter) Name() string    { return ClaudeCodeAdapterName }
 func (claudeAdapter) Version() string { return ClaudeCodeAdapterVersion }
 
+// SessionKeyedArchive opts claude-code into one live archive per session across
+// calendar days (ADR-001 amendment 2026-12-21, extending 2026-12-16). A Claude
+// session resumed on a later day, or a PreCompact followed by a later SessionEnd,
+// is archived again with a grown source; see SessionKeyed.
+func (claudeAdapter) SessionKeyedArchive() bool { return true }
+
 func (claudeAdapter) ResolveSource(opts CreateOptions) (string, func(), error) {
 	if opts.SourcePath != "" {
 		return opts.SourcePath, noopCleanup, nil

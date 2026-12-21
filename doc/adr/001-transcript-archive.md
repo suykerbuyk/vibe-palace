@@ -134,7 +134,7 @@ session, so the same session is archived again, often on a later calendar day. A
 day-named archive then duplicated the whole transcript, and a same-day changed
 source left a `.bak` manifest naming bytes that no longer existed. For an adapter
 that implements the optional `archive.SessionKeyed` interface (initially only
-`codex-raw`):
+`codex-raw`; `claude-code` joined on 2026-12-21, see below):
 
 1. `Create` first looks for an existing manifest for the same `(adapter,
    session_id)` under ANY day prefix (names matching exactly
@@ -186,6 +186,31 @@ that implements the optional `archive.SessionKeyed` interface (initially only
 
 No manifest field is added, so `ManifestSchemaVersion`, `RequiredDataFormat` and the
 MCP surface version are unchanged.
+
+### Amendment 2026-12-21: claude-code joins the session-keyed layout
+
+The layout of the 2026-12-16 amendment now also covers `claude-code`, which
+implements `archive.SessionKeyed` too. A Claude Code session resumed on a later
+day, or a PreCompact followed by a later SessionEnd, keeps ONE live archive at
+the first-day path instead of a full growth version per day. `inline` and `zed`
+are unchanged: they keep the day-named layout of the original text, and `inline`
+in particular is excluded because its bytes are an agent's own rendition of the
+session, not host ground truth. Two rules apply to every session-keyed adapter:
+
+1. A proven-superset replace is STAGED like the backup arm: the new blob is
+   compressed to `<blob>.stage.new` and the source-stability check runs while the
+   live pair is untouched; only then is the staged blob installed atomically. A
+   refusal (source changed during compression, over the ceiling) leaves the prior
+   blob and manifest byte-for-byte as they were. A successful superset replace
+   still leaves no `.bak`.
+2. Archive names carry no adapter, so `Create` REFUSES, writing nothing, when the
+   manifest already at its target path belongs to a different adapter (for example
+   a same-day `inline` and `claude-code` archive of one session id).
+
+The hook takes the manifest lock non-blocking, so a capture that finds the lock
+held refuses and is not retried: best-effort under contention, never a partial
+write. Nothing is migrated; `vp archive dedupe` (which already covers claude-code)
+removes the older per-day archives.
 
 ### Amendment 2026-12-16: removing redundant archives of one session
 

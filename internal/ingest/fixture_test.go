@@ -147,16 +147,16 @@ func transcript(start time.Time, tag string, n int) string {
 	return b.String()
 }
 
-// archiveOf writes a Claude archive of session for project, captured at
-// captured, and returns its listed entry.
+// archiveOf writes an archive of session for project, captured at captured, and
+// returns its listed entry. It uses the inline adapter, which keeps the day-named
+// layout: these tests need several archives of one session (the legacy shape an
+// ingester still meets), and claude-code is session-keyed since the 2026-12-21
+// ADR-001 amendment, so a second capture would replace the first. The ingester
+// never reads the adapter, and inline carries the same Claude-shaped JSONL.
 func (f *fixture) archiveOf(project, session, body string, captured time.Time) *archive.Entry {
 	f.t.Helper()
-	src := filepath.Join(f.t.TempDir(), session+".jsonl")
-	if err := os.WriteFile(src, []byte(body), 0o644); err != nil {
-		f.t.Fatal(err)
-	}
 	res, err := archive.Create(archive.CreateOptions{
-		Adapter: archive.ClaudeCodeAdapterName, SessionID: session, SourcePath: src,
+		Adapter: archive.InlineAdapterName, SessionID: session, SourceContent: []byte(body),
 		VaultRoot: f.v.Root, ProjectSlug: project, Now: captured,
 	})
 	if err != nil {

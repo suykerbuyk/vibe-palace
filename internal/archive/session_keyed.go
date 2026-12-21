@@ -25,8 +25,8 @@ import (
 // hash, and replaces the archive in place on a changed source, so a Codex
 // daemon restart on a later day no longer writes a second full copy.
 //
-// Only codex-raw implements it. Every other adapter keeps the day-named
-// behaviour of the original ADR-001 text, unchanged.
+// Only codex-raw and claude-code implement it. Every other adapter (inline, zed)
+// keeps the day-named behaviour of the original ADR-001 text, unchanged.
 type SessionKeyed interface {
 	SessionKeyedArchive() bool
 }

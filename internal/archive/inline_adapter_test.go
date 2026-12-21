@@ -177,10 +177,13 @@ func TestInlineAdapter_ChangedContentPreservesPriorManifest(t *testing.T) {
 }
 
 func TestInlineAdapter_TempFileCleanedUp(t *testing.T) {
-	tmpdir := os.TempDir()
+	// A private TMPDIR: other test packages run in parallel and also create
+	// inline temp files in the shared one, which this count would mistake for a leak.
+	tmpdir := t.TempDir()
+	t.Setenv("TMPDIR", tmpdir)
 	before := listInlineTmpFiles(t, tmpdir)
 
-	vault := t.TempDir()
+	vault := filepath.Join(tmpdir, "vault") // inside the private TMPDIR, so the vault-write tripwire still sees a temp path
 	testutil.InitProject(t, vault, "p")
 	_, err := Create(CreateOptions{
 		Adapter:       InlineAdapterName,

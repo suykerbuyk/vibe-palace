@@ -179,7 +179,7 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 
 	transcriptsDir := filepath.Join(opts.VaultRoot, "Projects", opts.ProjectSlug, "transcripts")
 
-	// A session-keyed adapter (codex-raw) keeps one live archive per session
+	// A session-keyed adapter (codex-raw, claude-code) keeps one live archive per session
 	// across calendar days (ADR-001, amendment 2026-12-16): find the session's
 	// newest manifest under ANY day prefix BEFORE hashing, so the one read pass
 	// below can also compute the superset proof against it. The lookup here is
@@ -334,6 +334,14 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 				Skipped:      true,
 			}, nil
 		}
+		// The filename carries no adapter, so a same-day capture by another
+		// adapter of the same session id lands on this very path. Replacing or
+		// backing up another adapter's archive as if it were this adapter's own
+		// prior would silently retire it: refuse before anything is written.
+		if existing.Adapter != opts.Adapter {
+			return nil, fmt.Errorf("archive: %s is an archive of adapter %q for session %q, not %q; refusing to replace another adapter's archive, nothing was written",
+				manifestPath, existing.Adapter, opts.SessionID, opts.Adapter)
+		}
 		priorManifest = existing
 	}
 
@@ -415,13 +423,13 @@ func Create(opts CreateOptions) (*CreateResult, error) {
 	// above, so concurrency behaviour is unchanged.
 	var compressedBytes int64
 	var bakBlobPath, copiedManifestBak string
-	if backupArm {
+	if backupArm || supersetInPlace {
 		// STAGE FIRST, PRESERVE SECOND, INSTALL THIRD (ADR-001 amendment). Nothing
 		// in the vault changes until the new output has passed every check that can
 		// refuse it, so an over-ceiling or unstable non-superset leaves the tree
 		// byte-for-byte as it was.
 		compressedBytes, bakBlobPath, copiedManifestBak, err = installWithBackup(opts, sourcePath, srcSum, ceiling,
-			archivePath, manifestPath, priorManifest, copyManifest)
+			archivePath, manifestPath, priorManifest, copyManifest, backupArm)
 		if err != nil {
 			return nil, err
 		}
@@ -855,7 +863,9 @@ func rawFileTag(path, fallback string) string {
 }
 
 // installWithBackup is the changed-source arm for a session-keyed adapter whose
-// new source is not a proven superset of the prior archive (see Create). It runs
+// new source is not a proven superset of the prior archive (see Create), and,
+// with preserve false, for the proven-superset replace, which stages and checks
+// the same way but keeps no backup. It runs
 // under the target manifest's lock and in this order:
 //
 //  1. STAGE the new compressed blob in a disposable <blob>.stage.new, enforcing
@@ -884,7 +894,7 @@ func rawFileTag(path, fallback string) string {
 // No bytes are lost: each overwritten file was copied under a name derived from
 // its own content before it was overwritten.
 func installWithBackup(opts CreateOptions, sourcePath, srcSum string, ceiling int64,
-	archivePath, manifestPath string, prior *Manifest, copyManifest bool) (compressed int64, bakBlob, bakManifest string, err error) {
+	archivePath, manifestPath string, prior *Manifest, copyManifest, preserve bool) (compressed int64, bakBlob, bakManifest string, err error) {
 	stage := archivePath + stageSuffix
 	consumed := false
 	defer func() {
@@ -913,17 +923,23 @@ func installWithBackup(opts CreateOptions, sourcePath, srcSum string, ceiling in
 		}
 	}
 
-	bakBlob, err = preserveBlob(opts.Context, opts.VaultRoot, archivePath)
-	if err != nil {
-		return 0, "", "", err
-	}
-	if afterBlobPreservedHook != nil {
-		if herr := afterBlobPreservedHook(); herr != nil {
-			return 0, "", "", herr
+	// A proven-superset replace (preserve == false) skips steps 2 and 3: every
+	// prior byte is a prefix of the staged blob, so there is nothing to keep. It
+	// still stages and stability-checks first, so a refusal leaves the live pair
+	// untouched.
+	if preserve {
+		bakBlob, err = preserveBlob(opts.Context, opts.VaultRoot, archivePath)
+		if err != nil {
+			return 0, "", "", err
+		}
+		if afterBlobPreservedHook != nil {
+			if herr := afterBlobPreservedHook(); herr != nil {
+				return 0, "", "", herr
+			}
 		}
 	}
 
-	if copyManifest {
+	if preserve && copyManifest {
 		// Named by the sha256 of the manifest file's OWN bytes (the blob rule): a
 		// source version seen twice (A, B, A, C) has two different manifests with
 		// the same source_sha256, and a name derived from that sha would overwrite
