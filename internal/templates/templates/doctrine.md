@@ -240,6 +240,19 @@ not write a task file with a raw filesystem write. To read a task before
 reviewing or editing it, call `vp_get_task` first — never scan a filesystem
 for it.
 
+### What becomes a task, and what does not
+
+- **A finding that does not block the current unit becomes a new task only if it is real:**
+  reproduced, observed in real use, or with user-visible impact. Otherwise record it as a
+  residual in the task that produced it (and in the iteration narrative); it does not enter
+  the queue. A review caveat, a theoretical exposure or a nice-to-have is a residual, not a task.
+- **Never ship a failing test or broken code, even when it is outside the current task.** Fix it
+  in place, as part of the current work. A test that fails in the project's sanctioned
+  development environment counts as failing, even if CI passes.
+- **Do not grow a unit mid-unit.** A new finding that does not block the unit's done-definition is
+  a residual, or a separate task if it meets the bar above. It is not folded into the current
+  unit, with one exception: a failing test or broken code, which is fixed in place.
+
 ## Commit Discipline
 
 - **Never commit without explicit human permission.** Stage files and update

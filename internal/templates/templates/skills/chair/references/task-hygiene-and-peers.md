@@ -8,13 +8,11 @@ follow-on task for the next distinct phase, rather than letting the file grow
 without bound. This is a judgment call, not a hard threshold — the test is
 whether someone picking up the task cold could find the current state quickly.
 
-**A review finding is not binary between "fix now" and "ignore."** Fold in
-anything cheap and unambiguous immediately, as part of the same unit. For
-anything real but non-blocking — a genuine improvement that isn't worth
-holding the current unit hostage to — file it as a visible follow-on task
-rather than letting it evaporate once the conversation moves on. Silence
-about a known, real gap is worse than a low-priority task sitting in the
-queue.
+**A review finding is not binary between "fix now" and "ignore."** A failing test or broken code is
+fixed now, in place, even outside the unit. Anything else that does not block the done-definition is
+NOT folded into the unit: it is recorded as a residual in the vault task, and becomes a task only if it
+is real (reproduced, observed in real use, or user-visible). Silence about a known gap is worse than a
+residual line; a queue full of caveats is worse than both.
 
 ---
 

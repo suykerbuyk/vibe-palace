@@ -202,8 +202,10 @@ something feels risky.
 1. A finding is a BLOCKER only if it meets one of three bar items: it destroys bytes that are
    not ours; it mutates shared or cluster-wide state before refusing; it makes the feature not
    work, i.e. the unit's done-definition cannot be met. AND the reviewer cites the command and
-   output (or the source line) that shows it. Anything else is a FOLLOW-ON: file it as a task;
-   it does not hold the unit.
+   output (or the source line) that shows it. Anything else is a FOLLOW-ON and does not hold the unit. File a follow-on as a task only if it
+   is real (reproduced, observed in real use, or user-visible); otherwise record it as a residual
+   in the vault task. A failing test or broken code is never a follow-on: fix it in place (doctrine,
+   "What becomes a task, and what does not").
 2. The Chair classifies each finding and records the ruling in the vault task. The
    classification is final for that pass and is not itself re-reviewed.
 3. Per half (plan, code): one full pass plus one delta pass. A third pass runs only if the delta

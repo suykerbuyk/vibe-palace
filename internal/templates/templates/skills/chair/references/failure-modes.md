@@ -76,5 +76,8 @@
 - Guessing a permission posture when the Chair cannot read its own command
   line. Guessing bypass-on decides safety by inference; guessing bypass-off
   recreates the defect. Ask the operator.
-- Treating a review finding as binary between "fix now" and "say nothing" —
-  a real, non-blocking finding gets filed as a follow-on task, not silence.
+- Treating a review finding as binary between "fix now" and "say nothing" — a non-blocking finding
+  is recorded as a residual (a task only if it is real), and a failing test or broken code is fixed
+  in place.
+- Filing every review caveat as a task. Follow-on tasks multiply faster than units close; file only
+  what is real.
