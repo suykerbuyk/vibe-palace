@@ -141,3 +141,41 @@ func TestWorktreeReconcileTool_ReportsOrphans(t *testing.T) {
 		t.Errorf("ghost = %+v, want a keep orphan with sentinel_only", ghost)
 	}
 }
+
+// MCP callers get the same paths as `vp paths` from the reconcile layout block,
+// with check_remote=false (no network), and the handler creates nothing.
+func TestWorktreeReconcileTool_LayoutMatchesPaths(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	root := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-b", "main"}, {"commit", "--allow-empty", "-m", "seed"}} {
+		full := append([]string{"-C", root, "-c", "user.email=t@example.com", "-c", "user.name=t"}, args...)
+		cmd := exec.Command("git", full...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	params, _ := json.Marshal(map[string]any{"project_path": root, "check_remote": false})
+	res, err := WorktreeReconcileTool().Handler(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := res.(worktree.ReconcileReport)
+	p, err := worktree.New(root).Paths()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Layout == nil || *rep.Layout != p.LayoutReport {
+		t.Errorf("MCP layout %+v != vp paths %+v", rep.Layout, p.LayoutReport)
+	}
+	if rep.MainOnRemote != "unverified" {
+		t.Errorf("check_remote=false probed the remote: %q", rep.MainOnRemote)
+	}
+	if _, err := os.Lstat(filepath.Join(root, ".vp")); err == nil {
+		t.Error("the reporter created .vp")
+	}
+}

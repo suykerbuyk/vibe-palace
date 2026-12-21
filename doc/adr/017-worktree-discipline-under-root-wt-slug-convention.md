@@ -242,6 +242,8 @@ hash) and `MCPSurfaceVersion` do not move.
 **Gates.** `.vp` starts with a dot, so `testutil.GoIgnoredDir`, the Makefile `GO_SOURCES` prune, the
 architecture-citation walk and sourceaudit already skip it; fixtures now pin that.
 
-**Not in this amendment.** The orphan-directory report (a directory under a root that git does not know
-about) and the `vp paths` scratch helper are separate units. The doctrine, chair skill and template text
-that name `.wt/` change with them.
+**Later in the same amendment (2026-12-21).** Reconcile and `list` now report an unregistered path under either
+root (role `orphan`, verdict `keep`, never deleted), and `vp paths` prints the canonical roots; `vp paths --tmp
+--unit <slug>` creates `<root>/.vp/tmp/<slug>` through the same locked, rollback-safe ignore transaction as
+`create`. The shipped command and skill text that names the worktree root follows the new layout. The chair
+skill's scratch convention (`.build/chair/` to `.vp/tmp/<unit>/`) is held for the operator's decision.

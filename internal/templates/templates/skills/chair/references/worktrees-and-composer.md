@@ -13,7 +13,7 @@ project's own build/vet/test commands run *inside* that worktree, not by
 trusting the diagnostics feed.
 
 For a project that ships the `vp worktree` convention (vibe-palace, ADR-017),
-create those worktrees with `vp worktree create` — under `<root>/.wt/<name>`, on a
+create those worktrees with `vp worktree create` — under `<root>/.vp/wt/<name>` (a tree an older vp put under `<root>/.wt/<name>` is still listed, reconciled and removed; finish it where it is), on a
 branch whose name equals the directory name — never a hand-rolled `git worktree add`
 (off-convention, and flagged by `vp worktree reconcile`). Remove a worktree in
 close-out **after** the operator's push, not before.

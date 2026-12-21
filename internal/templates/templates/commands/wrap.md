@@ -526,7 +526,7 @@ every other disposition is a **report**, never an action.
 ## Step 6c: Reconcile Git Worktrees
 
 Wrap runs co-located with the git worktrees this host created, so it is where
-orphaned `.wt/*` trees get caught — the per-unit close-out removal (the
+orphaned trees under `<root>/.vp/wt/` (or the legacy `<root>/.wt/`) get caught; reconcile also lists an unregistered path under either root as role `orphan` (verdict `keep`: it reports it and never deletes it) — the per-unit close-out removal (the
 `chair`/`execute-plan` prose) fires only when a unit LANDS, so a pivot-abandonment
 or a cross-session orphan never trips it. Worktrees are host-local and invisible
 to the vault, so nothing else enumerates them.

@@ -90,7 +90,7 @@ vet: ## Run go vet
 #
 # The prune is cmd/go's own rule (testutil.GoIgnoredDir): a directory whose name
 # begins with "." or "_" is never compiled, so it is never listed. That covers
-# .git, .claude and .wt (a subagent/plan worktree's checked-out copy of this
+# .git, .claude, .vp and .wt (a subagent/plan worktree's checked-out copy of this
 # module, per ADR-017) and every git-ignored scratch tree an operator or Chair
 # checkout accumulates (.chair-scratch, .cache, .vp/tmp) BY CONSTRUCTION, not by
 # a hand-list the next scratch directory would escape. Without it the gate

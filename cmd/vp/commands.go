@@ -187,6 +187,8 @@ func registerAll(reg *cli.Registry, info cli.BuildInfo) {
 	reg.Register(cmdWorktreeRemove())
 	reg.Register(cmdWorktreeList())
 	reg.Register(cmdWorktreeReconcile())
+	// vp paths targets the PROJECT repo too (read-only except --tmp --unit).
+	reg.Register(cmdPaths())
 	reg.Register(cmdVault())
 	// NOT mutates(): `vp vault init` writes only a vault that does not exist
 	// yet, never the served vault, so the served vault's surface fail-stop

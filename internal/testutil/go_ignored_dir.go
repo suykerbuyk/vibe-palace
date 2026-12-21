@@ -14,7 +14,7 @@ import "strings"
 //
 // It exists for the source-sweep tests that deliberately walk the FILESYSTEM
 // from the module root rather than `git ls-files` — an untracked writer is the
-// one such a sweep must not miss. A hand-list of dot-directories (.git, .wt,
+// one such a sweep must not miss. A hand-list of dot-directories (.git, .vp, .wt,
 // .cache) let the next one through: an operator scratch dir holding a full copy
 // of the source tree (.chair-scratch) made the back-link census report every
 // writer twice. Under this rule that whole class is skipped by construction,

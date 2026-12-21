@@ -262,7 +262,7 @@ var prunedDirs = map[string]bool{
 // pruning the directories no source audit should read. It is the ONE place that
 // prune decision lives: this package previously carried two walkers with two
 // hand-lists, they drifted, and a walk from the module root then re-reported
-// every legitimate call site in each ADR-017 worktree under .wt/ as a
+// every legitimate call site in each ADR-017 worktree under .vp/wt/ (or the legacy .wt/) as a
 // violation — 30 findings from zero real breaches. A second hand-list is
 // exactly what must not exist, so new prune rules go here and nowhere else.
 //
@@ -274,7 +274,7 @@ var prunedDirs = map[string]bool{
 // caught by MEASURING the first run instead of trusting it.
 //
 // The dot-prefix rule is what covers the gitignored trees by construction —
-// .git, .claude, .wt (ADR-017 worktrees) and .cache (agent scratch) — rather
+// .git, .claude, .vp, .wt (ADR-017 worktrees) and .cache (agent scratch) — rather
 // than a hand-list of two names that the next gitignored directory would
 // escape.
 //

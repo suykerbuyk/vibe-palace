@@ -33,7 +33,7 @@ once on the aggregate epic branch.
        - cd <WORKTREE_PATH> && make test
        - cd <WORKTREE_PATH> && make vet
        - cd <WORKTREE_PATH> && gopls check -severity=hint \
-           $(find . -name '*.go' -not -path './.git/*' -not -path './.claude/*' -not -path './.wt/*')
+           $(find . -name '*.go' -not -path './.git/*' -not -path './.claude/*' -not -path './.vp/*' -not -path './.wt/*')
          Report the count; the bar is ZERO hints IN FILES YOU CHANGED (the tree may carry
          pre-existing hints from a newer gopls — verify your change adds none).
          Use `find`, NOT `git ls-files`: ls-files lists only TRACKED files, so running the

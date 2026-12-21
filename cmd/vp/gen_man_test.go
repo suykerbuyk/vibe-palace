@@ -96,6 +96,7 @@ func knownCommands() []string {
 		"memory", "memory harvest",
 		"migrate", "migrate mempalace", "migrate vibevault", "migrate kg-census",
 		"migrate authored-only-palace",
+		"paths",
 		"search", "sessions",
 		"skills", "skills list", "skills show", "skills upgrade", "skills reset",
 		"status", "tasks", "tasks epics", "tasks edit", "tasks read",

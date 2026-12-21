@@ -1663,10 +1663,10 @@ reference a host-local `~/.claude/plans/…` (or the project-root `commit.msg`) 
 `vp worktree create|remove|list` (`cmd/vp/cmd_worktree.go`) gives
 `/vpc-execute-plan` an isolated tree per plan. `Create` cuts a `<slug>`
 branch (branch name == directory name) from a base branch (`main` by default) and
-checks it out into a worktree under the project root at `<root>/.wt/<slug>` —
+checks it out into a worktree under the project root at `<root>/.vp/wt/<slug>` —
 gitignored, so a live worktree never dirties the main checkout, and the path alone
-identifies the owning project (ADR-017). Epics use two tiers under `.wt/`:
-integration `.wt/<epic>` on `<epic>`, task `.wt/<epic>__<task>` on `<epic>__<task>`,
+identifies the owning project (ADR-017). Epics use two tiers under `.vp/wt/`:
+integration `.vp/wt/<epic>` on `<epic>`, task `.vp/wt/<epic>__<task>` on `<epic>__<task>`,
 created with `vp worktree create --epic <epic> [--task <task>]`. The package
 operates on the **project repo, never the vault**: the vault has its own write
 disciplines (locks, tidy, sync) and no worktrees.
@@ -1676,9 +1676,11 @@ delete the branch, uses `git branch -d` — the non-forcing form, which refuses
 while the branch carries unmerged commits — so an unlanded plan cannot be
 destroyed by cleanup. Landing is a human act: the human merges `<slug>`
 into the base branch with `merge --ff-only`, mirroring the epic-orchestrator's
-`.wt/<epic>` + ff-only convention one level down, at single-plan granularity.
+`.vp/wt/<epic>` + ff-only convention one level down, at single-plan granularity.
 `List` enumerates the repo's worktrees, discriminated by path (parent dir ==
-`<root>/.wt`) rather than a branch prefix.
+`<root>/.vp/wt`, or the legacy `<root>/.wt`) rather than a branch prefix.
+`vp paths` prints the canonical roots (read-only) and `vp paths --tmp --unit <slug>` creates a
+git-ignored scratch directory under `<root>/.vp/tmp` through the same locked transaction as `Create`.
 
 ### Tasks and the board (`internal/taskgraph`)
 

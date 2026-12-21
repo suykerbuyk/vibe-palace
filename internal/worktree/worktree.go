@@ -204,33 +204,52 @@ func (m *Manager) create(name, base string) (Result, error) {
 		return Result{}, fmt.Errorf("base %q does not resolve to a commit", base)
 	}
 
-	guard, err := EnsureVPIgnored(l.Root, filepath.Join(wtSubdir, name))
+	err := m.underVP(l, filepath.Join(wtSubdir, name), func() error {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return fmt.Errorf("create worktree parent dir: %w", err)
+		}
+		_, err := runGit(m.Root, "worktree", "add", path, "-b", branch, base)
+		return err
+	})
 	if err != nil {
 		return Result{}, err
 	}
-	_, vpExisted := statDir(l.VP())
-	_, wtExisted := statDir(l.Wt())
-	undo := func() {
-		if !wtExisted {
-			_ = os.Remove(l.Wt()) // only succeeds while empty
-		}
-		if !vpExisted {
-			_ = os.Remove(l.VP())
+	return Result{Slug: name, Path: path, Branch: branch, Base: base}, nil
+}
+
+// underVP is THE transaction every vp creator under <root>/.vp/ runs inside
+// (worktree create, scratch create): it makes sure .vp/ and the concrete target
+// `under` (relative to .vp) are git-ignored, HOLDS the exclude lock across mk, and
+// then commits. If mk fails it removes the directories THIS call created (only
+// while empty: .vp, each level down to and including `under`) and rolls the
+// exclude back to exactly the line this call added. One implementation, so the
+// lock and the rollback cannot drift between creators.
+func (m *Manager) underVP(l Layout, under string, mk func() error) error {
+	guard, err := EnsureVPIgnored(l.Root, under)
+	if err != nil {
+		return err
+	}
+	// Every directory mk may create, outermost first: .vp, then each prefix of under.
+	cands := []string{l.VP()}
+	acc := l.VP()
+	for _, part := range strings.Split(filepath.ToSlash(under), "/") {
+		acc = filepath.Join(acc, part)
+		cands = append(cands, acc)
+	}
+	existed := make([]bool, len(cands))
+	for i, c := range cands {
+		_, existed[i] = statDir(c)
+	}
+	if err := mk(); err != nil {
+		for i := len(cands) - 1; i >= 0; i-- {
+			if !existed[i] {
+				_ = os.Remove(cands[i]) // only succeeds while empty
+			}
 		}
 		_ = guard.Rollback()
+		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		undo()
-		return Result{}, fmt.Errorf("create worktree parent dir: %w", err)
-	}
-	if _, err := runGit(m.Root, "worktree", "add", path, "-b", branch, base); err != nil {
-		undo()
-		return Result{}, err
-	}
-	if err := guard.Commit(); err != nil {
-		return Result{}, err
-	}
-	return Result{Slug: name, Path: path, Branch: branch, Base: base}, nil
+	return guard.Commit()
 }
 
 // statDir reports whether path exists as a directory.
@@ -494,8 +513,8 @@ func (m *Manager) Reconcile(opts ReconcileOptions) (ReconcileReport, error) {
 	}
 	root := entries[0].Path // canonical root, git's own form (the basis List uses)
 	l := Layout{Root: root}
-	ignored, _ := vpIsIgnored(l, nil)
-	report.Layout = &LayoutReport{Wt: l.Wt(), Tmp: l.Tmp(), LegacyWt: l.LegacyWt(), VPIgnored: ignored}
+	lr := layoutReport(l)
+	report.Layout = &lr
 	harnessRoot := filepath.Join(root, ".claude", "worktrees")
 
 	// Resolve the base (main) tip once. Empty when main is absent — every tree is

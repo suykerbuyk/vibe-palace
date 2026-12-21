@@ -12,7 +12,7 @@ Before any code changes, create an isolated worktree so this plan never touches 
 
     vp worktree create <slug>
 
-where `<slug>` is the plan's task slug. This creates a worktree at `<root>/.wt/<slug>` on a `<slug>` branch (branch name == directory name) cut from `main`, and prints the path. **All subsequent code work — your edits, every subagent's edits, builds, tests — happens inside that worktree, never in the main checkout.** If `vp worktree create` reports that the path or branch already exists, a run for this plan is already in flight: stop and confirm with the human rather than colliding.
+where `<slug>` is the plan's task slug. This creates a worktree at `<root>/.vp/wt/<slug>` (`vp paths --wt` prints the root; a tree an older vp made under `<root>/.wt/` stays managed) on a `<slug>` branch (branch name == directory name) cut from `main`, and prints the path. **All subsequent code work — your edits, every subagent's edits, builds, tests — happens inside that worktree, never in the main checkout.** If `vp worktree create` reports that the path or branch already exists, a run for this plan is already in flight: stop and confirm with the human rather than colliding.
 
 ## 2. Record that the plan is executing
 
@@ -27,7 +27,7 @@ The vault task file is the one writer surface for this — the `vp worktree` com
 
 Sequentially dispatch a subagent to complete each phase or task (your choice depending on size), and verify the deliverable matches the plan in form, fit, and intent. This preserves your — the orchestrating agent's — thread context so you can drive the whole plan to the finish line while staying within a sane boundary for your thread token context (~200K tokens). Let subagents do the work; you verify their work and its conformance to the planned deliverables.
 
-**Every subagent prompt must inline the worktree path** (`<root>/.wt/<slug>`) and instruct the subagent to do all its work there — a subagent cannot see this command or your context, so a rule you do not state is a rule it will not follow. Inline the same way: the no-AI-attribution rule (no `Co-Authored-By`, no AI author lines, in commits or code) and the exact gate commands it must pass.
+**Every subagent prompt must inline the worktree path** (`<root>/.vp/wt/<slug>`) and instruct the subagent to do all its work there — a subagent cannot see this command or your context, so a rule you do not state is a rule it will not follow. Inline the same way: the no-AI-attribution rule (no `Co-Authored-By`, no AI author lines, in commits or code) and the exact gate commands it must pass.
 
 Note: when a subagent (or you) reads a task via `vp_get_task`, the body may
 arrive as a `content_uri` (with `include_content=false`) rather than inline.
@@ -49,7 +49,7 @@ Run the gate inside the worktree before declaring the plan ready. No work is don
 
 **Do not merge to `main`. Do not fast-forward anything yourself.** When the branch is ready and gated green, stop and hand the human:
 
-- the branch — `<slug>`, gated green, in `<root>/.wt/<slug>`;
+- the branch — `<slug>`, gated green, in `<root>/.vp/wt/<slug>`;
 - the merge — `git merge --ff-only <slug>` (run from `main`; if `main` advanced under a concurrent run, rebase the branch onto `main` first, then it fast-forwards);
 - the cleanup, after they merge — `vp worktree remove <slug> --delete-branch`.
 
