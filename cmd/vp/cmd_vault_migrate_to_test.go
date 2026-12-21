@@ -15,6 +15,7 @@ import (
 	"github.com/suykerbuyk/vibe-palace/internal/departure"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
 	"github.com/suykerbuyk/vibe-palace/internal/surface"
+	"github.com/suykerbuyk/vibe-palace/internal/testutil"
 )
 
 // migrateVault builds a published, migrated vault: a work tree with the given
@@ -22,7 +23,9 @@ import (
 // fresh bare that allows blobless fetch. Returns (dir, bare).
 func migrateVault(t *testing.T, files map[string]string) (dir, bare string) {
 	t.Helper()
-	dir, bare = t.TempDir(), t.TempDir()
+	// bare's file:// URL becomes a departure label (the delete plan), capped at
+	// departure.MaxLabelLen, so it must stay short whatever TMPDIR is.
+	dir, bare = t.TempDir(), testutil.FileURLTempRoot(t, departure.MaxLabelLen)
 	copyGit(t, bare, "init", "-q", "--bare", "-b", "main")
 	copyGit(t, bare, "config", "uploadpack.allowFilter", "true")
 	copyGit(t, bare, "config", "uploadpack.allowAnySHA1InWant", "true")
@@ -277,7 +280,7 @@ func TestMigrateTo_RemoteMatchPreflightRefusesBeforeDelete(t *testing.T) {
 	}
 	// A second reachable bare that MIRRORS dest (so it holds the verified copy),
 	// but is not a configured remote of dest.
-	other := t.TempDir()
+	other := testutil.FileURLTempRoot(t, departure.MaxLabelLen)
 	copyGit(t, other, "init", "-q", "--bare", "-b", "main")
 	copyGit(t, other, "config", "uploadpack.allowFilter", "true")
 	copyGit(t, other, "config", "uploadpack.allowAnySHA1InWant", "true")
@@ -362,7 +365,7 @@ func TestMigrateTo_AlreadyBoundElsewhere_SourceIntact(t *testing.T) {
 // --copy. RED if printBlastRadius prints only recorded names.
 func TestMigrateTo_BlastRadiusNamesUnrecordedRemote(t *testing.T) {
 	h := newMigrateHost(t)
-	backup := t.TempDir()
+	backup := testutil.FileURLTempRoot(t, departure.MaxLabelLen)
 	copyGit(t, backup, "init", "-q", "--bare", "-b", "main")
 	copyGit(t, backup, "config", "uploadpack.allowFilter", "true")
 	copyGit(t, backup, "config", "uploadpack.allowAnySHA1InWant", "true")

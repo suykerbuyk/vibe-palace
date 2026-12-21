@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/suykerbuyk/vibe-palace/internal/departure"
+	"github.com/suykerbuyk/vibe-palace/internal/testutil"
 )
 
 // gitRun runs a git command in dir, failing the test on error.
@@ -70,7 +73,10 @@ func initUnbornTestRepo(t *testing.T) string {
 // initBareRemote creates a bare repo usable as a push target.
 func initBareRemote(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	// Its file:// URL is stored as a departure destination label (the clone and
+	// lifecycle fixtures), capped at departure.MaxLabelLen, so the path must stay
+	// short whatever TMPDIR is: under /home a t.TempDir() path alone can exceed it.
+	dir := testutil.FileURLTempRoot(t, departure.MaxLabelLen)
 	gitRun(t, dir, "init", "--bare", "-b", "main")
 	return dir
 }

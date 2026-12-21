@@ -445,6 +445,10 @@
       "reason": "TEST-ONLY BY DESIGN, cross-package so it cannot live in a _test.go — same shape as testutil.ProjectCacheDir above. Added by task test-infra-declarative-seeding-ephemeral-vault as the storage-direct lane (wrapping capture.WriteSession) alongside the MCP-lane WithCapturedSession, so a test declares which seeding lane it means instead of blurring the two — the task's own 'declare the seeding lane' requirement. Its only caller today is this package's own seed_test.go. Accepted. ADR-006 verdict: DECLARE + ENFORCE (doc/adr/006-derive-dont-ask.md, 'Decision: the line')."
     },
     {
+      "id": "uninvoked testutil.FileURLTempRoot",
+      "reason": "TEST-ONLY BY DESIGN, cross-package so it cannot live in a _test.go. Takes testing.TB, so by design its only callers are test files: internal/storage's initBareRemote, cmd/vp's migrateVault and migrate-to fixtures, and internal/integration's lcBare. Each makes a bare remote whose file:// URL becomes a departure label capped at departure.MaxLabelLen, whatever TMPDIR is. (Its helper TempRoot is invoked by it, and useGitFreeTempDir is invoked by RunHermetic.) Added by tasks storage-tests-fail-under-a-long-tmpdir and the migrate-to follow-up. Accepted."
+    },
+    {
       "id": "uninvoked testutil.GoIgnoredDir",
       "reason": "TEST-ONLY BY DESIGN, cross-package so it cannot live in a _test.go — same shape as testutil.ProjectCacheDir. The one statement of cmd/go's package-pattern rule (a '.' or '_' prefix, or testdata, is never compiled) that the repo-walking source sweeps prune by, so an operator scratch copy of the source tree (.chair-scratch) is not read as live code while an untracked ordinary directory still is. Its callers are test files: internal/archive/backlink_writer_census_test.go (TestBackLinkWriterCensus) and internal/storage/archive_link_stub_flag_test.go (TestArchiveLinkResultCarriesNoStubFlag), plus its own go_ignored_dir_test.go. Accepted."
     },

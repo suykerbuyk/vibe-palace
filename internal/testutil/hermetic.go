@@ -88,7 +88,15 @@ func RunHermetic(m *testing.M) int {
 		return 2
 	}
 
+	// A TMPDIR inside a git work tree would put every t.TempDir() vault under an
+	// enclosing .git; move it to a git-free root for the whole package run.
+	restoreTmp, err := useGitFreeTempDir()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "testutil.RunHermetic: %v\n", err)
+		return 2
+	}
 	code := m.Run()
+	restoreTmp()
 
 	after, err := hashTree(dir)
 	if err != nil {

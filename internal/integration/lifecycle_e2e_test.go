@@ -42,9 +42,11 @@ import (
 	"testing"
 
 	"github.com/suykerbuyk/vibe-palace/internal/archive"
+	"github.com/suykerbuyk/vibe-palace/internal/departure"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
 	"github.com/suykerbuyk/vibe-palace/internal/surface"
 	"github.com/suykerbuyk/vibe-palace/internal/testinfra"
+	"github.com/suykerbuyk/vibe-palace/internal/testutil"
 )
 
 // lcProjects are the two moving projects: qms has both trees, orch is
@@ -104,9 +106,12 @@ func lcWrite(t *testing.T, path, body string) {
 
 func fileURL(p string) string { return "file://" + filepath.ToSlash(p) }
 
-func lcBare(t *testing.T, dir string) string {
+func lcBare(t *testing.T) string {
 	t.Helper()
-	lcGit(t, filepath.Dir(dir), "init", "-q", "--bare", "-b", "main", dir)
+	// The bare's file:// URL becomes a departure label, capped at
+	// departure.MaxLabelLen, so its path must stay short whatever TMPDIR is.
+	dir := testutil.FileURLTempRoot(t, departure.MaxLabelLen)
+	lcGit(t, dir, "init", "-q", "--bare", "-b", "main")
 	// The lifecycle commands fetch a blobless snapshot; the copy then fetches
 	// its projects' blobs by id, in one request.
 	lcGit(t, dir, "config", "uploadpack.allowFilter", "true")
@@ -128,9 +133,9 @@ func newLCWorld(t *testing.T, seedExtra map[string]string) *lcWorld {
 	}
 	root := testinfra.RetainOnFailure(t, "lifecycle")
 	w := &lcWorld{root: root}
-	w.pBare = lcBare(t, filepath.Join(root, "p.git"))
-	w.qOrigin = lcBare(t, filepath.Join(root, "q-origin.git"))
-	w.qMirror = lcBare(t, filepath.Join(root, "q-mirror.git"))
+	w.pBare = lcBare(t)
+	w.qOrigin = lcBare(t)
+	w.qMirror = lcBare(t)
 
 	seed := filepath.Join(root, "p-seed")
 	lcGit(t, root, "init", "-q", "-b", "main", seed)
