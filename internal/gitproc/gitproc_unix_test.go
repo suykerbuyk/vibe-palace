@@ -6,12 +6,14 @@
 package gitproc
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -190,20 +192,71 @@ func TestSignalHelper(t *testing.T) {
 		signalIgnoreHUP()
 	}
 	InstallSignalHandlers()
-	fmt.Println("ready")
+	var ign []string
+	for _, s := range []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		if signal.Ignored(s) {
+			ign = append(ign, s.String())
+		}
+	}
+	fmt.Println("ready ignored=" + strings.Join(ign, ","))
+	go func() {
+		// The git group is registered once LiveGroups is 1: the state the parent
+		// must see before it signals, not a guess at how long that takes.
+		for LiveGroups() == 0 {
+			time.Sleep(5 * time.Millisecond)
+		}
+		fmt.Println("registered")
+	}()
 	_, _ = Output(exec.CommandContext(context.Background(), "git"))
 	os.Exit(0)
 }
 
+// startHelper runs the signal helper and returns once it has installed its
+// handlers AND its stalled git group is registered. The parent's own signal
+// dispositions are not the helper's business: a harness run under nohup, a
+// background job or some make setups hands this binary SIGHUP/SIGINT ignored,
+// and an ignored signal is inherited across exec, which (correctly, F1) leaves
+// the helper's handler uninstalled and the signal a no-op. So the parent catches
+// those signals across Start (a caught signal reverts to default on exec) and the
+// helper reports what it actually got; "plain" must get none ignored.
 func startHelper(t *testing.T, mode string) *exec.Cmd {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run=^TestSignalHelper$")
 	cmd.Env = append(os.Environ(), helperEnv+"="+mode)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := cmd.Start(); err != nil {
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	catch := make(chan os.Signal, 1)
+	signal.Notify(catch, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	err = cmd.Start() // Start returns after the exec, so the dispositions are fixed
+	signal.Stop(catch)
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); _ = cmd.Wait() })
+	lines := make(chan string, 8)
+	go func() {
+		sc := bufio.NewScanner(out)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	for _, want := range []string{"ready", "registered"} {
+		select {
+		case l, ok := <-lines:
+			if !ok || !strings.HasPrefix(l, want) {
+				t.Fatalf("helper said %q (open=%v), want %q", l, ok, want)
+			}
+			if want == "ready" && mode == "plain" && l != "ready ignored=" {
+				t.Fatalf("helper inherited an ignored signal (%q): the harness must hand it default dispositions", l)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("helper never reported %q", want)
+		}
+	}
 	return cmd
 }
 
@@ -216,7 +269,6 @@ func TestInterruptKillsGitGroupsAndDiesByTheSignal(t *testing.T) {
 			pidfile := stallingGit(t, "wait")
 			h := startHelper(t, "plain")
 			pid := waitPid(t, pidfile)
-			time.Sleep(200 * time.Millisecond) // the helper registered the group
 			if err := h.Process.Signal(sig); err != nil {
 				t.Fatal(err)
 			}
@@ -243,7 +295,6 @@ func TestIgnoredSignalIsLeftIgnored(t *testing.T) {
 	pidfile := stallingGit(t, "wait")
 	h := startHelper(t, "ignore-hup")
 	pid := waitPid(t, pidfile)
-	time.Sleep(200 * time.Millisecond)
 	if err := h.Process.Signal(syscall.SIGHUP); err != nil {
 		t.Fatal(err)
 	}
