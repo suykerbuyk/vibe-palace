@@ -558,7 +558,7 @@ func TestCanonicalProjectGitignoreCoversVPArtifacts(t *testing.T) {
 	for _, p := range CanonicalProjectGitignorePatterns {
 		set[p] = true
 	}
-	for _, want := range []string{"/CLAUDE.md", "/AGENTS.md", "/commit.msg", "/.claude/", "/.grok/", "/.agents/", "/.vibe-palace/"} {
+	for _, want := range []string{"/CLAUDE.md", "/AGENTS.md", "/commit.msg", "/.claude/", "/.grok/", "/.agents/", "/.vibe-palace/", "/.vp/"} {
 		if !set[want] {
 			t.Errorf("CanonicalProjectGitignorePatterns missing %q: %v", want, CanonicalProjectGitignorePatterns)
 		}
@@ -603,7 +603,7 @@ func TestMissingProjectGitignorePatterns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"/CLAUDE.md", "/AGENTS.md", "/commit.msg", "/.agents/", "/.vibe-palace/"}
+	want := []string{"/CLAUDE.md", "/AGENTS.md", "/commit.msg", "/.agents/", "/.vibe-palace/", "/.vp/"}
 	if strings.Join(missing, "|") != strings.Join(want, "|") {
 		t.Errorf("partial-file: want %v, got %v", want, missing)
 	}

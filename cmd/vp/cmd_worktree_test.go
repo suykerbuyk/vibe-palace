@@ -52,7 +52,7 @@ func TestCmdWorktreeCreateAndList(t *testing.T) {
 	if code := cmdWorktreeCreate().Run([]string{"my-plan"}); code != cli.ExitOK {
 		t.Fatalf("create exit = %d, want ExitOK", code)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".wt", "my-plan")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, ".vp", "wt", "my-plan")); err != nil {
 		t.Errorf("worktree not created: %v", err)
 	}
 
@@ -96,14 +96,14 @@ func TestCmdWorktreeEpicFlags(t *testing.T) {
 	if code := cmdWorktreeCreate().Run([]string{"--epic", "ep"}); code != cli.ExitOK {
 		t.Fatalf("create --epic exit = %d, want ExitOK", code)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".wt", "ep")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, ".vp", "wt", "ep")); err != nil {
 		t.Errorf("epic integration worktree not created: %v", err)
 	}
 
 	if code := cmdWorktreeCreate().Run([]string{"--epic", "ep", "--task", "t1"}); code != cli.ExitOK {
 		t.Fatalf("create --epic --task exit = %d, want ExitOK", code)
 	}
-	if _, err := os.Stat(filepath.Join(root, ".wt", "ep__t1")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, ".vp", "wt", "ep__t1")); err != nil {
 		t.Errorf("epic task worktree not created: %v", err)
 	}
 

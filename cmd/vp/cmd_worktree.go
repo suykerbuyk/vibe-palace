@@ -57,18 +57,21 @@ func cmdWorktree() *cli.Command {
 		Name:     "worktree",
 		Synopsis: "vp worktree <command> [flags]",
 		Description: "Manage isolated git worktrees for concurrent /vpc-execute-plan runs. Each plan " +
-			"executes in a tree at <root>/.wt/<slug> on a branch of the same name cut from main, so " +
+			"executes in a tree at <root>/.vp/wt/<slug> on a branch of the same name cut from main, so " +
 			"multiple plans proceed without contending for the main checkout; the human then " +
 			"fast-forward-merges each finished branch to main and coordinates the ordering. Epics use " +
-			"two tiers under .wt/ — integration .wt/<epic> on <epic>, task .wt/<epic>__<task> on " +
-			"<epic>__<task>. These commands never merge and never touch main.",
+			"two tiers under .vp/wt/ — integration .vp/wt/<epic> on <epic>, task .vp/wt/<epic>__<task> on " +
+			"<epic>__<task>. A tree an older vp created at the legacy <root>/.wt/<slug> stays managed: list, " +
+			"remove and reconcile read both roots, and create writes only .vp/wt/. create also makes sure " +
+			".vp/ is git-ignored (through .git/info/exclude, never a tracked file). These commands never " +
+			"merge and never touch main.",
 	}
 }
 
 var worktreeCreateFlags = []cli.FlagDef{
 	{Name: "--base", Arg: "BRANCH", Help: "Base branch or commit to cut from", Default: "main"},
 	{Name: "--epic", Arg: "EPIC", Help: "Create an epic worktree (integration tier, or a task with --task)"},
-	{Name: "--task", Arg: "TASK", Help: "With --epic, create the epic task worktree .wt/<epic>__<task>"},
+	{Name: "--task", Arg: "TASK", Help: "With --epic, create the epic task worktree .vp/wt/<epic>__<task>"},
 	{Name: "--json", Help: "Output JSON"},
 }
 
@@ -77,15 +80,15 @@ func cmdWorktreeCreate() *cli.Command {
 		Name:     "worktree create",
 		Synopsis: "vp worktree create <slug> | --epic <epic> [--task <task>] [--base main] [--json]",
 		Description: "Create an isolated worktree cut from --base (local main by default). A single-task " +
-			"worktree is checked out at <root>/.wt/<slug> on branch <slug>. An epic integration worktree " +
-			"(--epic <epic>) is at .wt/<epic> on branch <epic>; an epic task worktree (--epic <epic> " +
-			"--task <task>) is at .wt/<epic>__<task> on branch <epic>__<task>. create refuses if the " +
+			"worktree is checked out at <root>/.vp/wt/<slug> on branch <slug>. An epic integration worktree " +
+			"(--epic <epic>) is at .vp/wt/<epic> on branch <epic>; an epic task worktree (--epic <epic> " +
+			"--task <task>) is at .vp/wt/<epic>__<task> on branch <epic>__<task>. create refuses if the " +
 			"path or the branch already exists, so a re-run never clobbers in-flight work.",
 		Flags: worktreeCreateFlags,
 		Examples: []cli.Example{
-			{Cmd: "vp worktree create add-auth", Comment: "New worktree at .wt/add-auth on branch add-auth"},
-			{Cmd: "vp worktree create --epic big-epic", Comment: "Epic integration worktree at .wt/big-epic on branch big-epic"},
-			{Cmd: "vp worktree create --epic big-epic --task phase-1", Comment: "Epic task worktree at .wt/big-epic__phase-1 on branch big-epic__phase-1"},
+			{Cmd: "vp worktree create add-auth", Comment: "New worktree at .vp/wt/add-auth on branch add-auth"},
+			{Cmd: "vp worktree create --epic big-epic", Comment: "Epic integration worktree at .vp/wt/big-epic on branch big-epic"},
+			{Cmd: "vp worktree create --epic big-epic --task phase-1", Comment: "Epic task worktree at .vp/wt/big-epic__phase-1 on branch big-epic__phase-1"},
 			{Cmd: "vp worktree create add-auth --json", Comment: "Emit {slug,path,branch,base} for scripting"},
 		},
 		Run: func(args []string) int {
@@ -133,7 +136,7 @@ func cmdWorktreeCreate() *cli.Command {
 
 var worktreeRemoveFlags = []cli.FlagDef{
 	{Name: "--epic", Arg: "EPIC", Help: "Remove an epic worktree (integration tier, or a task with --task)"},
-	{Name: "--task", Arg: "TASK", Help: "With --epic, remove the epic task worktree .wt/<epic>__<task>"},
+	{Name: "--task", Arg: "TASK", Help: "With --epic, remove the epic task worktree .vp/wt/<epic>__<task>"},
 	{Name: "--force", Help: "Force removal even with a dirty or locked worktree"},
 	{Name: "--delete-branch", Help: "Also delete the worktree's branch (safe delete; refuses if unmerged)"},
 }
@@ -145,7 +148,7 @@ func cmdWorktreeRemove() *cli.Command {
 		Description: "Remove a worktree. --delete-branch also safe-deletes its branch (= its directory " +
 			"name), which git refuses when the branch is unmerged — so an un-fast-forwarded plan is " +
 			"preserved. Removing an epic integration worktree (--epic <epic>) refuses while any of its " +
-			"task worktrees or branches (.wt/<epic>__*) still exist.",
+			"task worktrees or branches (.vp/wt/<epic>__*) still exist.",
 		Flags: worktreeRemoveFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp worktree remove add-auth", Comment: "Remove the worktree, keep the branch"},
@@ -196,7 +199,7 @@ func cmdWorktreeRemove() *cli.Command {
 }
 
 var worktreeListFlags = []cli.FlagDef{
-	{Name: "--all", Help: "List all worktrees, not just the .wt/ ones"},
+	{Name: "--all", Help: "List all worktrees, not just the vp ones"},
 	{Name: "--json", Help: "Output JSON"},
 }
 
@@ -204,11 +207,11 @@ func cmdWorktreeList() *cli.Command {
 	return &cli.Command{
 		Name:     "worktree list",
 		Synopsis: "vp worktree list [--all] [--json]",
-		Description: "List the .wt/ worktrees in flight — the coordination surface for concurrent " +
+		Description: "List the vp worktrees in flight — the coordination surface for concurrent " +
 			"plan runs. --all includes every worktree (the main checkout and any others).",
 		Flags: worktreeListFlags,
 		Examples: []cli.Example{
-			{Cmd: "vp worktree list", Comment: "Show in-flight .wt/ worktrees"},
+			{Cmd: "vp worktree list", Comment: "Show in-flight vp worktrees"},
 			{Cmd: "vp worktree list --json", Comment: "Emit JSON for scripting"},
 		},
 		Run: func(args []string) int {
@@ -234,7 +237,7 @@ func cmdWorktreeList() *cli.Command {
 				return cli.ExitOK
 			}
 			if len(entries) == 0 {
-				fmt.Println("No .wt/ worktrees in flight.")
+				fmt.Println("No vp worktrees in flight.")
 				return cli.ExitOK
 			}
 			for _, e := range entries {
@@ -305,7 +308,7 @@ func cmdWorktreeReconcile() *cli.Command {
 				fmt.Printf("%-28s %-12s %s\n", e.Name, e.Verdict, e.Reason)
 			}
 			if !any {
-				fmt.Println("No .wt/ worktrees to reconcile.")
+				fmt.Println("No vp worktrees to reconcile.")
 			}
 			return cli.ExitOK
 		},

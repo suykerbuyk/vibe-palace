@@ -3,24 +3,25 @@
 
 // Package worktree manages git worktrees for the plan-execution workflow.
 //
-// Each plan runs in an isolated tree under the project root (<root>/.wt/<slug>)
-// on a branch whose name equals the worktree directory name, cut from a base
+// Each plan runs in an isolated tree under the project root (<root>/.vp/wt/<slug>;
+// legacy trees at <root>/.wt/<slug> stay readable) on a branch whose name equals the worktree directory name, cut from a base
 // branch (main by default), so multiple /vpc-execute-plan runs proceed
 // concurrently without contending for the main checkout. The human then
 // fast-forward-merges each finished branch to main and coordinates the ordering
 // — this package never merges and never touches main.
 //
-// Epics use two tiers under <root>/.wt/: an integration worktree
-// <root>/.wt/<epic> on branch <epic>, and task worktrees
-// <root>/.wt/<epic>__<task> on branch <epic>__<task>. Branch name equals
+// Epics use two tiers under <root>/.vp/wt/: an integration worktree
+// <root>/.vp/wt/<epic> on branch <epic>, and task worktrees
+// <root>/.vp/wt/<epic>__<task> on branch <epic>__<task>. Branch name equals
 // directory name at every tier, so the refs stay flat (no git directory/file ref
 // conflict) and the owning task of any worktree is derivable from its path alone
 // (ADR-017).
 //
 // It shells out to the project repo's git (not the vault): a plan worktree is
 // project source-control, not vault content, so these operations carry no vault
-// surface gate. The <root>/.wt/ directory is gitignored, so a live worktree
-// never dirties the main checkout.
+// surface gate. <root>/.vp/ is git-ignored (Create guarantees it through
+// EnsureVPIgnored), so a live worktree never dirties the main checkout. The path
+// names live in layout.go and nowhere else.
 package worktree
 
 import (
@@ -39,11 +40,6 @@ const (
 	// caller does not override it. Local main — this is a locally-coordinated
 	// fast-forward flow, not a fetch-first origin/main one.
 	DefaultBase = "main"
-
-	// wtDir is the directory, under the project root, that holds plan
-	// worktrees: <root>/.wt/<name>. It is gitignored, so a live worktree never
-	// dirties the main checkout (ADR-017).
-	wtDir = ".wt"
 
 	// epicSep joins an epic and its task into a single flat name used for BOTH
 	// the worktree directory and its branch: <epic>__<task>. slug.Validate
@@ -112,10 +108,41 @@ type RemoveOptions struct {
 // single named definition of that invariant.
 func branchName(name string) string { return name }
 
-// worktreePath returns the under-root path a worktree name lives at:
-// <root>/.wt/<name>.
-func (m *Manager) worktreePath(name string) string {
-	return filepath.Join(m.Root, wtDir, name)
+// layout returns the Layout rooted at git's CANONICAL main-worktree path (the
+// first record of `git worktree list --porcelain`, the same basis List and
+// Reconcile compare against), never at the raw Manager.Root, which may be a
+// symlink. When git cannot answer it falls back to Root, so a caller still gets
+// a usable path and the next git call reports the real error.
+func (m *Manager) layout() Layout {
+	if out, err := runGit(m.Root, "worktree", "list", "--porcelain"); err == nil {
+		if entries := parseWorktreeList(out); len(entries) > 0 && entries[0].Path != "" {
+			return Layout{Root: entries[0].Path}
+		}
+	}
+	return Layout{Root: m.Root}
+}
+
+// locate returns where the worktree named name lives: <root>/.vp/wt/<name>, or
+// the legacy <root>/.wt/<name> when that is where it was created. A name present
+// under BOTH is ambiguous and refused rather than guessed. A name present under
+// neither resolves to the new path, so git reports the real "not a working tree".
+func (m *Manager) locate(name string) (string, error) {
+	l := m.layout()
+	var found []string
+	for _, r := range l.WtRoots() {
+		p := filepath.Join(r, name)
+		if _, err := os.Lstat(p); err == nil {
+			found = append(found, p)
+		}
+	}
+	switch len(found) {
+	case 0:
+		return filepath.Join(l.Wt(), name), nil
+	case 1:
+		return found[0], nil
+	default:
+		return "", fmt.Errorf("worktree %q exists under both %s: resolve it by hand", name, strings.Join(found, " and "))
+	}
 }
 
 // ensureRepo verifies Root is set and is a git repository.
@@ -137,12 +164,17 @@ func (m *Manager) branchExists(branch string) bool {
 	return err == nil
 }
 
-// create establishes a worktree named name at <root>/.wt/<name> on a branch of
-// the same name cut from base. An empty base defaults to DefaultBase. It refuses
-// when the worktree path or the branch already exists, so a re-run reports the
-// collision instead of clobbering in-flight work. Callers validate their
-// components before composing name; create does not re-validate the composite
-// (which, for an epic, is intentionally not a slug).
+// create establishes a worktree named name at <root>/.vp/wt/<name> on a branch
+// of the same name cut from base. An empty base defaults to DefaultBase. Callers
+// validate their components before composing name; create does not re-validate
+// the composite (which, for an epic, is intentionally not a slug).
+//
+// Every refusal is decided BEFORE anything shared is touched: the name taken
+// under either root (a legacy tree, or an orphan directory, blocks a same-name
+// create), the branch taken, the base unresolvable. Only then does it ensure
+// .vp/ is git-ignored, and if `git worktree add` still fails it takes back
+// exactly the exclude line it added, so a refused create leaves the repository's
+// shared info/exclude as it found it.
 func (m *Manager) create(name, base string) (Result, error) {
 	if err := m.ensureRepo(); err != nil {
 		return Result{}, err
@@ -151,26 +183,60 @@ func (m *Manager) create(name, base string) (Result, error) {
 		base = DefaultBase
 	}
 	branch := branchName(name)
-	path := m.worktreePath(name)
+	l := m.layout()
+	path := filepath.Join(l.Wt(), name)
 
-	if _, err := os.Stat(path); err == nil {
-		return Result{}, fmt.Errorf("worktree path already exists: %s", path)
-	} else if !os.IsNotExist(err) {
-		return Result{}, fmt.Errorf("stat %s: %w", path, err)
+	for _, r := range l.WtRoots() {
+		p := filepath.Join(r, name)
+		if _, err := os.Lstat(p); err == nil {
+			return Result{}, fmt.Errorf("worktree path already exists: %s", p)
+		} else if !os.IsNotExist(err) {
+			return Result{}, fmt.Errorf("stat %s: %w", p, err)
+		}
 	}
 	if m.branchExists(branch) {
 		return Result{}, fmt.Errorf("branch already exists: %s", branch)
 	}
+	if _, err := runGit(m.Root, "rev-parse", "--verify", "--quiet", base+"^{commit}"); err != nil {
+		return Result{}, fmt.Errorf("base %q does not resolve to a commit", base)
+	}
+
+	guard, err := EnsureVPIgnored(l.Root, filepath.Join(wtSubdir, name))
+	if err != nil {
+		return Result{}, err
+	}
+	_, vpExisted := statDir(l.VP())
+	_, wtExisted := statDir(l.Wt())
+	undo := func() {
+		if !wtExisted {
+			_ = os.Remove(l.Wt()) // only succeeds while empty
+		}
+		if !vpExisted {
+			_ = os.Remove(l.VP())
+		}
+		_ = guard.Rollback()
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		undo()
 		return Result{}, fmt.Errorf("create worktree parent dir: %w", err)
 	}
 	if _, err := runGit(m.Root, "worktree", "add", path, "-b", branch, base); err != nil {
+		undo()
+		return Result{}, err
+	}
+	if err := guard.Commit(); err != nil {
 		return Result{}, err
 	}
 	return Result{Slug: name, Path: path, Branch: branch, Base: base}, nil
 }
 
-// Create establishes a single-task worktree at <root>/.wt/<slug> on branch
+// statDir reports whether path exists as a directory.
+func statDir(path string) (os.FileInfo, bool) {
+	fi, err := os.Stat(path)
+	return fi, err == nil && fi.IsDir()
+}
+
+// Create establishes a single-task worktree at <root>/.vp/wt/<slug> on branch
 // <slug>, cut from base (DefaultBase when empty).
 func (m *Manager) Create(slug, base string) (Result, error) {
 	if err := slugpkg.Validate(slug); err != nil {
@@ -180,7 +246,7 @@ func (m *Manager) Create(slug, base string) (Result, error) {
 }
 
 // CreateEpicIntegration establishes an epic's integration worktree at
-// <root>/.wt/<epic> on branch <epic>. Task worktrees fast-forward into this
+// <root>/.vp/wt/<epic> on branch <epic>. Task worktrees fast-forward into this
 // branch.
 func (m *Manager) CreateEpicIntegration(epic, base string) (Result, error) {
 	if err := slugpkg.Validate(epic); err != nil {
@@ -189,7 +255,7 @@ func (m *Manager) CreateEpicIntegration(epic, base string) (Result, error) {
 	return m.create(epic, base)
 }
 
-// CreateEpicTask establishes an epic task worktree at <root>/.wt/<epic>__<task>
+// CreateEpicTask establishes an epic task worktree at <root>/.vp/wt/<epic>__<task>
 // on branch <epic>__<task>. Each of epic and task is validated as a bare slug;
 // the composite is derived, never passed through slug.Validate.
 func (m *Manager) CreateEpicTask(epic, task, base string) (Result, error) {
@@ -210,11 +276,15 @@ func (m *Manager) remove(name string, opts RemoveOptions) error {
 	if err := m.ensureRepo(); err != nil {
 		return err
 	}
+	path, err := m.locate(name)
+	if err != nil {
+		return err
+	}
 	args := []string{"worktree", "remove"}
 	if opts.Force {
 		args = append(args, "--force")
 	}
-	args = append(args, m.worktreePath(name))
+	args = append(args, path)
 	if _, err := runGit(m.Root, args...); err != nil {
 		return err
 	}
@@ -227,7 +297,8 @@ func (m *Manager) remove(name string, opts RemoveOptions) error {
 	return nil
 }
 
-// Remove tears down a single-task worktree <root>/.wt/<slug> and (with
+// Remove tears down a single-task worktree <root>/.vp/wt/<slug> (or the legacy
+// <root>/.wt/<slug>) and (with
 // DeleteBranch) its branch <slug>.
 func (m *Manager) Remove(slug string, opts RemoveOptions) error {
 	if err := slugpkg.Validate(slug); err != nil {
@@ -236,7 +307,7 @@ func (m *Manager) Remove(slug string, opts RemoveOptions) error {
 	return m.remove(slug, opts)
 }
 
-// RemoveEpicTask tears down an epic task worktree <root>/.wt/<epic>__<task> and
+// RemoveEpicTask tears down an epic task worktree <root>/.vp/wt/<epic>__<task> and
 // (with DeleteBranch) its branch <epic>__<task>.
 func (m *Manager) RemoveEpicTask(epic, task string, opts RemoveOptions) error {
 	if err := slugpkg.Validate(epic); err != nil {
@@ -248,7 +319,7 @@ func (m *Manager) RemoveEpicTask(epic, task string, opts RemoveOptions) error {
 	return m.remove(epic+epicSep+task, opts)
 }
 
-// RemoveEpicIntegration removes an epic's integration worktree <root>/.wt/<epic>
+// RemoveEpicIntegration removes an epic's integration worktree <root>/.vp/wt/<epic>
 // and (with DeleteBranch) its branch <epic>. It REFUSES while any task worktree
 // or task branch for the epic still exists — a <root>/.wt/<epic>__* directory or
 // a refs/heads/<epic>__* branch — so the integration tree the tasks fast-forward
@@ -270,22 +341,28 @@ func (m *Manager) RemoveEpicIntegration(epic string, opts RemoveOptions) error {
 	return m.remove(epic, opts)
 }
 
-// epicTaskLeftovers reports any task worktree directories (<root>/.wt/<epic>__*)
-// or task branches (refs/heads/<epic>__*) still present for the epic. Because
-// slug.Validate rejects "_" in a component, the "<epic>__" prefix is an
-// unambiguous boundary — an epic "foo" never matches "foobar__…".
+// epicTaskLeftovers reports any task worktree directories (<epic>__* under
+// either worktree root) or task branches (refs/heads/<epic>__*) still present
+// for the epic. Because slug.Validate rejects "_" in a component, the "<epic>__"
+// prefix is an unambiguous boundary — an epic "foo" never matches "foobar__…".
 func (m *Manager) epicTaskLeftovers(epic string) ([]string, error) {
 	prefix := epic + epicSep
 	var found []string
 
-	wtRoot := filepath.Join(m.Root, wtDir)
-	ents, err := os.ReadDir(wtRoot)
-	if err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("read %s: %w", wtRoot, err)
-	}
-	for _, e := range ents {
-		if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
-			found = append(found, filepath.Join(wtDir, e.Name()))
+	l := m.layout()
+	for _, wtRoot := range l.WtRoots() {
+		ents, err := os.ReadDir(wtRoot)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("read %s: %w", wtRoot, err)
+		}
+		for _, e := range ents {
+			if e.IsDir() && strings.HasPrefix(e.Name(), prefix) {
+				rel, rerr := filepath.Rel(l.Root, filepath.Join(wtRoot, e.Name()))
+				if rerr != nil {
+					rel = filepath.Join(wtRoot, e.Name())
+				}
+				found = append(found, rel)
+			}
 		}
 	}
 
@@ -302,8 +379,8 @@ func (m *Manager) epicTaskLeftovers(epic string) ([]string, error) {
 	return found, nil
 }
 
-// List returns the repo's .wt/ worktrees. By default only worktrees whose parent
-// directory is exactly <root>/.wt are returned — the coordination surface for
+// List returns the repo's vp worktrees. By default only worktrees whose parent
+// directory is exactly <root>/.vp/wt or the legacy <root>/.wt are returned — the coordination surface for
 // this workflow; all=true returns every worktree, including the main checkout
 // and any harness-owned trees (e.g. .claude/worktrees/*).
 func (m *Manager) List(all bool) ([]Entry, error) {
@@ -322,17 +399,17 @@ func (m *Manager) List(all bool) ([]Entry, error) {
 		return nil, nil
 	}
 	// Discriminate by PATH, not branch name: a vibe-palace worktree is one whose
-	// parent directory is exactly <root>/.wt. `git worktree list` reports the
+	// parent directory is exactly one of the two roots. `git worktree list` reports the
 	// MAIN worktree first and in git's own absolute, symlink-resolved form, so
-	// joining .wt to entries[0].Path yields the same form the children are
+	// joining the roots to entries[0].Path yields the same form the children are
 	// reported in — no need to reconcile m.Root's symlinks separately. Parent-dir
 	// equality (not ancestry) keeps the main checkout, .claude/worktrees/*, and
-	// any nested layout out, while including both epic tiers (.wt/<epic> and
-	// .wt/<epic>__<task>), whose parent is .wt.
-	wtRoot := filepath.Join(entries[0].Path, wtDir)
+	// any nested layout out, while including both epic tiers (<epic> and
+	// <epic>__<task>), whose parent is a worktree root.
+	l := Layout{Root: entries[0].Path}
 	ours := make([]Entry, 0, len(entries))
 	for _, e := range entries {
-		if filepath.Dir(e.Path) == wtRoot {
+		if l.IsWtChild(e.Path) {
 			ours = append(ours, e)
 		}
 	}
@@ -358,7 +435,8 @@ type ReconcileEntry struct {
 	Name         string `json:"name"`
 	Role         string `json:"role"` // "main" | "harness" | "vibe-palace"
 	OnConvention bool   `json:"on_convention"`
-	Merged       string `json:"merged"` // "yes" | "no" | "unverified"
+	Legacy       bool   `json:"legacy,omitempty"` // lives under the legacy <root>/.wt, still on-convention
+	Merged       string `json:"merged"`           // "yes" | "no" | "unverified"
 	Dirty        bool   `json:"dirty"`
 	Pushed       string `json:"pushed,omitempty"` // "yes" | "no" | "unverified"
 	Verdict      string `json:"verdict"`          // "reclaimable" | "keep" | "skip"
@@ -371,6 +449,18 @@ type ReconcileEntry struct {
 type ReconcileReport struct {
 	MainOnRemote string           `json:"main_on_remote"` // "yes" | "no" | "unverified"
 	Entries      []ReconcileEntry `json:"entries"`
+	Layout       *LayoutReport    `json:"layout,omitempty"`
+}
+
+// LayoutReport tells a caller (CLI or MCP) where this project's worktrees and
+// scratch live, so a brief never hardcodes a path. VPIgnored is a REPORT: false
+// means a create would add the ignore line itself, and a hand-made .vp/ would
+// show in git status until it is ignored.
+type LayoutReport struct {
+	Wt        string `json:"wt"`
+	Tmp       string `json:"tmp"`
+	LegacyWt  string `json:"legacy_wt"`
+	VPIgnored bool   `json:"vp_ignored"`
 }
 
 // Reconcile enumerates every worktree (List(all=true)), classifies each, and
@@ -392,7 +482,9 @@ func (m *Manager) Reconcile(opts ReconcileOptions) (ReconcileReport, error) {
 		return report, nil
 	}
 	root := entries[0].Path // canonical root, git's own form (the basis List uses)
-	wtRoot := filepath.Join(root, wtDir)
+	l := Layout{Root: root}
+	ignored, _ := vpIsIgnored(l, nil)
+	report.Layout = &LayoutReport{Wt: l.Wt(), Tmp: l.Tmp(), LegacyWt: l.LegacyWt(), VPIgnored: ignored}
 	harnessRoot := filepath.Join(root, ".claude", "worktrees")
 
 	// Resolve the base (main) tip once. Empty when main is absent — every tree is
@@ -405,7 +497,7 @@ func (m *Manager) Reconcile(opts ReconcileOptions) (ReconcileReport, error) {
 	}
 
 	for _, e := range entries {
-		report.Entries = append(report.Entries, m.classifyWorktree(e, opts, root, wtRoot, harnessRoot, mainSHA, report.MainOnRemote))
+		report.Entries = append(report.Entries, m.classifyWorktree(e, opts, l, harnessRoot, mainSHA, report.MainOnRemote))
 	}
 	return report, nil
 }
@@ -414,7 +506,8 @@ func (m *Manager) Reconcile(opts ReconcileOptions) (ReconcileReport, error) {
 // Role and on-convention are pure path classification (no git call); git probes
 // run only when the branch is a real ref, and a failed probe is a classification
 // (unverified), never a hard error.
-func (m *Manager) classifyWorktree(e Entry, opts ReconcileOptions, root, wtRoot, harnessRoot, mainSHA, mainOnRemote string) ReconcileEntry {
+func (m *Manager) classifyWorktree(e Entry, opts ReconcileOptions, l Layout, harnessRoot, mainSHA, mainOnRemote string) ReconcileEntry {
+	root := l.Root
 	ent := ReconcileEntry{Path: e.Path, Branch: e.Branch, Name: filepath.Base(e.Path)}
 
 	switch {
@@ -428,7 +521,8 @@ func (m *Manager) classifyWorktree(e Entry, opts ReconcileOptions, root, wtRoot,
 	ent.Role = "vibe-palace"
 
 	realRef := e.Branch != "" && e.Branch != "(detached)"
-	ent.OnConvention = filepath.Dir(e.Path) == wtRoot && realRef && e.Branch == ent.Name
+	ent.OnConvention = l.IsWtChild(e.Path) && realRef && e.Branch == ent.Name
+	ent.Legacy = ent.OnConvention && l.IsLegacyChild(e.Path)
 	ent.Dirty = !m.worktreeClean(e.Path)
 
 	switch {
@@ -490,6 +584,9 @@ func (m *Manager) classifyWorktree(e Entry, opts ReconcileOptions, root, wtRoot,
 	}
 
 	ent.Verdict = "reclaimable"
+	if ent.Legacy {
+		ent.Reason = "legacy location " + filepath.Base(l.LegacyWt()) + " (still reclaimable by the same rules)"
+	}
 	return ent
 }
 

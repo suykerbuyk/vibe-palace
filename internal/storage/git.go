@@ -104,7 +104,10 @@ func VaultGitignorePatterns(vaultRoot string) ([]string, error) {
 // Claude and Grok are also emitted by shims.Reconcile during `vp init`, while
 // the Codex root is written only by `vp commands upgrade`
 // (cmd/vp/cmd_commands.go, planCodexSkillShims). All three are host-local and
-// must never be committed. The reconciler treats every entry as an
+// must never be committed. /.vp/ is the fourth host-local root: the per-project
+// work area (<root>/.vp/wt worktrees, <root>/.vp/tmp scratch; ADR-017 amendment
+// 2026-12-21), which `vp worktree create` also guards on its own through
+// .git/info/exclude, so a project that has not reconciled yet is still safe. The reconciler treats every entry as an
 // exact-line presence requirement: missing lines are appended at EOF in
 // declaration order; already-present lines are left alone (including their
 // position).
@@ -127,6 +130,7 @@ var CanonicalProjectGitignorePatterns = []string{
 	"/.grok/",
 	"/.agents/",
 	"/.vibe-palace/",
+	"/.vp/",
 }
 
 // ReconcileVaultGitignore ensures every pattern in VaultGitignorePatterns

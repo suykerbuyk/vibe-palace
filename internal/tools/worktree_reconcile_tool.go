@@ -54,8 +54,12 @@ func WorktreeReconcileTool() mcp.Tool {
 			"ls-remote, computed once), and a verdict: reclaimable (on-convention, clean, merged, main " +
 			"pushed, and — for an epic integration tree — no task worktree/branch left), keep (with a " +
 			"reason), or skip (the main checkout and harness .claude/worktrees trees). Returns " +
-			"{main_on_remote, entries:[{path, branch, name, role, on_convention, merged, dirty, pushed, " +
-			"verdict, reason}]}. Strictly read-only: it never removes, fetches, or reads a tracking ref. " +
+			"{main_on_remote, entries:[{path, branch, name, role, on_convention, legacy, merged, dirty, " +
+			"pushed, verdict, reason}], layout:{wt, tmp, legacy_wt, vp_ignored}}. New worktrees live under " +
+			"<root>/.vp/wt (scratch under <root>/.vp/tmp); a tree at the legacy <root>/.wt is still on-convention " +
+			"and reclaimable by the same rules, flagged legacy:true. layout gives the canonical paths for a " +
+			"brief to use, and vp_ignored says whether git ignores .vp/ (false is a report: vp worktree create " +
+			"adds the ignore itself). Strictly read-only: it never removes, fetches, or reads a tracking ref. " +
 			"The human removes a reclaimable tree after their push.",
 		Schema: worktreeReconcileSchema,
 		Handler: func(_ context.Context, params json.RawMessage) (any, error) {

@@ -144,7 +144,7 @@ func TestCreate(t *testing.T) {
 	if res.Base != DefaultBase {
 		t.Errorf("base = %q, want %q", res.Base, DefaultBase)
 	}
-	wantPath := filepath.Join(root, ".wt", "my-plan")
+	wantPath := filepath.Join(root, ".vp", "wt", "my-plan")
 	if res.Path != wantPath {
 		t.Errorf("path = %q, want %q", res.Path, wantPath)
 	}
@@ -596,7 +596,7 @@ func TestEpicTwoTierLifecycle(t *testing.T) {
 	if ires.Branch != "ep" {
 		t.Errorf("integration branch = %q, want ep", ires.Branch)
 	}
-	if want := filepath.Join(root, ".wt", "ep"); ires.Path != want {
+	if want := filepath.Join(root, ".vp", "wt", "ep"); ires.Path != want {
 		t.Errorf("integration path = %q, want %q", ires.Path, want)
 	}
 
@@ -607,7 +607,7 @@ func TestEpicTwoTierLifecycle(t *testing.T) {
 	if tres.Branch != "ep__t1" {
 		t.Errorf("task branch = %q, want ep__t1", tres.Branch)
 	}
-	if want := filepath.Join(root, ".wt", "ep__t1"); tres.Path != want {
+	if want := filepath.Join(root, ".vp", "wt", "ep__t1"); tres.Path != want {
 		t.Errorf("task path = %q, want %q", tres.Path, want)
 	}
 
@@ -725,13 +725,13 @@ func TestCreateEpicTaskRejectsBadComponent(t *testing.T) {
 		}
 	}
 
-	// No side effects: .wt holds nothing, and only main exists as a branch.
-	if ents, err := os.ReadDir(filepath.Join(root, ".wt")); err == nil && len(ents) != 0 {
+	// No side effects: .vp/wt holds nothing, and only main exists as a branch.
+	if ents, err := os.ReadDir(filepath.Join(root, ".vp", "wt")); err == nil && len(ents) != 0 {
 		var names []string
 		for _, e := range ents {
 			names = append(names, e.Name())
 		}
-		t.Errorf(".wt should be empty after rejected creates, found: %v", names)
+		t.Errorf(".vp/wt should be empty after rejected creates, found: %v", names)
 	}
 	if br := runGitT(t, root, "branch", "--format=%(refname:short)"); br != "main" {
 		t.Errorf("branches after rejected creates = %q, want only main", br)

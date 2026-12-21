@@ -80,7 +80,12 @@ func TestFmtCheckGatesOrdinaryUntrackedSourceNotScratch(t *testing.T) {
 		".scratch/bad.go":    unformattedGo,
 		"_x/bad.go":          unformattedGo,
 		"third_party/bad.go": unformattedGo,
-		"pkg/new.go":         formattedGo,
+		// The per-project work area (ADR-017 amendment): a worktree checkout and
+		// scratch under .vp/ hold full copies of the source, and a gate must read
+		// neither. The dot prefix is what keeps them out.
+		".vp/wt/some-unit/pkg/bad.go": unformattedGo,
+		".vp/tmp/some-unit/bad.go":    unformattedGo,
+		"pkg/new.go":                  formattedGo,
 	})
 
 	code, out := runFixtureMake(t, fixture, "fmt-check")
@@ -96,7 +101,7 @@ func TestFmtCheckGatesOrdinaryUntrackedSourceNotScratch(t *testing.T) {
 	if !strings.Contains(out, "pkg/new.go") {
 		t.Errorf("the failure does not name pkg/new.go:\n%s", out)
 	}
-	for _, scratch := range []string{".scratch/bad.go", "_x/bad.go", "third_party/bad.go"} {
+	for _, scratch := range []string{".scratch/bad.go", "_x/bad.go", "third_party/bad.go", ".vp/wt/some-unit/pkg/bad.go", ".vp/tmp/some-unit/bad.go"} {
 		if strings.Contains(out, scratch) {
 			t.Errorf("the gate reported %s, which it must never read:\n%s", scratch, out)
 		}
@@ -202,6 +207,9 @@ func TestCitationGateSkipsGoIgnoredDirs(t *testing.T) {
 	script := citationFixture(t, map[string]string{
 		".scratch/pkg/launch.go": "one\ntwo\n",
 		"_old/launch.go":         "one\ntwo\n",
+		// A worktree checkout and scratch under the per-project .vp/ work area.
+		".vp/wt/unit/pkg/launch.go": "one\ntwo\n",
+		".vp/tmp/unit/launch.go":    "one\ntwo\n",
 	})
 	if code, out := runCitations(t, script); code != 0 {
 		t.Fatalf("scratch copies made the cite fail (exit %d):\n%s", code, out)

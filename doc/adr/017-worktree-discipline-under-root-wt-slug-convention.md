@@ -191,3 +191,57 @@ not supersede the harness's `.claude/worktrees/` area (decision 7).
 - **Leave the `--branch` override free** — rejected: it makes "the binary owns the branch" false and
   lets an epic branch land on a mismatched directory; U2 closes it or reconcile flags it
   (decision 5).
+
+## Amendment 2026-12-21: new worktrees live under `<root>/.vp/wt/`; `<root>/.wt/` is read-only legacy
+
+**Status:** Accepted (operator, 2026-12-21; rulings of 2026-11-23 in task
+`one-project-local-vp-dir-for-worktrees-and-scratch`). This **amends** decisions 1, 4 and 6; it does not
+supersede the ADR. Decisions 2, 3, 5 and 7 stand unchanged: the task slug is the directory and the
+branch, epics keep two tiers (`<epic>`, `<epic>__<task>`), `vp worktree create` owns path and branch, and
+`.claude/worktrees/` is harness-owned.
+
+**Why.** Projects used no consistent paths for worktrees and scratch (`.wt/`, `.build/`,
+`.chair-scratch/`, `~/code/wt/*`). One ignored per-project directory, `<root>/.vp/`, now holds both:
+`.vp/wt` for worktrees and `.vp/tmp` for scratch. Nothing else belongs in it. `commit.msg` stays at the
+root.
+
+**Changes.**
+1. *Decision 1 (location).* A worktree vp creates lives at `<root>/.vp/wt/<name>`, not `<root>/.wt/<name>`.
+2. *Decision 4 (discrimination).* A vibe-palace worktree is one whose parent directory is **exactly one
+   of two roots**: `<root>/.vp/wt` or the legacy `<root>/.wt`. Each is parent-directory equality, never
+   ancestry. Both roots are derived from git's **canonical main-worktree path** (the first record of
+   `git worktree list --porcelain`), never from a raw, possibly symlinked `Manager.Root`.
+3. *Decision 6 (cleanup).* `vp worktree remove` and the epic-integration leftover guard look in both
+   roots. A name present under **both** is refused, not guessed.
+4. *Convergence, not migration.* Nothing moves a legacy tree and nothing writes `.wt/` any more. An
+   in-flight tree finishes where it was created. `create` also refuses a name that already exists under
+   either root, so an orphan directory in the legacy root blocks a same-name create.
+
+**The ignore guarantee (decision 1's corollary, now code).** Before creating under `.vp/`, vp makes sure
+git ignores it. If `<root>/.vp/` is already ignored (a tracked `.gitignore` rule, an earlier call) nothing
+is written. Otherwise `/.vp/` is appended to the repository's **shared `.git/info/exclude`**, never to a
+tracked file, so the first create in any project is safe and needs no commit there. The guarantee is one
+helper (`worktree.EnsureVPIgnored`) that every vp path creating under `.vp/` must use, including the
+future scratch helper.
+- It holds a lock in the git common dir across the **whole** create (ensure, `git worktree add`, then
+  commit or roll back), so a creator that fails after appending takes back exactly the line it added and
+  can never remove a rule another creator is relying on.
+- A refusal that can be decided up front (name taken under either root, branch taken, unknown base) is
+  decided **before** the exclude is touched.
+- If `.vp/` exists, is not ignored and holds content, vp refuses and names it rather than hiding it.
+- `/.vp/` is also added to `storage.CanonicalProjectGitignorePatterns`, so `vp init` and
+  `vp commands upgrade` give a project the tracked line; no project is upgraded by this change.
+
+**Enforced versus reported.** `vp worktree create` is the sanctioned creator and **enforces** the
+convention (path, branch, ignore). `vp worktree reconcile` (CLI and the MCP tool `vp_worktree_reconcile`,
+one function) and `vp check` **report** drift. vp cannot stop a hand-run `git worktree add` or `mkdir`.
+The reconcile report gains a `layout` block (`wt`, `tmp`, `legacy_wt`, `vp_ignored`) and a per-entry
+`legacy` flag; both are output-only fields, so the MCP surface golden (name, mutating flag, input-schema
+hash) and `MCPSurfaceVersion` do not move.
+
+**Gates.** `.vp` starts with a dot, so `testutil.GoIgnoredDir`, the Makefile `GO_SOURCES` prune, the
+architecture-citation walk and sourceaudit already skip it; fixtures now pin that.
+
+**Not in this amendment.** The orphan-directory report (a directory under a root that git does not know
+about) and the `vp paths` scratch helper are separate units. The doctrine, chair skill and template text
+that name `.wt/` change with them.
