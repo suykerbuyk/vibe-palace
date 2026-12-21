@@ -1034,7 +1034,7 @@ func GitPathIgnored(vaultPath, rel string) (bool, error) {
 	if rel == "" {
 		return false, fmt.Errorf("check whether a path is ignored: empty path")
 	}
-	ignored, err := checkIgnored(vaultPath, 10*time.Second, []string{rel}, false)
+	ignored, err := checkIgnored(vaultPath, 10*time.Second, []string{rel}, false, false)
 	if err != nil {
 		return false, err
 	}
@@ -1473,7 +1473,15 @@ var checkIgnoreRun = gitCmdStdinEnv
 // tracked file, even one under an ignored directory — which is exactly the
 // file `git add` stages and then fails on.
 func ignoredPaths(vaultPath string, limit time.Duration, paths []string) (map[string]struct{}, error) {
-	return checkIgnored(vaultPath, limit, paths, true)
+	got, err := checkIgnored(vaultPath, limit, paths, true, false)
+	if err != nil || got == nil {
+		return nil, err
+	}
+	out := make(map[string]struct{}, len(got))
+	for p := range got {
+		out[p] = struct{}{}
+	}
+	return out, nil
 }
 
 // checkIgnored is the vault's one `git check-ignore`: it returns the members of
@@ -1490,7 +1498,7 @@ func ignoredPaths(vaultPath string, limit time.Duration, paths []string) (map[st
 // ":(top)"+path: that anchors to the top of the repository git finds, which
 // for a vault nested in another repository (VaultGitNested) is the outer one.
 // Exit 1 means "none ignored"; any other failure is an error.
-func checkIgnored(vaultPath string, limit time.Duration, paths []string, noIndex bool) (map[string]struct{}, error) {
+func checkIgnored(vaultPath string, limit time.Duration, paths []string, noIndex, verbose bool) (map[string]IgnoreVerdict, error) {
 	var in strings.Builder
 	for _, p := range paths {
 		in.WriteString("./" + p + "\x00")
@@ -1499,20 +1507,77 @@ func checkIgnored(vaultPath string, limit time.Duration, paths []string, noIndex
 	if noIndex {
 		args = append(args, "--no-index")
 	}
+	if verbose {
+		args = append(args, "-v")
+	}
 	out, code, err := checkIgnoreRun(vaultPath, limit, in.String(), []string{gitenv.GlobPathspecs}, args...)
-	if code == 1 {
+	if code == 1 && !verbose {
 		return nil, nil
 	}
-	if err != nil {
+	if err != nil && code != 1 {
 		return nil, fmt.Errorf("git check-ignore: %w", err)
 	}
-	ignored := map[string]struct{}{}
-	for p := range strings.SplitSeq(out, "\x00") {
-		if p != "" {
-			ignored[strings.TrimPrefix(p, "./")] = struct{}{}
+	ignored := map[string]IgnoreVerdict{}
+	if !verbose {
+		for p := range strings.SplitSeq(out, "\x00") {
+			if p != "" {
+				ignored[strings.TrimPrefix(p, "./")] = IgnoreVerdict{Ignored: true}
+			}
+		}
+		return ignored, nil
+	}
+	// -v -z prints one record per path some pattern matched:
+	// <source> NUL <line> NUL <pattern> NUL <path> NUL. A pattern that begins
+	// with "!" is a negation: the path matched but is NOT ignored. (git 2.47
+	// exits 0 for a batch that holds only negation records, and 1 without -v;
+	// the code==1 handling above is defensive, so a git that exits 1 there
+	// still has its records read.)
+	f := strings.Split(out, "\x00")
+	for i := 0; i+3 < len(f); i += 4 {
+		line, _ := strconv.Atoi(f[i+1])
+		ignored[strings.TrimPrefix(f[i+3], "./")] = IgnoreVerdict{
+			Ignored: !strings.HasPrefix(f[i+2], "!"),
+			Source:  f[i],
+			Line:    line,
+			Pattern: f[i+2],
 		}
 	}
 	return ignored, nil
+}
+
+// IgnoreVerdict is git's answer for one path from `git check-ignore -v`.
+// Ignored is false for a path no pattern matched AND for one a negation
+// ("!pattern") matched last, which is the case a bare "is the line present"
+// check gets wrong; Source, Line and Pattern then name the deciding rule (empty
+// when nothing matched).
+type IgnoreVerdict struct {
+	Ignored bool
+	Source  string
+	Line    int
+	Pattern string
+}
+
+// GitPathIgnoreVerdicts answers, in ONE git process, whether git's ignore rules
+// ignore each of paths (relative to root), by the rules alone (--no-index: a
+// tracked path is judged by pattern, not by tracking) and naming the deciding
+// rule. Every path is present in the result; a path no pattern matched has the
+// zero verdict. It runs through checkIgnored, the one git check-ignore. Empty
+// paths are refused.
+func GitPathIgnoreVerdicts(root string, paths []string) (map[string]IgnoreVerdict, error) {
+	for _, p := range paths {
+		if p == "" {
+			return nil, fmt.Errorf("check whether a path is ignored: empty path")
+		}
+	}
+	got, err := checkIgnored(root, 10*time.Second, paths, true, true)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]IgnoreVerdict, len(paths))
+	for _, p := range paths {
+		out[p] = got[p]
+	}
+	return out, nil
 }
 
 // gitCmdStdin is gitCmd with a standard input, raw (untrimmed) output for

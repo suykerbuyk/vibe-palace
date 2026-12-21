@@ -213,6 +213,10 @@
       "reason": "TEST-ONLY BY DESIGN (its own doc says 'useful for testing'), cross-package so it cannot move into a _test.go. Callers: cmd/vp/main_test.go and internal/cli/registry_test.go. Accepted. ADR-006 verdict: DECLARE + ENFORCE (doc/adr/006-derive-dont-ask.md, 'Decision: the line') — test-only intent declared here, enforced by the baseline ratchet."
     },
     {
+      "id": "uninvoked gitexclude.EnsureLines",
+      "reason": "CALLER LANDS WITH THE NEXT UNIT, owned by task vp-init-treats-tracked-agent-files-as-host-local (plan: Plan revision 2026-12-21, unit U2). U0 factors the shared info/exclude lock into internal/gitexclude and ships the generic one-lock EnsureLines primitive with its tests; its production caller, storage's project-ignore reconcile (init and upgrade), is deliberately NOT written yet because it changes what vp init does to a tracked .gitignore and waits on the operator's decisions D1-D4. Not dead: Tx (Open/Lines/Append/Effective/Commit/Rollback) is already in production use through worktree.EnsureVPIgnored. Delete this entry when U2 calls EnsureLines."
+    },
+    {
       "id": "uninvoked indexstore.DeleteLegacyLedgerIfUntracked",
       "reason": "ORPHANED BY DESIGN, awaiting deletion by capture-and-backfill-write-host-local-index-only (child 4). explicit-resumable-index-rebuild-with-disk-watchdog deleted vp_refresh_index's in-process backfillFromArchives (Scope 11), which was this function's one caller (the top of the backfill, before it read the legacy ledger). The ingester no longer reads the legacy ledger at all. Child 4 depends on this child and deletes DeleteLegacyLedgerIfUntracked with the legacy reader and writer (IngestedArchives, RecordIngestedArchive); this entry goes stale and the gate demands its removal the moment that child lands."
     },

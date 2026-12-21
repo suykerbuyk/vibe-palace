@@ -4,52 +4,31 @@
 package worktree
 
 import (
-	"bytes"
-	"context"
-	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"strings"
-	"time"
 
+	"github.com/suykerbuyk/vibe-palace/internal/gitexclude"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
-	"github.com/suykerbuyk/vibe-palace/internal/vaultlock"
 )
-
-// ignoreLockName is the advisory lock, in the git COMMON dir, that serializes
-// every vp writer of info/exclude and holds across a whole create. It uses the
-// project's named-file lock idiom (vaultlock.AcquireFileWithTimeout, ADR-003),
-// like the Codex marker lock.
-const ignoreLockName = "vp-ignore.lock"
-
-// ignoreLockBudget bounds the wait for that lock. A holder keeps it for one
-// `git worktree add`, so contention is brief; the budget only stops a stuck
-// holder from hanging a create forever. A variable so a test can shorten it.
-var ignoreLockBudget = 10 * time.Second
 
 // IgnoreGuard is the result of EnsureVPIgnored. It HOLDS the exclude lock until
 // Commit or Rollback, so a failed create can take back exactly the line it added
-// without un-ignoring a worktree another vp create made in the meantime.
+// without un-ignoring a worktree another vp create made in the meantime. It is a
+// thin wrapper over gitexclude.Tx, which owns the lock, the append and the
+// byte-exact rollback; this package owns only the .vp/ policy on top.
 type IgnoreGuard struct {
-	release func() error
-	exclude string // absolute path of the shared info/exclude
-	added   string // the rule line this call appended ("/.vp/\n"); "" when nothing was added
-	sep     string // the newline this call put before it because the file lacked a final one
-	existed bool   // info/exclude existed before this call
-	done    bool
+	tx *gitexclude.Tx
 }
 
 // Added reports whether this call changed the exclude file.
-func (g *IgnoreGuard) Added() bool { return g != nil && g.added != "" }
+func (g *IgnoreGuard) Added() bool { return g != nil && g.tx.Added() }
 
 // Commit keeps whatever the guard added and releases the lock. It is idempotent.
 func (g *IgnoreGuard) Commit() error {
-	if g == nil || g.done {
+	if g == nil {
 		return nil
 	}
-	g.done = true
-	return g.release()
+	return g.tx.Commit()
 }
 
 // Rollback removes exactly the bytes this call appended (nothing else, so a line
@@ -57,45 +36,10 @@ func (g *IgnoreGuard) Commit() error {
 // created info/exclude and the file is empty afterwards, the file is removed so
 // the pre-call state is restored byte for byte. It is idempotent.
 func (g *IgnoreGuard) Rollback() error {
-	if g == nil || g.done {
+	if g == nil {
 		return nil
 	}
-	g.done = true
-	defer func() { _ = g.release() }()
-	if g.added == "" {
-		return nil
-	}
-	data, err := os.ReadFile(g.exclude)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return fmt.Errorf("roll back %s: %w", g.exclude, err)
-	}
-	i := bytes.LastIndex(data, []byte(g.added))
-	if i < 0 {
-		return nil // someone else already removed it
-	}
-	// Remove the rule line. The separator newline we may have put before it is
-	// removed only when nothing follows the line: if an operator appended after
-	// us, that newline is the boundary between THEIR bytes and the line before
-	// it, and taking it would fuse the two ("# mine" + "their-line").
-	start, end := i, i+len(g.added)
-	if g.sep != "" && end == len(data) && start > 0 && data[start-1] == '\n' {
-		start--
-	}
-	out := append(append([]byte{}, data[:start]...), data[end:]...)
-	if len(out) == 0 && !g.existed {
-		if err := os.Remove(g.exclude); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("roll back %s: %w", g.exclude, err)
-		}
-		return nil
-	}
-	// WriteFile truncates in place, so an existing file keeps its mode.
-	if err := os.WriteFile(g.exclude, out, 0o644); err != nil {
-		return fmt.Errorf("roll back %s: %w", g.exclude, err)
-	}
-	return nil
+	return g.tx.Rollback()
 }
 
 // EnsureVPIgnored guarantees that <root>/.vp/ is ignored by git before the
@@ -119,21 +63,11 @@ func (g *IgnoreGuard) Rollback() error {
 // when its create succeeded and rolls back when it did not.
 func EnsureVPIgnored(root string, under ...string) (*IgnoreGuard, error) {
 	l := Layout{Root: root}
-	common, err := gitAbsPath(root, "rev-parse", "--git-common-dir")
+	tx, err := gitexclude.Open(root)
 	if err != nil {
-		return nil, fmt.Errorf("locate the git directory of %s: %w", root, err)
+		return nil, err
 	}
-	exclude, err := gitAbsPath(root, "rev-parse", "--git-path", "info/exclude")
-	if err != nil {
-		return nil, fmt.Errorf("locate info/exclude of %s: %w", root, err)
-	}
-
-	release, err := vaultlock.AcquireFileWithTimeout(context.Background(),
-		filepath.Join(common, ignoreLockName), ignoreLockBudget)
-	if err != nil {
-		return nil, fmt.Errorf("lock %s: %w", filepath.Join(common, ignoreLockName), err)
-	}
-	g := &IgnoreGuard{release: release, exclude: exclude}
+	g := &IgnoreGuard{tx: tx}
 	fail := func(err error) (*IgnoreGuard, error) {
 		_ = g.Rollback()
 		return nil, err
@@ -153,48 +87,25 @@ func EnsureVPIgnored(root string, under ...string) (*IgnoreGuard, error) {
 			l.VP(), len(ents), vpIgnoreLine))
 	}
 
-	existing, rerr := os.ReadFile(exclude)
-	switch {
-	case rerr == nil:
-		g.existed = true
-	case os.IsNotExist(rerr):
-	default:
-		return fail(fmt.Errorf("read %s: %w", exclude, rerr))
+	lines, err := tx.Lines()
+	if err != nil {
+		return fail(err)
 	}
-	for _, line := range strings.Split(string(existing), "\n") {
-		if strings.TrimSpace(line) == vpIgnoreLine {
+	for _, line := range lines {
+		if line == vpIgnoreLine {
 			return fail(fmt.Errorf("%s already lists %q but git does not ignore %s "+
-				"(a later rule or a negation overrides it); fix that rule", exclude, vpIgnoreLine, l.VP()))
+				"(a later rule or a negation overrides it); fix that rule", tx.Path(), vpIgnoreLine, l.VP()))
 		}
 	}
-
-	add := vpIgnoreLine + "\n"
-	sep := ""
-	if len(existing) > 0 && existing[len(existing)-1] != '\n' {
-		sep = "\n"
+	if err := tx.Append(vpIgnoreLine); err != nil {
+		return fail(err)
 	}
-	if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
-		return fail(fmt.Errorf("create %s: %w", filepath.Dir(exclude), err))
-	}
-	// O_APPEND, never a whole-file rewrite: an operator editing the file at the
-	// same moment (who does not take our lock) keeps their line, and an existing
-	// file keeps its mode.
-	f, err := os.OpenFile(exclude, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o644)
-	if err != nil {
-		return fail(fmt.Errorf("open %s: %w", exclude, err))
-	}
-	_, werr := f.WriteString(sep + add)
-	cerr := f.Close()
-	if werr != nil || cerr != nil {
-		return fail(fmt.Errorf("append to %s: %w", exclude, errors.Join(werr, cerr)))
-	}
-	g.added, g.sep = add, sep
 
 	// Prove the line took effect; an unverified guard is the silent-guard defect.
 	if ok, err := vpIsIgnored(l, under); err != nil || !ok {
 		if err == nil {
 			err = fmt.Errorf("added %q to %s but git still does not ignore %s (overridden by a later rule?)",
-				vpIgnoreLine, exclude, l.VP())
+				vpIgnoreLine, tx.Path(), l.VP())
 		}
 		return fail(err)
 	}
@@ -217,21 +128,4 @@ func vpIsIgnored(l Layout, under []string) (bool, error) {
 		}
 	}
 	return true, nil
-}
-
-// gitAbsPath runs a git rev-parse path query in dir and returns the answer as an
-// absolute path (git prints a relative one for the primary checkout).
-func gitAbsPath(dir string, args ...string) (string, error) {
-	out, err := runGit(dir, args...)
-	if err != nil {
-		return "", err
-	}
-	p := strings.TrimSpace(out)
-	if p == "" {
-		return "", fmt.Errorf("git %s printed nothing", args[0])
-	}
-	if !filepath.IsAbs(p) {
-		p = filepath.Join(dir, p)
-	}
-	return filepath.Clean(p), nil
 }
