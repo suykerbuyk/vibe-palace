@@ -4,14 +4,19 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/suykerbuyk/vibe-palace/internal/cli"
+	"github.com/suykerbuyk/vibe-palace/internal/tools"
+	"github.com/suykerbuyk/vibe-palace/internal/worktree"
 )
 
 // worktreeTestRepo builds a temp git repo with one commit on main, chdirs into
@@ -203,5 +208,132 @@ func TestCmdWorktreeReconcile(t *testing.T) {
 	}
 	if code := cmdWorktreeReconcile().Run([]string{"--check-remote=false"}); code != cli.ExitOK {
 		t.Errorf("reconcile --check-remote=false exit = %d, want ExitOK", code)
+	}
+}
+
+// orphanFixture builds a repo with one registered worktree ("live") and one
+// sentinel-only orphan under each root, and returns the repo root.
+func orphanFixture(t *testing.T) string {
+	t.Helper()
+	root := worktreeTestRepo(t)
+	if code := cmdWorktreeCreate().Run([]string{"live"}); code != cli.ExitOK {
+		t.Fatalf("create exit = %d", code)
+	}
+	for _, d := range []string{filepath.Join(root, ".vp", "wt", "ghost-new"), filepath.Join(root, ".wt", "ghost-old")} {
+		if err := os.MkdirAll(filepath.Join(d, ".vibe-palace"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(d, ".vibe-palace", "claimed-x"), []byte("sid\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// The CLI text and --json surfaces both name the orphans, and the text never
+// says "No vp worktrees to reconcile." over one.
+func TestCmdWorktreeReconcileReportsOrphans(t *testing.T) {
+	orphanFixture(t)
+	code, out, errOut := runCapture(t, func() int { return cmdWorktreeReconcile().Run([]string{"--check-remote=false"}) })
+	if code != cli.ExitOK {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	for _, want := range []string{"ghost-new", "ghost-old", "live"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("text report missing %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "No vp worktrees to reconcile") {
+		t.Errorf("text report says nothing to reconcile over orphans:\n%s", out)
+	}
+
+	code, js, errOut := runCapture(t, func() int { return cmdWorktreeReconcile().Run([]string{"--check-remote=false", "--json"}) })
+	if code != cli.ExitOK {
+		t.Fatalf("json exit %d: %s", code, errOut)
+	}
+	var rep worktree.ReconcileReport
+	if err := json.Unmarshal([]byte(js), &rep); err != nil {
+		t.Fatalf("json: %v\n%s", err, js)
+	}
+	got := map[string]worktree.ReconcileEntry{}
+	for _, e := range rep.Entries {
+		got[e.Name] = e
+	}
+	for name, legacy := range map[string]bool{"ghost-new": false, "ghost-old": true} {
+		e := got[name]
+		if e.Role != "orphan" || e.Verdict != "keep" || e.Legacy != legacy || !e.SentinelOnly || e.Kind != "dir" {
+			t.Errorf("%s = %+v", name, e)
+		}
+	}
+}
+
+// vp worktree list says so when an unregistered path exists (text only), stays a
+// clean entry list under --json, and says nothing extra when there is none.
+func TestCmdWorktreeListPointsAtOrphans(t *testing.T) {
+	root := orphanFixture(t)
+	_, out, _ := runCapture(t, func() int { return cmdWorktreeList().Run(nil) })
+	if !strings.Contains(out, "2 unregistered path(s)") || !strings.Contains(out, "vp worktree reconcile") {
+		t.Errorf("list text lacks the orphan pointer:\n%s", out)
+	}
+	_, js, _ := runCapture(t, func() int { return cmdWorktreeList().Run([]string{"--json"}) })
+	var entries []worktree.Entry
+	if err := json.Unmarshal([]byte(js), &entries); err != nil {
+		t.Fatalf("list --json is not a clean entry list: %v\n%s", err, js)
+	}
+	if strings.Contains(js, "unregistered") {
+		t.Errorf("list --json carries the text pointer:\n%s", js)
+	}
+	for _, g := range []string{"ghost-new", "ghost-old"} {
+		if err := os.RemoveAll(filepath.Join(root, ".vp", "wt", g)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(filepath.Join(root, ".wt", g)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, out, _ = runCapture(t, func() int { return cmdWorktreeList().Run(nil) })
+	if strings.Contains(out, "unregistered") {
+		t.Errorf("list text mentions orphans when there are none:\n%s", out)
+	}
+}
+
+// An unreadable worktree root fails both commands loudly instead of reading clean.
+func TestCmdWorktreeUnreadableRootIsAnError(t *testing.T) {
+	root := worktreeTestRepo(t)
+	if err := os.WriteFile(filepath.Join(root, ".wt"), []byte("a file, not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, _ := runCapture(t, func() int { return cmdWorktreeReconcile().Run([]string{"--check-remote=false"}) }); code == cli.ExitOK {
+		t.Error("reconcile over an unreadable root exited 0")
+	}
+	if code, _, _ := runCapture(t, func() int { return cmdWorktreeList().Run(nil) }); code == cli.ExitOK {
+		t.Error("list over an unreadable root exited 0")
+	}
+}
+
+// The CLI --json report, the Manager report and the MCP tool decode to the same
+// entries: one producer, no per-surface filtering.
+func TestOrphanReportIsIdenticalOnBothSurfaces(t *testing.T) {
+	root := orphanFixture(t)
+	_, js, _ := runCapture(t, func() int { return cmdWorktreeReconcile().Run([]string{"--check-remote=false", "--json"}) })
+	var cliRep worktree.ReconcileReport
+	if err := json.Unmarshal([]byte(js), &cliRep); err != nil {
+		t.Fatal(err)
+	}
+	mgrRep, err := worktree.New(root).Reconcile(worktree.ReconcileOptions{CheckRemote: false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	params, _ := json.Marshal(map[string]any{"project_path": root, "check_remote": false})
+	res, err := tools.WorktreeReconcileTool().Handler(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpRep, ok := res.(worktree.ReconcileReport)
+	if !ok {
+		t.Fatalf("MCP result type %T", res)
+	}
+	if !reflect.DeepEqual(cliRep.Entries, mgrRep.Entries) || !reflect.DeepEqual(mcpRep.Entries, mgrRep.Entries) {
+		t.Errorf("surfaces disagree:\ncli %+v\nmgr %+v\nmcp %+v", cliRep.Entries, mgrRep.Entries, mcpRep.Entries)
 	}
 }

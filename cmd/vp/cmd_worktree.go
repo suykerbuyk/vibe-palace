@@ -238,7 +238,6 @@ func cmdWorktreeList() *cli.Command {
 			}
 			if len(entries) == 0 {
 				fmt.Println("No vp worktrees in flight.")
-				return cli.ExitOK
 			}
 			for _, e := range entries {
 				head := e.Head
@@ -246,6 +245,16 @@ func cmdWorktreeList() *cli.Command {
 					head = head[:8]
 				}
 				fmt.Printf("%-40s %-24s %s\n", e.Path, e.Branch, head)
+			}
+			// Text only (--json above stays a clean entry list): a registry-only
+			// listing reads clean over an unregistered path, so say when one exists.
+			orphans, err := mgr.Orphans()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "vp worktree list: %v\n", err)
+				return cli.ExitSystem
+			}
+			if len(orphans) > 0 {
+				fmt.Printf("%d unregistered path(s) under the worktree roots; run `vp worktree reconcile` to see them.\n", len(orphans))
 			}
 			return cli.ExitOK
 		},
@@ -265,7 +274,9 @@ func cmdWorktreeReconcile() *cli.Command {
 			"merged-into-local-main, dirty) plus whether local main is on the LIVE remote, and report a " +
 			"verdict — reclaimable (on-convention, clean, merged, main pushed, and — for an epic " +
 			"integration tree — no task worktree/branch left), keep (with a reason), or skip (the main " +
-			"checkout and harness trees). It NEVER deletes, NEVER fetches, and NEVER reads a tracking " +
+			"checkout and harness trees). It also lists every UNREGISTERED path directly under either worktree " +
+			"root (<root>/.vp/wt, legacy <root>/.wt) as role orphan, verdict keep: a directory, file or symlink " +
+			"git does not know, often the residue of an interrupted removal. It NEVER deletes, NEVER fetches, and NEVER reads a tracking " +
 			"ref. The human removes a reclaimable tree after their push.",
 		Flags: worktreeReconcileFlags,
 		Examples: []cli.Example{

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/suykerbuyk/vibe-palace/internal/worktree"
@@ -85,5 +86,58 @@ func TestWorktreeReconcileTool_Reports(t *testing.T) {
 	// check_remote=false ⇒ MainOnRemote unverified ⇒ never reclaimable.
 	if solo.Verdict == "reclaimable" {
 		t.Errorf("solo must not be reclaimable with check_remote=false: %+v", solo)
+	}
+}
+
+// The MCP handler reports an unregistered path under a worktree root as an
+// orphan (keep, never reclaimable) and the description says so.
+func TestWorktreeReconcileTool_ReportsOrphans(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	root := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		full := append([]string{"-C", root, "-c", "user.email=test@example.com", "-c", "user.name=test"}, args...)
+		cmd := exec.Command("git", full...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git("init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("seed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "-A")
+	git("commit", "-m", "seed")
+	orphan := filepath.Join(root, ".vp", "wt", "ghost", ".vibe-palace")
+	if err := os.MkdirAll(orphan, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(orphan, "claimed-x"), []byte("sid\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := WorktreeReconcileTool()
+	if !strings.Contains(tool.Description, "orphan") {
+		t.Errorf("description does not mention orphans: %s", tool.Description)
+	}
+	params, _ := json.Marshal(map[string]any{"project_path": root, "check_remote": false})
+	res, err := tool.Handler(context.Background(), params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := res.(worktree.ReconcileReport)
+	var ghost *worktree.ReconcileEntry
+	for i := range rep.Entries {
+		if rep.Entries[i].Name == "ghost" {
+			ghost = &rep.Entries[i]
+		}
+	}
+	if ghost == nil || ghost.Role != "orphan" || ghost.Verdict != "keep" || !ghost.SentinelOnly {
+		t.Errorf("ghost = %+v, want a keep orphan with sentinel_only", ghost)
 	}
 }

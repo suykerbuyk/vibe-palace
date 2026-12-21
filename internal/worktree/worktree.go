@@ -189,6 +189,9 @@ func (m *Manager) create(name, base string) (Result, error) {
 	for _, r := range l.WtRoots() {
 		p := filepath.Join(r, name)
 		if _, err := os.Lstat(p); err == nil {
+			if !m.isRegistered(p) {
+				return Result{}, unregisteredPathError(p)
+			}
 			return Result{}, fmt.Errorf("worktree path already exists: %s", p)
 		} else if !os.IsNotExist(err) {
 			return Result{}, fmt.Errorf("stat %s: %w", p, err)
@@ -279,6 +282,9 @@ func (m *Manager) remove(name string, opts RemoveOptions) error {
 	path, err := m.locate(name)
 	if err != nil {
 		return err
+	}
+	if _, err := os.Lstat(path); err == nil && !m.isRegistered(path) {
+		return unregisteredPathError(path)
 	}
 	args := []string{"worktree", "remove"}
 	if opts.Force {
@@ -433,13 +439,18 @@ type ReconcileEntry struct {
 	Path         string `json:"path"`
 	Branch       string `json:"branch"`
 	Name         string `json:"name"`
-	Role         string `json:"role"` // "main" | "harness" | "vibe-palace"
+	Role         string `json:"role"` // "main" | "harness" | "vibe-palace" | "orphan"
 	OnConvention bool   `json:"on_convention"`
 	Legacy       bool   `json:"legacy,omitempty"` // lives under the legacy <root>/.wt, still on-convention
 	Merged       string `json:"merged"`           // "yes" | "no" | "unverified"
 	Dirty        bool   `json:"dirty"`
 	Pushed       string `json:"pushed,omitempty"` // "yes" | "no" | "unverified"
-	Verdict      string `json:"verdict"`          // "reclaimable" | "keep" | "skip"
+	// Kind and SentinelOnly are set only for Role "orphan" (an unregistered path
+	// under a worktree root): its type ("dir" | "file" | "symlink") and whether it
+	// is a directory holding nothing but capture claim sentinels.
+	Kind         string `json:"kind,omitempty"`
+	SentinelOnly bool   `json:"sentinel_only,omitempty"`
+	Verdict      string `json:"verdict"` // "reclaimable" | "keep" | "skip"
 	Reason       string `json:"reason,omitempty"`
 }
 
@@ -499,6 +510,14 @@ func (m *Manager) Reconcile(opts ReconcileOptions) (ReconcileReport, error) {
 	for _, e := range entries {
 		report.Entries = append(report.Entries, m.classifyWorktree(e, opts, l, harnessRoot, mainSHA, report.MainOnRemote))
 	}
+	// Unregistered paths under either root: reported after the registered entries,
+	// never reclaimable, never removed. A root git cannot read is an error here, so
+	// a clean report always means "looked, found nothing".
+	orphans, err := orphansOf(l, entries)
+	if err != nil {
+		return ReconcileReport{}, err
+	}
+	report.Entries = append(report.Entries, orphans...)
 	return report, nil
 }
 
