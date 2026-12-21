@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/suykerbuyk/vibe-palace/internal/gitenv"
+	"github.com/suykerbuyk/vibe-palace/internal/gitproc"
 )
 
 // lifecycleNetTimeout is the limit on every small network git call the
@@ -35,12 +36,13 @@ import (
 // ls-remote, the per-remote fetch of a live tip, and the publish push of init
 // and delete, whose commits carry next to nothing.
 //
-// What a limit here does, and does not: at the deadline the `git` process is
-// killed, and only it. A child that holds the output pipe (ssh, above all)
-// lives on, and the call returns when that child exits. So a push over a slow
-// or stalled link is NOT cut at the limit, and a committer blocked on the
-// vault's lock does not wait a bounded time; the limit only bounds a git that
-// is itself stuck.
+// What a limit here does: at the deadline the whole process group git runs in
+// is killed (internal/gitproc), ssh and any other child included, so the call
+// returns at the limit and the vault lock is released with it. A push over a
+// slow link is cut at the limit like any other. On a platform without process
+// groups (Windows) gitproc is the plain os/exec call and the old behaviour
+// holds: only the `git` process is killed, and a child that holds the output
+// pipe lives on and holds the call.
 const lifecycleNetTimeout = 30 * time.Second
 
 // lifecycleBulkTimeout is the one limit on every lifecycle step that moves a
@@ -96,7 +98,7 @@ func lifecycleGitWith(dir string, timeout time.Duration, stdin io.Reader, env []
 	defer cancel()
 	cmd := newLifecycleGitCmd(ctx, dir, env, args...)
 	cmd.Stdin = stdin
-	out, err := cmd.CombinedOutput()
+	out, err := gitproc.CombinedOutput(cmd)
 	trimmed := strings.TrimSpace(string(out))
 	if err != nil {
 		if ctx.Err() != nil {
@@ -130,7 +132,7 @@ func lifecycleGitRaw(dir string, timeout time.Duration, args ...string) ([]byte,
 	cmd := newLifecycleGitCmd(ctx, dir, nil, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := gitproc.Output(cmd)
 	if err != nil {
 		if ctx.Err() != nil {
 			err = fmt.Errorf("timed out after %s: %w", timeout, ctx.Err())
@@ -424,7 +426,7 @@ func (s *remoteSnapshot) checkoutFootprint(commit string, slugs []string) (strin
 	cmd := exec.CommandContext(ctx, "git", append(pre, args...)...)
 	cmd.Dir = s.Dir
 	cmd.Env = SafeGitEnv(append(extra, "GIT_INDEX_FILE="+index, snapshotNoLazyFetch)...)
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := gitproc.CombinedOutput(cmd); err != nil {
 		return "", fmt.Errorf("check out the footprint of %s: %s: %w", commit, strings.TrimSpace(string(out)), err)
 	}
 	return wt, nil
@@ -495,7 +497,7 @@ func footprintHash(repo, commit, slug string) (hash string, contentFiles int, er
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = repo
 	cmd.Env = SafeGitEnv("GIT_TERMINAL_PROMPT=0")
-	raw, err := cmd.Output()
+	raw, err := gitproc.Output(cmd)
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {

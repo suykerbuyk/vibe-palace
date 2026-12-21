@@ -16,6 +16,7 @@ import (
 
 	"github.com/suykerbuyk/vibe-palace/internal/gitenv"
 	"github.com/suykerbuyk/vibe-palace/internal/giterr"
+	"github.com/suykerbuyk/vibe-palace/internal/gitproc"
 )
 
 // gitCmdRunner runs a git command in dir and returns its stdout. Test seam.
@@ -40,7 +41,7 @@ var gitCmdRunner = func(ctx context.Context, dir string, args ...string) (string
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = gitenv.SafeGitEnv("GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true")
-	out, err := cmd.Output()
+	out, err := gitproc.Output(cmd)
 	if err != nil {
 		return "", giterr.Wrap(err)
 	}

@@ -152,6 +152,12 @@ const (
 	// directory. See gitExecEnvFunnel.
 	KindGitExecUnsafeEnv = "git-exec-unsafe-env"
 
+	// KindGitExecNoProcGroup: a deadline-bearing subprocess (exec.CommandContext)
+	// in a scoped package that is not run through internal/gitproc, so its
+	// deadline kills only the leader and a child holding the pipe (ssh) outlives
+	// the limit, and an interrupted vp cannot end it. See gitProcFunnel.
+	KindGitExecNoProcGroup = "git-exec-no-process-group"
+
 	// KindUnguardedVaultCommit: a non-test function that runs `git commit`
 	// without carrying the ambient-commit guard, so a commit whose repository
 	// is the operator's configured vault root would land under test. The
@@ -360,6 +366,7 @@ func Run(roots ...string) ([]Finding, error) {
 	findings = append(findings, vaultWriteFunnel(files, tree)...)
 	findings = append(findings, surfaceRemediation(files)...)
 	findings = append(findings, gitExecEnvFunnel(files)...)
+	findings = append(findings, gitProcFunnel(files, tree)...)
 	findings = append(findings, unguardedVaultCommit(files)...)
 	findings = append(findings, vaultDirCreation(files, tree)...)
 	findings = append(findings, envIsolationBypass(files)...)

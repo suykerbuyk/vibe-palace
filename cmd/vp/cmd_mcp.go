@@ -16,6 +16,7 @@ import (
 
 	"github.com/suykerbuyk/vibe-palace/internal/cli"
 	"github.com/suykerbuyk/vibe-palace/internal/detachlaunch"
+	"github.com/suykerbuyk/vibe-palace/internal/gitproc"
 	"github.com/suykerbuyk/vibe-palace/internal/project"
 )
 
@@ -41,6 +42,9 @@ func cmdMCP() *cli.Command {
 		// still erroring on unknown subcommand tokens.
 		BareInvocation: true,
 		Run: func(args []string) int {
+			// serveMCP owns shutdown (and ends live git groups from it), so the
+			// CLI's die-by-signal handler must not pre-empt its cleanup.
+			gitproc.RemoveSignalHandlers()
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 			return serveMCP(ctx, os.Stdin, os.Stdout)
@@ -56,6 +60,12 @@ func serveMCP(ctx context.Context, in io.Reader, out io.Writer) int {
 		return cli.ExitSystem
 	}
 	defer stack.close()
+	// Every return path (a signal, or the host closing stdin) ends the git
+	// processes of tool calls still in flight; they would otherwise orphan.
+	// KillAll is terminal: it closes the registry for good, which is right here
+	// because returning from serveMCP is the end of the process, and wrong for
+	// anything that calls serveMCP and then runs git again in the same process.
+	defer gitproc.KillAll()
 
 	// Startup backstop (ADR-014 decision 7): spawn the pending-archive ingester
 	// once, BEFORE Listen reads its first message, so an archive whose own

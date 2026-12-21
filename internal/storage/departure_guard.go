@@ -15,6 +15,7 @@ import (
 
 	"github.com/suykerbuyk/vibe-palace/internal/departure"
 	"github.com/suykerbuyk/vibe-palace/internal/gitenv"
+	"github.com/suykerbuyk/vibe-palace/internal/gitproc"
 	slugpkg "github.com/suykerbuyk/vibe-palace/internal/slug"
 )
 
@@ -250,8 +251,11 @@ func departureGit(vaultPath string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.quotepath=off"}, args...)...)
 	cmd.Dir = vaultPath
 	cmd.Env = gitenv.SafeGitEnv("GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	// Bounds the wait on a pipe held by a process that ignored the kill. It is
+	// set here, not left to gitproc, because gitproc is the plain os/exec call on
+	// a platform without process groups and must keep this exact behaviour there.
 	cmd.WaitDelay = time.Second
-	return cmd.Output()
+	return gitproc.Output(cmd)
 }
 
 // splitZ splits NUL-separated git output, dropping empty fields.

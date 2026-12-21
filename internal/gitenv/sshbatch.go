@@ -14,6 +14,16 @@ import (
 // terminal nobody is watching.
 const batchModeOpt = "-o BatchMode=yes"
 
+// keepaliveOpts make ssh notice a dead link: ServerAliveInterval seconds of
+// silence, ServerAliveCountMax unanswered probes (about a minute in all), and a
+// bound on the TCP connect. A slow live link is not touched. They are APPENDED
+// unconditionally, with no detection of the operator's own: ssh takes the FIRST
+// value of a repeated -o on its command line, so an operator's own
+// `-o ServerAliveInterval=60` already in the command comes first and wins, and
+// the command line beats ssh_config. What an operator loses is the ssh_config
+// value of these three keys; that is the accepted stance.
+const keepaliveOpts = "-o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20"
+
 // SSHBatchModeOverride composes ssh BatchMode for a git subprocess WITHOUT
 // replacing the operator's own ssh command. env is the environment the
 // subprocess would otherwise get (os.Environ()); the result is the variables
@@ -29,7 +39,8 @@ const batchModeOpt = "-o BatchMode=yes"
 //     option, and setting GIT_SSH_COMMAND would silently override it.
 //  4. Else GIT_SSH_COMMAND='ssh -o BatchMode=yes'.
 //
-// A command that already passes a BatchMode option is left as it is.
+// In cases 1, 2 and 4 the keepalive options (keepaliveOpts) follow BatchMode.
+// A command that already passes a BatchMode option keeps it as it is.
 func SSHBatchModeOverride(env []string, coreSSHCommand string) (override []string, configArgs []string) {
 	var sshCommand, gitSSH string
 	for _, kv := range env {
@@ -49,7 +60,7 @@ func SSHBatchModeOverride(env []string, coreSSHCommand string) (override []strin
 	case gitSSH != "":
 		return nil, nil
 	default:
-		return []string{"GIT_SSH_COMMAND=ssh " + batchModeOpt}, nil
+		return []string{"GIT_SSH_COMMAND=ssh " + batchModeOpt + " " + keepaliveOpts}, nil
 	}
 }
 
@@ -59,8 +70,8 @@ func SSHBatchModeOverride(env []string, coreSSHCommand string) (override []strin
 var hasBatchModeOpt = regexp.MustCompile(`(?i)(^|\s)-o\s*batchmode(\s*=|\s)`)
 
 func appendBatchMode(cmd string) string {
-	if hasBatchModeOpt.MatchString(cmd) {
-		return cmd
+	if !hasBatchModeOpt.MatchString(cmd) {
+		cmd = strings.TrimRight(cmd, " ") + " " + batchModeOpt
 	}
-	return strings.TrimRight(cmd, " ") + " " + batchModeOpt
+	return strings.TrimRight(cmd, " ") + " " + keepaliveOpts
 }

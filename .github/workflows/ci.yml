@@ -185,6 +185,9 @@ jobs:
       # TestSerialization: 50-goroutine in-process overlap detector. Fast, no
       # ONNX model. Would fail today against the no-op stub.
       - run: go test -short ./internal/vaultlock/...
+      # internal/gitproc is a no-op on windows (the !unix build); this proves it
+      # compiles there and is the plain os/exec call.
+      - run: go test ./internal/gitproc/...
       # Cross-process per-handle contention proof. No -short (the test
       # self-skips under it); no model needed (vp vault edit loads no
       # embeddings), so the full ./internal/integration/... suite is avoided

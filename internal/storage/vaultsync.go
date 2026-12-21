@@ -2339,7 +2339,11 @@ func gitCmdEnv(dir string, timeout time.Duration, extraEnv []string, args ...str
 		// deadline for errors.Is, the exec error for callers that inspect it.
 		// This names the limit; it does not make the call return at it. The
 		// kill reaches git only, so a child that holds the output pipe (ssh, a
-		// lazy fetch) is waited for.
+		// lazy fetch) is waited for. gitCmdEnv does not yet run through
+		// internal/gitproc, which would end the whole process group at the
+		// deadline: it waits for the operator's decision on BatchMode for the
+		// gitCmd network calls (a named, temporary entry in the sourceaudit
+		// baseline).
 		if ctx.Err() != nil {
 			return trimmed, &GitError{Err: fmt.Errorf("timed out after %s: %w: %w", timeout, ctx.Err(), err)}
 		}

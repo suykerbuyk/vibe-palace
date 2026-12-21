@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/suykerbuyk/vibe-palace/internal/gitproc"
 	"github.com/suykerbuyk/vibe-palace/internal/slug"
 )
 
@@ -156,7 +157,7 @@ func censusGit(root string, args ...string) ([]byte, error) {
 	cmd.Env = SafeGitEnv("GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := gitproc.Output(cmd)
 	if err != nil {
 		return nil, fmt.Errorf("git %s: %v: %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}

@@ -123,10 +123,11 @@ var ErrCloneCredentials = errors.New("the URL carries credentials")
 // cloneScratchStale is how old a .<name>.vp-clone-* sibling must be before a
 // later run removes it. A live run's `git clone` is killed at
 // lifecycleBulkTimeout and the rest takes seconds, so a sibling this old
-// almost always belongs to a run that died. Not always: the deadline kills git
-// only, and a child ssh on a stalled link can outlive it, so a later run can
-// remove the scratch of a clone that is still alive. That was so at the
-// earlier, shorter limit too.
+// almost always belongs to a run that died. The deadline kills the whole
+// process group (internal/gitproc), so a live clone is ended at the limit and
+// the three-limit margin holds. Not on a platform without process groups
+// (Windows), where a child ssh on a stalled link can outlive the deadline and a
+// later run can remove the scratch of a clone that is still alive.
 const cloneScratchStale = 3 * lifecycleBulkTimeout
 
 // CloneVault clones, checks, wires and optionally binds. See the file comment.

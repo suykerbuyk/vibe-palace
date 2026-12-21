@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/suykerbuyk/vibe-palace/internal/cli"
+	"github.com/suykerbuyk/vibe-palace/internal/gitproc"
 	mcpkg "github.com/suykerbuyk/vibe-palace/internal/mcp"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
 	"github.com/suykerbuyk/vibe-palace/internal/tools"
@@ -65,6 +66,9 @@ func cmdMCPServe() *cli.Command {
 				return cli.ExitSystem
 			}
 			defer stack.close()
+			// Terminal, like serveMCP's: returning from this command ends the process,
+			// so closing the registry for good is the point (see gitproc.KillAll).
+			defer gitproc.KillAll()
 
 			sc := resolveMCPServeConfig(fv, stack.cfg)
 			handler := buildMCPServeHandler(stack, sc.token, sc.allowWrites)
@@ -73,6 +77,7 @@ func cmdMCPServe() *cli.Command {
 				fmt.Fprintln(os.Stderr, line)
 			}
 
+			gitproc.RemoveSignalHandlers()
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 

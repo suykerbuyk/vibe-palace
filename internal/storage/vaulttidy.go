@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/suykerbuyk/vibe-palace/internal/departedpath"
+	"github.com/suykerbuyk/vibe-palace/internal/gitproc"
 	"github.com/suykerbuyk/vibe-palace/internal/surface"
 	"github.com/suykerbuyk/vibe-palace/internal/vaultlock"
 )
@@ -506,7 +507,7 @@ func scanPorcelain(vaultPath string, timeout time.Duration) (string, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "-C", vaultPath, "status", "--porcelain", "-z", "-uall")
 	cmd.Env = SafeGitEnv("GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true")
-	out, err := cmd.Output()
+	out, err := gitproc.Output(cmd)
 	if err != nil {
 		return "", fmt.Errorf("git status: %w", err)
 	}
@@ -524,7 +525,7 @@ func scanPorcelainPaths(vaultPath string, timeout time.Duration, paths []string)
 	args := append([]string{"-C", vaultPath, "--literal-pathspecs", "status", "--porcelain", "-z", "-uall", "--"}, paths...)
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = SafeGitEnv("GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true")
-	out, err := cmd.Output()
+	out, err := gitproc.Output(cmd)
 	if err != nil {
 		return "", fmt.Errorf("git status: %w", err)
 	}

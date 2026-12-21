@@ -14,6 +14,7 @@ import (
 
 	"github.com/suykerbuyk/vibe-palace/internal/departure"
 	"github.com/suykerbuyk/vibe-palace/internal/gitenv"
+	"github.com/suykerbuyk/vibe-palace/internal/gitproc"
 	slugpkg "github.com/suykerbuyk/vibe-palace/internal/slug"
 )
 
@@ -162,9 +163,11 @@ func historyRemoved(vaultRoot, slug string) (removed bool, commit, subject strin
 func removedSlugGitOut(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, removedSlugGit, append([]string{"-C", dir}, args...)...)
 	cmd.Env = gitenv.SafeGitEnv("GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
-	// A git that ignores the kill must not hold the caller on its pipes.
+	// Bounds the wait on a pipe held by a process that ignored the kill. It is
+	// set here, not left to gitproc, because gitproc is the plain os/exec call on
+	// a platform without process groups and must keep this exact behaviour there.
 	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
+	out, err := gitproc.Output(cmd)
 	return string(out), err
 }
 

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/suykerbuyk/vibe-palace/internal/departure"
+	"github.com/suykerbuyk/vibe-palace/internal/gitproc"
 	"github.com/suykerbuyk/vibe-palace/internal/slug"
 )
 
@@ -456,7 +457,7 @@ func (v *Vault) TrackedDrawerFiles(project string) (n int, known bool, err error
 	cmd.Env = SafeGitEnv("GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := gitproc.Output(cmd)
 	if err != nil {
 		return 0, false, fmt.Errorf("git ls-files: %v: %s", err, strings.TrimSpace(stderr.String()))
 	}
@@ -503,7 +504,7 @@ func (v *Vault) TrackedPalaceLocalFiles() (map[string]int, error) {
 	cmd.Env = SafeGitEnv("GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := gitproc.Output(cmd)
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		// Outside any repository nothing is tracked. With a .git at the root,

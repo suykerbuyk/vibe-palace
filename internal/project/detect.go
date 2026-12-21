@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/suykerbuyk/vibe-palace/internal/gitenv"
+	"github.com/suykerbuyk/vibe-palace/internal/gitproc"
 	slugpkg "github.com/suykerbuyk/vibe-palace/internal/slug"
 )
 
@@ -502,7 +503,7 @@ func IsTrackedMarker(markerPath string) (bool, error) {
 	cmd.Env = gitenv.SafeGitEnv("GIT_TERMINAL_PROMPT=0")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	err := cmd.Run()
+	err := gitproc.Run(cmd)
 	if err == nil {
 		return true, nil // exit 0: tracked
 	}
@@ -573,7 +574,7 @@ func gitRemoteName(dir string) (name string, found bool, err error) {
 	cmd := exec.CommandContext(ctx, "git", "remote", "get-url", "origin")
 	cmd.Dir = repoRoot
 	cmd.Env = gitenv.SafeGitEnv()
-	out, err := cmd.Output()
+	out, err := gitproc.Output(cmd)
 	if err != nil {
 		var ee *exec.ExitError
 		if ctx.Err() == nil && errors.As(err, &ee) && ee.ExitCode() == gitNoSuchRemoteExit {

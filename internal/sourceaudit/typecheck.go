@@ -73,6 +73,10 @@ type typedTree struct {
 	// uses maps an identifier use, keyed by original file path and byte offset, to
 	// its object (the shape vault-dir-creation's pureCtx consumes).
 	uses identResolver
+	// defs maps a DECLARING identifier (the `cmd` of `cmd := ...`), keyed the
+	// same way, to its object, so a declaration and its later uses share one
+	// identity.
+	defs identResolver
 }
 
 // identResolver maps an identifier use, keyed by file path and byte offset, to
@@ -340,7 +344,7 @@ func stubSignature(fd *ast.FuncDecl, pkg *types.Package, local map[string]types.
 // typeCheckTree type-checks every non-test file, one package at a time. It is
 // built ONCE per Run and shared by the rules.
 func typeCheckTree(files []file) *typedTree {
-	tree := &typedTree{uses: identResolver{}}
+	tree := &typedTree{uses: identResolver{}, defs: identResolver{}}
 	type pkgKey struct{ dir, name string }
 	groups := map[pkgKey][]file{}
 	var order []pkgKey
@@ -400,6 +404,15 @@ func typeCheckTree(files []file) *typedTree {
 			pos := pkg.fset.Position(id.Pos())
 			if of, ok := byPath[pos.Filename]; ok {
 				tree.uses[of.path+":"+strconv.Itoa(pos.Offset)] = obj
+			}
+		}
+		for id, obj := range pkg.info.Defs {
+			if obj == nil {
+				continue
+			}
+			pos := pkg.fset.Position(id.Pos())
+			if of, ok := byPath[pos.Filename]; ok {
+				tree.defs[of.path+":"+strconv.Itoa(pos.Offset)] = obj
 			}
 		}
 		classifyIssues(pkg, errs)

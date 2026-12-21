@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/suykerbuyk/vibe-palace/internal/gitproc"
 	"github.com/suykerbuyk/vibe-palace/internal/vaultfs"
 	"github.com/suykerbuyk/vibe-palace/internal/vaultlock"
 )
@@ -746,7 +747,7 @@ func gitBlob(vaultPath, oid string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", "cat-file", "blob", oid)
 	cmd.Dir = vaultPath
 	cmd.Env = SafeGitEnv("GIT_TERMINAL_PROMPT=0")
-	out, err := cmd.Output()
+	out, err := gitproc.Output(cmd)
 	if err != nil {
 		var detail string
 		var ee *exec.ExitError
@@ -848,7 +849,7 @@ func gitExact(dir string, timeout time.Duration, args ...string) (stdout, stderr
 	cmd.Env = SafeGitEnv("GIT_TERMINAL_PROMPT=0")
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
-	stdout, err = cmd.Output()
+	stdout, err = gitproc.Output(cmd)
 	return stdout, errBuf.Bytes(), err
 }
 

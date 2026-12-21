@@ -203,7 +203,7 @@ func TestLifecycleGitEnv_KeepsOperatorSSHCommand(t *testing.T) {
 			got = v
 		}
 	}
-	if got != op+" -o BatchMode=yes" || len(pre) != 0 {
+	if got != op+" -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -o ConnectTimeout=20" || len(pre) != 0 {
 		t.Fatalf("GIT_SSH_COMMAND = %q, pre = %v", got, pre)
 	}
 	if !slices.Contains(env, "GIT_TERMINAL_PROMPT=0") {
@@ -231,7 +231,7 @@ func TestLifecycleGit_SSHSeesOperatorKeyAndBatchMode(t *testing.T) {
 		t.Fatalf("fake ssh never ran: %v", err)
 	}
 	got := strings.Split(strings.TrimSpace(string(data)), "\n")
-	for _, want := range []string{"/home/u/.ssh/id_mdh", "IdentitiesOnly=yes", "BatchMode=yes"} {
+	for _, want := range []string{"/home/u/.ssh/id_mdh", "IdentitiesOnly=yes", "BatchMode=yes", "ServerAliveInterval=15"} {
 		if !slices.Contains(got, want) {
 			t.Fatalf("ssh argv %q lacks %q", got, want)
 		}

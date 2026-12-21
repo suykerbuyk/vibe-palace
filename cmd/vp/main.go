@@ -12,6 +12,7 @@ import (
 	"github.com/suykerbuyk/vibe-palace/internal/check"
 	"github.com/suykerbuyk/vibe-palace/internal/cli"
 	"github.com/suykerbuyk/vibe-palace/internal/detachlaunch"
+	"github.com/suykerbuyk/vibe-palace/internal/gitproc"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
 	"github.com/suykerbuyk/vibe-palace/internal/surface"
 )
@@ -27,6 +28,10 @@ var (
 )
 
 func main() {
+	// A catchable signal ends every live git process group before vp dies by
+	// that signal (internal/gitproc). The MCP servers remove this and own their
+	// shutdown.
+	gitproc.InstallSignalHandlers()
 	info := cli.BuildInfo{Version: version, Commit: commit, BuildDate: buildDate, Dirty: dirty}
 	check.BuildVersion = version
 	// Arm the pull/merge ingester trigger with the real detached launcher. A

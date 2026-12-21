@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/suykerbuyk/vibe-palace/internal/gitenv"
+	"github.com/suykerbuyk/vibe-palace/internal/gitproc"
 )
 
 // MachineLocalDirNames are the directory names whose subtrees are host-local
@@ -196,10 +197,13 @@ func machineLocalPath(p string) bool {
 func residueGitRun(ctx context.Context, dir string, args ...string) (stdout, stderr []byte, err error) {
 	cmd := exec.CommandContext(ctx, residueGit, append([]string{"-C", dir}, args...)...)
 	cmd.Env = residueGitEnv()
+	// Bounds the wait on a pipe held by a process that ignored the kill. It is
+	// set here, not left to gitproc, because gitproc is the plain os/exec call on
+	// a platform without process groups and must keep this exact behaviour there.
 	cmd.WaitDelay = time.Second
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
-	err = cmd.Run()
+	err = gitproc.Run(cmd)
 	return o.Bytes(), e.Bytes(), err
 }
 
