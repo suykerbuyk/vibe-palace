@@ -78,15 +78,26 @@ func killPidfile(pidfile string) {
 
 // alive reports whether pid is a running process (a zombie awaiting its reaper
 // is not alive).
-func alive(pid int) bool {
+func alive(pid int) bool { return aliveIn("/proc", pid) }
+
+// aliveIn is alive over a given procfs root. A zombie is not alive. On a host
+// with a procfs, a pid with NO entry is gone: kill(pid, 0) is no fallback there,
+// because it can still succeed for an instant while the exited process is being
+// released and its /proc entry is already removed (the verdict then flaps from
+// "gone" to "alive", which failed the survivor checks under load). Only a host
+// without a procfs falls back to kill(pid, 0).
+func aliveIn(procRoot string, pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	if b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil {
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "stat"))
+	if err == nil {
 		s := string(b)
 		if i := strings.LastIndexByte(s, ')'); i >= 0 && i+2 < len(s) {
 			return s[i+2] != 'Z'
 		}
+	} else if _, serr := os.Stat(filepath.Join(procRoot, "self")); serr == nil {
+		return false // a procfs exists and has no entry for pid
 	}
 	return syscall.Kill(pid, 0) == nil
 }

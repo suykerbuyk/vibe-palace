@@ -69,12 +69,26 @@ func readPid(pidfile string) int {
 	return pid
 }
 
-func alive(pid int) bool {
-	if b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil {
+func alive(pid int) bool { return aliveIn("/proc", pid) }
+
+// aliveIn is alive over a given procfs root. A zombie is not alive. On a host
+// with a procfs, a pid with NO entry is gone: kill(pid, 0) is no fallback there,
+// because it can still succeed for an instant while the exited process is being
+// released and its /proc entry is already removed (the verdict then flaps from
+// "gone" to "alive", which failed the survivor checks under load). Only a host
+// without a procfs falls back to kill(pid, 0).
+func aliveIn(procRoot string, pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	b, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "stat"))
+	if err == nil {
 		s := string(b)
 		if i := strings.LastIndexByte(s, ')'); i >= 0 && i+2 < len(s) {
 			return s[i+2] != 'Z'
 		}
+	} else if _, serr := os.Stat(filepath.Join(procRoot, "self")); serr == nil {
+		return false // a procfs exists and has no entry for pid
 	}
 	return syscall.Kill(pid, 0) == nil
 }
@@ -101,10 +115,21 @@ func Row(t *testing.T, pidfile string, call func()) {
 	case <-time.After(1500 * time.Millisecond):
 		t.Fatal("the site did not return after KillLive: its command is not run through gitproc, so it is not registered, and its deadline kills only git")
 	}
-	for end := time.Now().Add(2 * time.Second); alive(pid) && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-	}
-	if alive(pid) {
-		t.Fatalf("the stub's child (pid %d) survived", pid)
+	waitGone(t, pid, "the stub's child (pid %d) survived")
+}
+
+// waitGone polls until pid is not alive, for at most two seconds, and fails
+// with msg on the SAME verdict it stopped on (never a second look that could
+// disagree with the first).
+func waitGone(t *testing.T, pid int, msg string) {
+	t.Helper()
+	for end := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if !alive(pid) {
+			return
+		}
+		if !time.Now().Before(end) {
+			t.Fatalf(msg, pid)
+		}
 	}
 }
 
@@ -116,9 +141,5 @@ func NoSurvivor(t *testing.T, pidfile string) {
 	if pid == 0 {
 		t.Fatal("the stub's child never started: the call did not run git")
 	}
-	for end := time.Now().Add(2 * time.Second); alive(pid) && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-	}
-	if alive(pid) {
-		t.Fatalf("the stub's child (pid %d) survived the call's deadline", pid)
-	}
+	waitGone(t, pid, "the stub's child (pid %d) survived the call's deadline")
 }
