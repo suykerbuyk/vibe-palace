@@ -444,6 +444,12 @@ func stepAgentWiring(_ context.Context, req Request) []Outcome {
 		}
 	}
 
+	for _, oc := range outcomes {
+		if oc.Err == nil && oc.Result.Kind == agentfile.SkippedTracked && oc.Target.DisplayName == "CLAUDE.md" {
+			rows = append(rows, localClaudeRow(projectRoot))
+			break
+		}
+	}
 	for _, s := range skips {
 		rows = append(rows, Outcome{Status: Skip, Summary: s.DisplayName + " — " + s.Reason})
 	}
@@ -455,6 +461,43 @@ func stepAgentWiring(_ context.Context, req Request) []Outcome {
 		})
 	}
 	return rows
+}
+
+// localClaudeRow wires vp's block into CLAUDE.local.md because the team tracks
+// CLAUDE.md (D1(a)), and says what happened. Non-fatal like every wiring row.
+func localClaudeRow(projectRoot string) Outcome {
+	res, err := agentfile.EnsureLocalClaude(projectRoot)
+	name := agentfile.LocalClaudeFile
+	switch {
+	case errors.Is(err, agentfile.ErrOwnershipUnknown) || errors.Is(err, agentfile.ErrOutsideRoot):
+		return Outcome{Status: Info, Summary: name + " — could not be used — not modified", Details: []string{err.Error()}}
+	case err != nil:
+		return Outcome{Status: Info, Summary: name + " — not written: " + err.Error()}
+	}
+	if res.Kind == agentfile.SkippedTracked {
+		return Outcome{Status: Info, Summary: name + " — tracked by git — not modified"}
+	}
+	var details []string
+	if res.RuleAdded {
+		details = append(details, "excluded for this clone only: /"+name+" added to .git/info/exclude")
+	}
+	for _, o := range res.Overridden {
+		details = append(details, fmt.Sprintf("still visible to git: %s (%s:%d %s)", o.Path, o.Verdict.Source, o.Verdict.Line, o.Verdict.Pattern))
+	}
+	details = append(details,
+		"CLAUDE.md is tracked, so vp's block lives here; Claude Code loads it beside CLAUDE.md (https://code.claude.com/docs/en/memory)",
+		"with a CLAUDE file present Claude reads CLAUDE files only, not AGENTS.md, unless Project instructions is claude-md-and-agents-md")
+	st := Pass
+	if len(res.Overridden) > 0 {
+		st = Info
+	}
+	switch res.Kind {
+	case agentfile.Added:
+		return Outcome{Status: st, Created: true, Summary: name + " — block added (CLAUDE.md is tracked by git)", Details: details}
+	case agentfile.Updated:
+		return Outcome{Status: st, Summary: name + " — block updated", Details: details}
+	}
+	return Outcome{Status: st, Summary: name + " — block unchanged", Details: details}
 }
 
 // hasLegacyContent reports whether data contains any non-whitespace bytes

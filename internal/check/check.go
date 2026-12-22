@@ -578,6 +578,11 @@ func CheckProjectGitignore(projectRoot string) Result {
 	if plan.Repo {
 		hides = hiddenTrackedDetails(projectRoot)
 	}
+	if plan.Repo {
+		if m := localClaudeVisible(projectRoot); m != "" {
+			missing = append(missing, m)
+		}
+	}
 	if len(missing) == 0 && len(hides) == 0 {
 		r.Summary = "host-local vp artifacts ignored"
 		for _, s := range plan.Skipped {
@@ -605,6 +610,24 @@ func CheckProjectGitignore(projectRoot string) Result {
 		}
 	}
 	return r
+}
+
+// localClaudeVisible reports a CLAUDE.local.md that vp's block lives in (the team
+// tracks CLAUDE.md) but that git would show as untracked: the personal file must
+// be excluded for this clone. "" when there is nothing to report.
+func localClaudeVisible(root string) string {
+	own, err := storage.ProjectOwnership(root, "CLAUDE.md", agentfile.LocalClaudeFile)
+	if err != nil || !own.IsTracked("CLAUDE.md") || own.IsTracked(agentfile.LocalClaudeFile) {
+		return ""
+	}
+	if _, err := os.Lstat(filepath.Join(root, agentfile.LocalClaudeFile)); err != nil {
+		return ""
+	}
+	v, err := storage.GitPathIgnoreVerdicts(root, []string{agentfile.LocalClaudeFile})
+	if err != nil || v[agentfile.LocalClaudeFile].Ignored {
+		return ""
+	}
+	return "/" + agentfile.LocalClaudeFile + " (personal file holding vp's block; belongs in this clone's .git/info/exclude)"
 }
 
 // missingEffective returns the lines whose probe path git does not effectively

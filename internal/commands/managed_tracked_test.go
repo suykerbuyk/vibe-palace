@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/suykerbuyk/vibe-palace/internal/agentfile"
@@ -121,5 +122,56 @@ func TestApplyAgentBlocksRefusesAChangeWithNoRoot(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(proj, "CLAUDE.md")); string(b) != "# x\n" {
 		t.Errorf("file modified: %q", b)
+	}
+}
+
+// A tracked CLAUDE.md: the scan offers CLAUDE.local.md as the managed target, and
+// applying it creates the local file (with its exclude rule) and nothing else.
+func TestScanAndApplyUseClaudeLocalWhenClaudeMdIsTracked(t *testing.T) {
+	proj := teamProject(t)
+	changes, err := commands.ScanAgentBlocks(proj)
+	must(t, err)
+	got := map[string]commands.BlockChangeKind{}
+	for _, c := range changes {
+		got[c.Target.DisplayName] = c.Kind
+	}
+	if got["CLAUDE.md"] != commands.BlockTracked || got[agentfile.LocalClaudeFile] != commands.BlockMissing {
+		t.Fatalf("kinds = %v, want CLAUDE.md tracked and CLAUDE.local.md missing", got)
+	}
+	must(t, commands.ApplyAgentBlocks(changes))
+	if b, _ := os.ReadFile(filepath.Join(proj, "CLAUDE.md")); string(b) != "# team\n" {
+		t.Errorf("tracked CLAUDE.md modified: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(proj, agentfile.LocalClaudeFile)); !strings.Contains(string(b), "vibe-palace:begin") {
+		t.Errorf("CLAUDE.local.md not wired:\n%s", b)
+	}
+	again, err := commands.ScanAgentBlocks(proj)
+	must(t, err)
+	for _, c := range again {
+		if c.Target.DisplayName == agentfile.LocalClaudeFile && c.Kind != commands.BlockCurrent {
+			t.Errorf("after apply CLAUDE.local.md is %q, want current", c.Kind)
+		}
+	}
+	// Current block but the exclude rule gone: not "current", so upgrade heals it.
+	must(t, os.WriteFile(filepath.Join(proj, ".git", "info", "exclude"), nil, 0o644))
+	healed, err := commands.ScanAgentBlocks(proj)
+	must(t, err)
+	for _, c := range healed {
+		if c.Target.DisplayName == agentfile.LocalClaudeFile && c.Kind != commands.BlockMissing {
+			t.Errorf("without its exclude rule CLAUDE.local.md is %q, want missing (re-apply heals)", c.Kind)
+		}
+	}
+}
+
+func TestScanHasNoLocalTargetWhenClaudeMdIsNotTracked(t *testing.T) {
+	proj := t.TempDir()
+	gitIn(t, proj, "init", "-q", "-b", "main")
+	putFile(t, proj, "CLAUDE.md", "# mine\n")
+	changes, err := commands.ScanAgentBlocks(proj)
+	must(t, err)
+	for _, c := range changes {
+		if c.Target.DisplayName == agentfile.LocalClaudeFile {
+			t.Errorf("CLAUDE.local.md offered though CLAUDE.md is host-local: %+v", c)
+		}
 	}
 }

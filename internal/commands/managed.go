@@ -6,8 +6,10 @@ package commands
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 
 	"github.com/suykerbuyk/vibe-palace/internal/agentfile"
+	"github.com/suykerbuyk/vibe-palace/internal/storage"
 )
 
 // BlockChangeKind classifies how an agent file's managed block compares to
@@ -92,7 +94,50 @@ func ScanAgentBlocks(projectRoot string) ([]BlockChange, error) {
 		}
 		out = append(out, bc)
 	}
+	// A tracked CLAUDE.md is the team's: vp's block lives in CLAUDE.local.md instead
+	// (untracked, locally excluded). Scan it as the managed target.
+	for _, c := range out {
+		if c.Kind == BlockTracked && c.Target.DisplayName == "CLAUDE.md" {
+			out = append(out, scanLocalClaude(projectRoot, expected))
+			break
+		}
+	}
 	return out, nil
+}
+
+// scanLocalClaude classifies CLAUDE.local.md as the managed target.
+func scanLocalClaude(projectRoot, expected string) BlockChange {
+	t := agentfile.Target{
+		Path:        filepath.Join(projectRoot, agentfile.LocalClaudeFile),
+		DisplayName: agentfile.LocalClaudeFile,
+	}
+	bc := BlockChange{Root: projectRoot, Target: t, ExpectedSha: expected}
+	tracked, err := agentfile.IsTracked(projectRoot, t)
+	switch {
+	case errors.Is(err, agentfile.ErrOutsideRoot):
+		bc.Kind = BlockOutsideRoot
+		return bc
+	case err != nil:
+		bc.Kind = BlockOwnershipUnknown
+		return bc
+	case tracked:
+		bc.Kind = BlockTracked
+		return bc
+	}
+	sha, present, err := agentfile.ScanBlock(t.Path)
+	switch {
+	case err != nil || !present:
+		bc.Kind = BlockMissing
+	case sha == expected:
+		bc.Kind, bc.PresentSha = BlockCurrent, sha
+		// Current only if git also ignores it; otherwise re-applying heals the rule.
+		if v, verr := storage.GitPathIgnoreVerdicts(projectRoot, []string{agentfile.LocalClaudeFile}); verr != nil || !v[agentfile.LocalClaudeFile].Ignored {
+			bc.Kind = BlockMissing
+		}
+	default:
+		bc.Kind, bc.PresentSha = BlockStale, sha
+	}
+	return bc
 }
 
 // ApplyAgentBlocks re-wires each target using the agentfile atomic-write path.
@@ -113,6 +158,13 @@ func ApplyAgentBlocks(changes []BlockChange) error {
 		}
 		if c.Root == "" {
 			return fmt.Errorf("apply agent block for %s: change carries no project root", c.Target.DisplayName)
+		}
+		if c.Target.DisplayName == agentfile.LocalClaudeFile {
+			// Created (with its local exclude rule) rather than wired in place.
+			if _, err := agentfile.EnsureLocalClaude(c.Root); err != nil {
+				return err
+			}
+			continue
 		}
 		if _, ok := byRoot[c.Root]; !ok {
 			roots = append(roots, c.Root)

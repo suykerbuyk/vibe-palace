@@ -338,9 +338,9 @@ func TestNoExportedWriterBypassesTheGuard(t *testing.T) {
 		"ExpectedSha": true, "Detect": true, "DetectTracked": true, "ScanBlock": true,
 		"FindBlock": true, "IsTracked": true, "WithTargets": true,
 		// guarded writers; each takes the project root first
-		"Wire": true, "EnsureManaged": true, "EnsureExists": true, "WireAll": true,
+		"Wire": true, "EnsureManaged": true, "EnsureExists": true, "WireAll": true, "EnsureLocalClaude": true,
 	}
-	rootFirst := map[string]bool{"Wire": true, "EnsureManaged": true, "EnsureExists": true, "WireAll": true}
+	rootFirst := map[string]bool{"Wire": true, "EnsureManaged": true, "EnsureExists": true, "WireAll": true, "EnsureLocalClaude": true}
 	{
 		for _, f := range files {
 			for _, decl := range f.Decls {
@@ -576,4 +576,9 @@ func TestExistingInRootLinkIsWiredByEnsureExistsAndEnsureManaged(t *testing.T) {
 	if _, err := createExclusive(dir, filepath.Join(dir, "S.md")); !errors.Is(err, ErrOutsideRoot) {
 		t.Errorf("outside link: err = %v, want ErrOutsideRoot", err)
 	}
+}
+
+func exec_(dir string, args ...string) (string, error) {
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
+	return string(out), err
 }

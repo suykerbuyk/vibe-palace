@@ -205,3 +205,26 @@ func TestCheckProjectGitignoreWithholdsTheReconcileAdviceWhenARuleHides(t *testi
 		t.Errorf("a missing-only result lost its remedy:\n%s", d2)
 	}
 }
+
+// The local file vp's block lives in must be excluded; a visible one is reported,
+// and a tracked or absent one is not.
+func TestCheckProjectGitignoreReportsAVisibleClaudeLocal(t *testing.T) {
+	root := teamProj(t, "node_modules/\n") // CLAUDE.md tracked
+	if _, err := projectignore.Reconcile(root); err != nil {
+		t.Fatal(err)
+	}
+	if d := text(CheckProjectGitignore(root)); strings.Contains(d, "CLAUDE.local.md") {
+		t.Errorf("no CLAUDE.local.md yet, nothing to report:\n%s", d)
+	}
+	putT(t, root, "CLAUDE.local.md", "# mine\n")
+	r := CheckProjectGitignore(root)
+	if r.Status != Info || !strings.Contains(text(r), "missing: /CLAUDE.local.md") {
+		t.Fatalf("a visible CLAUDE.local.md must be reported:\n%s", text(r))
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git/info/exclude"), []byte("/CLAUDE.local.md\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if d := text(CheckProjectGitignore(root)); strings.Contains(d, "missing: /CLAUDE.local.md") {
+		t.Errorf("an excluded CLAUDE.local.md must not be reported:\n%s", d)
+	}
+}

@@ -159,3 +159,72 @@ func TestProjectGitignoreStepPrintsTheLinesWhenItCannotApplyThem(t *testing.T) {
 		t.Error("fell back to the tracked .gitignore")
 	}
 }
+
+// D1(a): the team tracks CLAUDE.md, so vp's block lands in the local, excluded
+// CLAUDE.local.md and the tracked file and the tree stay untouched.
+func TestAgentWiringPutsTheBlockInClaudeLocalWhenClaudeMdIsTracked(t *testing.T) {
+	root := gitRepoWith(t, map[string]string{"CLAUDE.md": "# team rules\n", ".gitignore": "node_modules/\n"})
+	rows := stepAgentWiring(context.Background(), Request{ProjectDir: root})
+	if b, _ := os.ReadFile(filepath.Join(root, "CLAUDE.md")); string(b) != "# team rules\n" {
+		t.Errorf("tracked CLAUDE.md modified: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, "CLAUDE.local.md")); !strings.Contains(string(b), "vibe-palace:begin") {
+		t.Errorf("CLAUDE.local.md lacks the block:\n%s", b)
+	}
+	text := rowText(rows)
+	if !strings.Contains(text, "CLAUDE.local.md — block added (CLAUDE.md is tracked by git)") {
+		t.Errorf("no row for CLAUDE.local.md:\n%s", text)
+	}
+	ex, _ := os.ReadFile(filepath.Join(root, ".git", "info", "exclude"))
+	if !strings.Contains(string(ex), "/CLAUDE.local.md\n") {
+		t.Errorf("not excluded locally:\n%s", ex)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, ".gitignore")); string(b) != "node_modules/\n" {
+		t.Errorf("a shared .gitignore was written:\n%s", b)
+	}
+	// AGENTS.md is host-local and untracked, so it is wired (its row is separate).
+	st, _ := exec.Command("git", "-C", root, "status", "--porcelain").Output()
+	if strings.Contains(string(st), "CLAUDE") || strings.Contains(string(st), " M ") {
+		t.Errorf("git status not clean of vp artifacts:\n%s", st)
+	}
+	// Row Details carry the docs citation and the AGENTS.md caveat.
+	var d string
+	for _, r := range rows {
+		if strings.Contains(r.Summary, "CLAUDE.local.md") {
+			d = strings.Join(r.Details, "\n")
+		}
+	}
+	if !strings.Contains(d, "https://code.claude.com/docs/en/memory") || !strings.Contains(d, "not AGENTS.md") {
+		t.Errorf("details lack the docs cite / AGENTS.md caveat:\n%s", d)
+	}
+}
+
+// Sparse checkout with a tracked CLAUDE.md absent: report, create nothing.
+func TestAgentWiringCreatesNoClaudeLocalWhenTrackedClaudeMdIsAbsent(t *testing.T) {
+	root := gitRepoWith(t, map[string]string{"CLAUDE.md": "# team\n"})
+	if out, err := exec.Command("git", "-C", root, "update-index", "--skip-worktree", "CLAUDE.md").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	_ = os.Remove(filepath.Join(root, "CLAUDE.md"))
+	rows := stepAgentWiring(context.Background(), Request{ProjectDir: root})
+	if _, err := os.Lstat(filepath.Join(root, "CLAUDE.local.md")); !os.IsNotExist(err) {
+		t.Errorf("CLAUDE.local.md created for an absent tracked CLAUDE.md: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "CLAUDE.md")); !os.IsNotExist(err) {
+		t.Error("CLAUDE.md created")
+	}
+	if !strings.Contains(rowText(rows), "CLAUDE.md — tracked by git but absent from the worktree") {
+		t.Errorf("absent tracked CLAUDE.md not reported:\n%s", rowText(rows))
+	}
+}
+
+func TestAgentWiringHostLocalClaudeMdGetsNoClaudeLocal(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "CLAUDE.md"), []byte("# mine\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stepAgentWiring(context.Background(), Request{ProjectDir: root})
+	if _, err := os.Lstat(filepath.Join(root, "CLAUDE.local.md")); !os.IsNotExist(err) {
+		t.Errorf("CLAUDE.local.md created when CLAUDE.md is host-local: %v", err)
+	}
+}
