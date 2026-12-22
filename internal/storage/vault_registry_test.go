@@ -531,7 +531,7 @@ func TestRedactRemoteURL(t *testing.T) {
 		{"https://user:tok3n@host/team/vault.git", "https://***@host/team/vault.git"},
 		{"https://tok3n@host/team/vault.git", "https://***@host/team/vault.git"},
 		{"https://git:pw@host/team/vault.git", "https://***@host/team/vault.git"},
-		{"https://u:p#w@host/team/vault.git", "https://***@host/team/vault.git"},
+		{"https://u:p#w@host/team/vault.git", "https://***"},
 		{"https://host/team/vault.git?token=tok3n", "https://host/team/vault.git"},
 		{"https://host/team/vault.git#frag", "https://host/team/vault.git"},
 		{"https://user:pw@host/team/vault.git?a=b#c", "https://***@host/team/vault.git"},

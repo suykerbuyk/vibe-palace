@@ -19,16 +19,25 @@ var globalOptsWithValue = map[string]bool{
 // `--no-pager`, ...). It returns "" when args holds no subcommand. Anything
 // before the first non-option argument is a global option.
 func Subcommand(args []string) string {
+	if i := SubcommandIndex(args); i >= 0 {
+		return args[i]
+	}
+	return ""
+}
+
+// SubcommandIndex is the position of the subcommand in args, or -1 when args
+// holds none. An option's value spelled like a subcommand is not one.
+func SubcommandIndex(args []string) int {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if !strings.HasPrefix(a, "-") || a == "-" {
-			return a
+			return i
 		}
 		if globalOptsWithValue[a] {
 			i++ // the option's own value
 		}
 	}
-	return ""
+	return -1
 }
 
 // networkSubcommands are the git subcommands that open an ssh connection to a

@@ -365,7 +365,7 @@ func initPublish(held *vaultlock.Held, rep *InitVaultReport, m lifecycleMarker, 
 	// that happen on the git host, not in a shell, are comments.
 	rep.Undo = []string{"rm -rf " + shellQuote(path)}
 	for _, r := range remotes {
-		rep.Undo = append(rep.Undo, fmt.Sprintf("# then delete branch %s on %s (%s), on the git host", initBranch, r.Name, redactURL(r.URL)))
+		rep.Undo = append(rep.Undo, fmt.Sprintf("# then delete branch %s on %s (%s), on the git host", initBranch, r.Name, RedactRemoteURL(r.URL)))
 	}
 	return rep, nil
 }
@@ -467,11 +467,11 @@ func initCheckRemotesEmpty(rs []RecordedRemote) error {
 	for _, r := range rs {
 		out, err := lifecycleGit(os.TempDir(), lifecycleNetTimeout, "ls-remote", r.URL)
 		if err != nil {
-			return fmt.Errorf("%w: %s (%s): %s", ErrInitRemoteUnreached, r.Name, redactURL(r.URL), redactURLs(err.Error(), rs))
+			return fmt.Errorf("%w: %s (%s): %s", ErrInitRemoteUnreached, r.Name, RedactRemoteURL(r.URL), redactURLs(err.Error(), rs))
 		}
 		if strings.TrimSpace(out) != "" {
 			return fmt.Errorf("%w: %s (%s) already has refs; vp vault init publishes a new vault's first commit and never writes over a remote with history",
-				ErrInitRemoteNotEmpty, r.Name, redactURL(r.URL))
+				ErrInitRemoteNotEmpty, r.Name, RedactRemoteURL(r.URL))
 		}
 	}
 	return nil
@@ -581,7 +581,7 @@ func checkRemoteURL(r RecordedRemote) error {
 	}
 	refuse := func() error {
 		return fmt.Errorf("%w: remote %s's URL %s carries credentials; a vault's remotes are tracked and published, so use an ssh key or a credential helper instead",
-			ErrInitRemoteBad, r.Name, redactURL(u))
+			ErrInitRemoteBad, r.Name, RedactRemoteURL(u))
 	}
 	if strings.Contains(u, "://") {
 		p, err := url.Parse(u)

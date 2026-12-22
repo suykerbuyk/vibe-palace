@@ -15,6 +15,7 @@ import (
 
 	"github.com/suykerbuyk/vibe-palace/internal/cli"
 	"github.com/suykerbuyk/vibe-palace/internal/departure"
+	"github.com/suykerbuyk/vibe-palace/internal/gitcred"
 	"github.com/suykerbuyk/vibe-palace/internal/indexstore"
 	"github.com/suykerbuyk/vibe-palace/internal/project"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
@@ -229,10 +230,28 @@ func resolveMigrateContext(name string, fv *cli.FlagValues, destArg string, out,
 // usable URL is taken. The recorded remotes.toml spelling wins (so copy's redo
 // line stays byte-stable); a configured-but-unrecorded name falls back to its
 // live URL (the empty-remotes.toml edge).
+//
+// A chosen URL that may carry a credential (gitcred.MayCarry) is refused: migrate-to prints it in
+// text, JSON and pasteable lines and records it in the departure record. An ssh
+// username alone is not a credential.
 func pickRemoteURL(root string, order []string, chosen string) (string, error) {
-	recorded, err := storage.ReadRecordedRemotes(root)
+	nm, u, err := chooseRemoteURL(root, order, chosen)
 	if err != nil {
 		return "", err
+	}
+	if gitcred.MayCarry(u) {
+		return "", fmt.Errorf("remote %q's URL %s may carry a credential (a password, http(s) userinfo or a query string), "+
+			"which migrate-to would print and record in published history; use an ssh key or a credential helper instead, "+
+			"or, if the '@' is only path text, write the URL as git@host:path", nm, gitcred.Display(u))
+	}
+	return u, nil
+}
+
+// chooseRemoteURL picks the remote and returns its name and URL.
+func chooseRemoteURL(root string, order []string, chosen string) (string, string, error) {
+	recorded, err := storage.ReadRecordedRemotes(root)
+	if err != nil {
+		return "", "", err
 	}
 	recURL := map[string]string{}
 	for _, r := range recorded {
@@ -253,22 +272,31 @@ func pickRemoteURL(root string, order []string, chosen string) (string, error) {
 			}
 		}
 		if !found {
-			return "", fmt.Errorf("remote %q is not in the vault's push order %v", chosen, order)
+			return "", "", fmt.Errorf("remote %q is not in the vault's push order %v", chosen, order)
 		}
-		return urlFor(chosen)
+		u, err := urlFor(chosen)
+		return chosen, u, err
 	}
 	var lastErr error
 	for _, nm := range order {
 		if u, err := urlFor(nm); err == nil && u != "" {
-			return u, nil
+			return nm, u, nil
 		} else if err != nil {
 			lastErr = err
 		}
 	}
 	if lastErr != nil {
-		return "", lastErr
+		return "", "", lastErr
 	}
-	return "", fmt.Errorf("no usable remote URL among %v", order)
+	return "", "", fmt.Errorf("no usable remote URL among %v", order)
+}
+
+func redactedURLs(urls []string) []string {
+	out := make([]string, len(urls))
+	for i, u := range urls {
+		out[i] = storage.RedactRemoteURL(u)
+	}
+	return out
 }
 
 // --- Stage A: PLAN ---------------------------------------------------------
@@ -521,7 +549,7 @@ func migrateDeletePreflight(name string, m *migrateContext, errOut io.Writer) in
 		recNorm, ok := storage.NormaliseRemoteURL(rec.To)
 		wantNorm, ok2 := storage.NormaliseRemoteURL(m.destRemoteURL)
 		if !ok || !ok2 || recNorm != wantNorm {
-			return refuse("%s already departed the source to %q, which is not the selected destination %q", m.slug, rec.To, m.destRemoteURL)
+			return refuse("%s already departed the source to %q, which is not the selected destination %q", m.slug, storage.RedactRemoteURL(rec.To), m.destRemoteURL)
 		}
 	}
 
@@ -613,7 +641,7 @@ func migrateDeletePreflight(name string, m *migrateContext, errOut io.Writer) in
 	}
 	if !matched {
 		return refuse("the departure 'To' %q matches no live remote of %s (remotes: %v); config bind would refuse after the delete",
-			m.destRemoteURL, m.dest, urls)
+			m.destRemoteURL, m.dest, redactedURLs(urls))
 	}
 	fmt.Fprintf(errOut, "%s: preflight ok; the departure 'To' will be written as: %s\n", name, m.destRemoteURL)
 	return cli.ExitOK

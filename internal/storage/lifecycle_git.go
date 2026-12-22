@@ -23,11 +23,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/suykerbuyk/vibe-palace/internal/gitcred"
 	"github.com/suykerbuyk/vibe-palace/internal/gitenv"
+	"github.com/suykerbuyk/vibe-palace/internal/giterr"
 	"github.com/suykerbuyk/vibe-palace/internal/gitproc"
 )
 
@@ -63,6 +66,9 @@ const footprintHashVersion = "v1"
 // repository, so not a vault yet.
 var ErrRemoteHasNoHead = errors.New("remote has no HEAD")
 
+// coreSSHReadTimeout bounds lifecycleGitExtra's read of core.sshCommand.
+var coreSSHReadTimeout = 5 * time.Second
+
 // lifecycleGitExtra is what a lifecycle git call in dir adds to SafeGitEnv:
 // no prompts, and ssh BatchMode composed onto (never in place of) the
 // operator's own ssh command. It returns the extra environment and the
@@ -73,10 +79,13 @@ func lifecycleGitExtra(dir string) (extra []string, pre []string) {
 	if dir != "" {
 		// core.sshCommand as git would see it here, with the stripped
 		// environment, so an inherited GIT_DIR cannot answer for another repo.
-		cmd := exec.Command("git", "config", "--get", "core.sshCommand")
+		// Bounded: a read that hangs counts as an unset key.
+		ctx, cancel := context.WithTimeout(context.Background(), coreSSHReadTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "git", "config", "--get", "core.sshCommand")
 		cmd.Dir = dir
 		cmd.Env = SafeGitEnv("GIT_TERMINAL_PROMPT=0")
-		if out, err := cmd.Output(); err == nil {
+		if out, err := gitproc.Output(cmd); err == nil {
 			core = strings.TrimSpace(string(out))
 		}
 	}
@@ -94,19 +103,37 @@ func lifecycleGit(dir string, timeout time.Duration, args ...string) (string, er
 // lifecycleGitWith is lifecycleGit with a standard input and with env added to
 // the lifecycle environment; either may be nil.
 func lifecycleGitWith(dir string, timeout time.Duration, stdin io.Reader, env []string, args ...string) (string, error) {
+	extra, pre := lifecycleGitExtra(dir)
+	verdict := lookLifecycle(dir, extra, pre, env, args)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := newLifecycleGitCmd(ctx, dir, env, args...)
+	cmd := newLifecycleGitCmd(ctx, dir, extra, pre, env, args...)
 	cmd.Stdin = stdin
 	out, err := gitproc.CombinedOutput(cmd)
 	trimmed := strings.TrimSpace(string(out))
+	// Redacted by the same rule as gitCmdEnv's output: see there.
+	detail := ""
+	if err != nil {
+		detail = gitDetailLine(trimmed)
+	}
+	if err != nil || gitenv.IsNetworkSubcommand(args) {
+		trimmed = giterr.RedactText(trimmed)
+	}
+	trimmed, detail = verdict.Apply(strings.TrimSpace(string(out)), trimmed, detail, err != nil)
 	if err != nil {
 		if ctx.Err() != nil {
 			err = fmt.Errorf("timed out after %s: %w", timeout, ctx.Err())
 		}
-		return trimmed, &GitError{Detail: gitDetailLine(trimmed), Err: err}
+		return trimmed, &GitError{Detail: detail, Err: err}
 	}
 	return trimmed, nil
+}
+
+// lookLifecycle is gitcred.Look under a lifecycle command's own environment:
+// extra and pre are the command's own lifecycleGitExtra. Look ignores a
+// command that opens no connection.
+func lookLifecycle(dir string, extra, pre, env, args []string) gitcred.Verdict {
+	return gitcred.Look(dir, SafeGitEnv(slices.Concat(extra, env)...), slices.Concat(pre, args))
 }
 
 // newLifecycleGitCmd builds a lifecycle git command: the `-c` prefix and the
@@ -114,11 +141,10 @@ func lifecycleGitWith(dir string, timeout time.Duration, stdin io.Reader, env []
 // builder, shared by lifecycleGitWith (and so by the publish push) and by
 // lifecycleGitRaw, so the destination collector reads git config exactly as
 // the push will.
-func newLifecycleGitCmd(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
-	extra, pre := lifecycleGitExtra(dir)
-	cmd := exec.CommandContext(ctx, "git", append(pre, args...)...)
+func newLifecycleGitCmd(ctx context.Context, dir string, extra, pre, env []string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", slices.Concat(pre, args)...)
 	cmd.Dir = dir
-	cmd.Env = SafeGitEnv(append(extra, env...)...)
+	cmd.Env = SafeGitEnv(slices.Concat(extra, env)...)
 	return cmd
 }
 
@@ -127,9 +153,11 @@ func newLifecycleGitCmd(ctx context.Context, dir string, env []string, args ...s
 // in. A failure is a *GitError whose Err is the *exec.ExitError (so a caller can
 // read an exit code); the partial stdout is still returned.
 func lifecycleGitRaw(dir string, timeout time.Duration, args ...string) ([]byte, error) {
+	extra, pre := lifecycleGitExtra(dir)
+	verdict := lookLifecycle(dir, extra, pre, nil, args)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := newLifecycleGitCmd(ctx, dir, nil, args...)
+	cmd := newLifecycleGitCmd(ctx, dir, extra, pre, nil, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := gitproc.Output(cmd)
@@ -138,7 +166,8 @@ func lifecycleGitRaw(dir string, timeout time.Duration, args ...string) ([]byte,
 			err = fmt.Errorf("timed out after %s: %w", timeout, ctx.Err())
 		}
 		msg := strings.TrimSpace(stderr.String())
-		return out, &GitError{Detail: gitDetailLine(msg), Err: err}
+		_, detail := verdict.Apply(msg, "", gitDetailLine(msg), true)
+		return out, &GitError{Detail: detail, Err: err}
 	}
 	return out, nil
 }
@@ -175,7 +204,7 @@ func lsRemoteHead(url string) (remoteHead, error) {
 	// repository, and a cwd inside one would lend it that repo's config.
 	out, err := lifecycleGit(os.TempDir(), lifecycleNetTimeout, "ls-remote", "--symref", "--", url, "HEAD")
 	if err != nil {
-		return remoteHead{}, withCredentialHint(fmt.Errorf("read %s: %w", url, err), lifecycleNetTimeout)
+		return remoteHead{}, withCredentialHint(fmt.Errorf("read %s: %w", RedactRemoteURL(url), err), lifecycleNetTimeout)
 	}
 	var h remoteHead
 	for line := range strings.SplitSeq(out, "\n") {
@@ -188,7 +217,7 @@ func lsRemoteHead(url string) (remoteHead, error) {
 		}
 	}
 	if h.Tip == "" || h.Branch == "" {
-		return remoteHead{}, fmt.Errorf("%s: %w: not a vault yet (its first push has not happened)", url, ErrRemoteHasNoHead)
+		return remoteHead{}, fmt.Errorf("%s: %w: not a vault yet (its first push has not happened)", RedactRemoteURL(url), ErrRemoteHasNoHead)
 	}
 	return h, nil
 }
@@ -236,7 +265,7 @@ func newRemoteSnapshot(url, branch string) (*remoteSnapshot, error) {
 	if _, err := lifecycleGit(s.Dir, lifecycleBulkTimeout, "fetch", "--filter=blob:none", "--no-tags", "--quiet",
 		url, "+refs/heads/"+branch+":"+snapshotRef); err != nil {
 		_ = s.Close()
-		return nil, withCredentialHint(fmt.Errorf("fetch %s %s: %w", url, branch, err), lifecycleBulkTimeout)
+		return nil, withCredentialHint(fmt.Errorf("fetch %s %s: %w", RedactRemoteURL(url), branch, err), lifecycleBulkTimeout)
 	}
 	tip, err := gitCmd(s.Dir, 10*time.Second, "rev-parse", "--verify", snapshotRef+"^{commit}")
 	if err != nil {
@@ -278,7 +307,7 @@ func (s *remoteSnapshot) readFile(commit, rel string) (content string, found boo
 	}
 	content, err = s.git(lifecycleBulkTimeout, "show", commit+":"+rel)
 	if err != nil {
-		return "", true, fmt.Errorf("read %s at %s from the snapshot of %s: %w", rel, shortSHA(commit), s.URL, err)
+		return "", true, fmt.Errorf("read %s at %s from the snapshot of %s: %w", rel, shortSHA(commit), RedactRemoteURL(s.URL), err)
 	}
 	return content, true, nil
 }
@@ -315,7 +344,7 @@ func (s *remoteSnapshot) fetchBlobs(commit string, paths []string) error {
 	if _, err := lifecycleGitWith(s.Dir, lifecycleBulkTimeout, strings.NewReader(strings.Join(ids, "\n")+"\n"), nil,
 		"-c", "fetch.negotiationAlgorithm=noop", "fetch", "--no-tags", "--no-write-fetch-head",
 		"--recurse-submodules=no", "--filter=blob:none", "--quiet", "--stdin", s.URL); err != nil {
-		return withCredentialHint(fmt.Errorf("fetch the %d file(s) under %s from %s: %w", len(ids), strings.Join(paths, ", "), s.URL, err), lifecycleBulkTimeout)
+		return withCredentialHint(fmt.Errorf("fetch the %d file(s) under %s from %s: %w", len(ids), strings.Join(paths, ", "), RedactRemoteURL(s.URL), err), lifecycleBulkTimeout)
 	}
 	return s.requireComplete(commit, paths)
 }
@@ -329,7 +358,7 @@ func (s *remoteSnapshot) requireComplete(commit string, paths []string) error {
 	}
 	if missing > 0 {
 		return fmt.Errorf("the snapshot of %s lacks %d object(s) under %s at %s: the remote did not send everything it was asked for",
-			s.URL, missing, strings.Join(paths, ", "), shortSHA(commit))
+			RedactRemoteURL(s.URL), missing, strings.Join(paths, ", "), shortSHA(commit))
 	}
 	return nil
 }
@@ -427,7 +456,7 @@ func (s *remoteSnapshot) checkoutFootprint(commit string, slugs []string) (strin
 	cmd.Dir = s.Dir
 	cmd.Env = SafeGitEnv(append(extra, "GIT_INDEX_FILE="+index, snapshotNoLazyFetch)...)
 	if out, err := gitproc.CombinedOutput(cmd); err != nil {
-		return "", fmt.Errorf("check out the footprint of %s: %s: %w", commit, strings.TrimSpace(string(out)), err)
+		return "", fmt.Errorf("check out the footprint of %s: %s: %w", commit, giterr.RedactText(strings.TrimSpace(string(out))), err)
 	}
 	return wt, nil
 }
@@ -501,7 +530,7 @@ func footprintHash(repo, commit, slug string) (hash string, contentFiles int, er
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
-			return "", 0, fmt.Errorf("list the footprint of %s at %s: %s: %w", slug, commit, strings.TrimSpace(string(ee.Stderr)), err)
+			return "", 0, fmt.Errorf("list the footprint of %s at %s: %s: %w", slug, commit, giterr.RedactText(strings.TrimSpace(string(ee.Stderr))), err)
 		}
 		return "", 0, fmt.Errorf("list the footprint of %s at %s: %w", slug, commit, err)
 	}

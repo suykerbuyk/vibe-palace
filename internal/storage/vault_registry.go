@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/suykerbuyk/vibe-palace/internal/departedpath"
+	"github.com/suykerbuyk/vibe-palace/internal/giterr"
 	"github.com/suykerbuyk/vibe-palace/internal/slug"
 	"github.com/suykerbuyk/vibe-palace/internal/surface"
 )
@@ -882,50 +883,11 @@ func registryIsAncestor(repo, anc, desc string) (isAnc, ok bool) {
 
 // --- redaction -----------------------------------------------------------
 
-// RedactRemoteURL returns a form of a git remote URL that is safe to print: any
-// userinfo other than the plain user "git" becomes "***", and a scheme URL's
-// query and fragment are dropped. The scp-style form is redacted by redactSCPURL.
+// RedactRemoteURL returns a form of a git remote URL that is safe to print. See
+// giterr.RedactRemoteURL, where it lives so that git's own text can be redacted
+// by the same rule.
 //
 // It is separate from redactURL on purpose: `vp vault clone` reads
 // redactURL(u) != u as "this URL carries credentials", which a query string
 // must not trip.
-func RedactRemoteURL(u string) string {
-	i := strings.Index(u, "://")
-	if i < 0 {
-		return redactSCPURL(u)
-	}
-	scheme, rest := u[:i+3], u[i+3:]
-	authEnd := len(rest)
-	if j := strings.Index(rest, "/"); j >= 0 {
-		authEnd = j
-	}
-	userinfo, hostAndPath := "", rest
-	if at := strings.LastIndex(rest[:authEnd], "@"); at >= 0 {
-		userinfo, hostAndPath = rest[:at], rest[at+1:]
-		if userinfo != "git" {
-			userinfo = "***"
-		}
-		userinfo += "@"
-	}
-	if k := strings.IndexAny(hostAndPath, "?#"); k >= 0 {
-		hostAndPath = hostAndPath[:k]
-	}
-	return scheme + userinfo + hostAndPath
-}
-
-// redactSCPURL redacts the scp-style form [userinfo@]host:path. redactURL reads
-// only the plain user@ shape (its "@ before the first colon" test is false for
-// user:password@host:path, so it returns that URL, password and all), so this
-// looks at the userinfo itself: everything up to the last '@' before the first
-// '/', where a userinfo cannot hold a slash. Only the plain user "git" is kept.
-func redactSCPURL(u string) string {
-	head := u
-	if j := strings.Index(u, "/"); j >= 0 {
-		head = u[:j]
-	}
-	at := strings.LastIndex(head, "@")
-	if at < 0 || u[:at] == "git" {
-		return u
-	}
-	return "***@" + u[at+1:]
-}
+func RedactRemoteURL(u string) string { return giterr.RedactRemoteURL(u) }

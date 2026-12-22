@@ -137,7 +137,7 @@ func CloneVault(ctx context.Context, req CloneRequest) (*CloneReport, error) {
 	}
 	if redactURL(req.URL) != req.URL {
 		return nil, fmt.Errorf("refusing to clone: %w: %s; use an ssh key or a credential helper instead",
-			ErrCloneCredentials, redactURL(req.URL))
+			ErrCloneCredentials, RedactRemoteURL(req.URL))
 	}
 	for i, s := range req.Bind {
 		if slices.Contains(req.Bind[:i], s) {
@@ -187,7 +187,7 @@ func CloneVault(ctx context.Context, req CloneRequest) (*CloneReport, error) {
 	head, err := lsRemoteHead(req.URL)
 	if err != nil {
 		if errors.Is(err, ErrRemoteHasNoHead) {
-			return nil, fmt.Errorf("refusing to clone: %w: %s has no HEAD (its first push has not happened)", ErrCloneNotAVault, req.URL)
+			return nil, fmt.Errorf("refusing to clone: %w: %s has no HEAD (its first push has not happened)", ErrCloneNotAVault, RedactRemoteURL(req.URL))
 		}
 		return nil, cloneUnreachable(req.URL, err)
 	}
@@ -436,11 +436,11 @@ func cloneTakenOver(path, runID string) string {
 func resumeClone(req CloneRequest, path string) (*CloneReport, error) {
 	refuseAs := func(sentinel error, why string) (*CloneReport, error) {
 		return nil, fmt.Errorf("refusing to clone: %w: %s is not an unfinished clone of %s (%w: %s); vp vault clone never adopts or overwrites another directory. Choose another path",
-			ErrInitPathExists, path, req.URL, sentinel, why)
+			ErrInitPathExists, path, RedactRemoteURL(req.URL), sentinel, why)
 	}
 	refuse := func(why string) (*CloneReport, error) {
 		return nil, fmt.Errorf("refusing to clone: %w: %s is not an unfinished clone of %s (%s); vp vault clone never adopts or overwrites another directory. Choose another path",
-			ErrInitPathExists, path, req.URL, why)
+			ErrInitPathExists, path, RedactRemoteURL(req.URL), why)
 	}
 	if state, _ := InspectVaultGit(path); state != VaultGitOK {
 		return refuse("it is not the top level of its own git repository")
@@ -454,7 +454,7 @@ func resumeClone(req CloneRequest, path string) (*CloneReport, error) {
 	}
 	target, _ := normaliseRemoteURL(req.URL)
 	if mn, _ := normaliseRemoteURL(marker.URL); mn != target {
-		return refuse(fmt.Sprintf("it is an unfinished clone of %s", redactURL(marker.URL)))
+		return refuse(fmt.Sprintf("it is an unfinished clone of %s", RedactRemoteURL(marker.URL)))
 	}
 	if err := initCheckParent(path); err != nil {
 		return nil, cloneWording(err)
@@ -478,7 +478,7 @@ func resumeClone(req CloneRequest, path string) (*CloneReport, error) {
 		want = []RecordedRemote{{Name: "origin", URL: req.URL}}
 	}
 	if !sameRemoteSpecs(marker.Remotes, want) {
-		return refuse(fmt.Sprintf("its marker names remotes %v, it records %v", marker.Remotes, remoteSpecs(want)))
+		return refuse(fmt.Sprintf("its marker names remotes %v, it records %v", redactSpecs(marker.Remotes), redactSpecs(remoteSpecs(want))))
 	}
 	names := strings.Fields(mustGit(path, "remote"))
 	if len(names) != len(want) {
@@ -490,7 +490,7 @@ func resumeClone(req CloneRequest, path string) (*CloneReport, error) {
 		gn, _ := normaliseRemoteURL(got)
 		wn, _ := normaliseRemoteURL(r.URL)
 		if got == "" || gn != wn {
-			return refuse(fmt.Sprintf("its remote %s is %q, its record says %q", r.Name, got, r.URL))
+			return refuse(fmt.Sprintf("its remote %s is %q, its record says %q", r.Name, RedactRemoteURL(got), RedactRemoteURL(r.URL)))
 		}
 		if wn == target {
 			self = i
@@ -509,38 +509,38 @@ func resumeClone(req CloneRequest, path string) (*CloneReport, error) {
 	}
 	live, err := liveTip(path, want[self].Name, branch)
 	if err != nil {
-		return refuseAs(ErrCloneUnreachable, fmt.Sprintf("%s cannot be read to confirm it: %v", redactURL(req.URL), err))
+		return refuseAs(ErrCloneUnreachable, fmt.Sprintf("%s cannot be read to confirm it: %v", RedactRemoteURL(req.URL), err))
 	}
 	if ok, err := tipContains(path, head, live); err != nil || !ok {
-		return refuse(fmt.Sprintf("its HEAD %s is not contained in %s's live %s tip %s", shortSHA(head), redactURL(req.URL), branch, shortSHA(live)))
+		return refuse(fmt.Sprintf("its HEAD %s is not contained in %s's live %s tip %s", shortSHA(head), RedactRemoteURL(req.URL), branch, shortSHA(live)))
 	}
 	// Bind against the vault as published now, never a stale HEAD: the vault
 	// may since have recorded a project's departure, which the bind must see.
 	var forwarded string
 	if head != live && req.DryRun {
-		forwarded = fmt.Sprintf("the real run first fast-forwards %s from %s to %s's live tip %s, and checks the bind against that", path, shortSHA(head), redactURL(req.URL), shortSHA(live))
+		forwarded = fmt.Sprintf("the real run first fast-forwards %s from %s to %s's live tip %s, and checks the bind against that", path, shortSHA(head), RedactRemoteURL(req.URL), shortSHA(live))
 	} else if head != live {
 		// A fast-forward merges incoming vault commits, so it runs the same
 		// departure guard as every pull; with HEAD behind the tip there is no
 		// local work for it to strand, so it refuses only on a broken state.
 		if _, err := lifecycleGit(path, lifecycleNetTimeout, "fetch", "--quiet", "--no-tags", want[self].Name); err != nil {
-			return refuseAs(ErrCloneUnreachable, fmt.Sprintf("fetch %s: %v", redactURL(req.URL), err))
+			return refuseAs(ErrCloneUnreachable, fmt.Sprintf("fetch %s: %v", RedactRemoteURL(req.URL), err))
 		}
 		if err := guardIncomingDepartures(path, want[self].Name, branch); err != nil {
 			return refuse(err.Error())
 		}
 		if _, err := gitCmd(path, 30*time.Second, "merge", "--ff-only", "--quiet", live); err != nil {
-			return refuse(fmt.Sprintf("its HEAD %s does not fast-forward to %s's live tip %s: %v", shortSHA(head), redactURL(req.URL), shortSHA(live), err))
+			return refuse(fmt.Sprintf("its HEAD %s does not fast-forward to %s's live tip %s: %v", shortSHA(head), RedactRemoteURL(req.URL), shortSHA(live), err))
 		}
 		// The fast-forward brought the remote's commits in; if they carried
 		// transcript archives, start the pending-archive ingester (ADR-014
 		// decision 7). head is the pre-merge sha, live the new tip. No-op when
 		// nothing archive-shaped changed.
 		spawnIngestForIncoming(path, head, live)
-		forwarded = fmt.Sprintf("fast-forwarded %s from %s to %s's live tip %s", path, shortSHA(head), redactURL(req.URL), shortSHA(live))
+		forwarded = fmt.Sprintf("fast-forwarded %s from %s to %s's live tip %s", path, shortSHA(head), RedactRemoteURL(req.URL), shortSHA(live))
 		head = live
 	}
-	remotes := []CloneRemote{{Name: want[self].Name, URL: redactURL(want[self].URL), State: "cloned"}}
+	remotes := []CloneRemote{{Name: want[self].Name, URL: RedactRemoteURL(want[self].URL), State: "cloned"}}
 	var warnings []string
 	for i, r := range want {
 		if i == self {
@@ -603,6 +603,16 @@ func sameRemoteSpecs(marked []string, want []RecordedRemote) bool {
 	slices.Sort(a)
 	slices.Sort(b)
 	return slices.Equal(a, b)
+}
+
+// redactSpecs is name=url specs with each URL redacted, for a message.
+func redactSpecs(specs []string) []string {
+	out := make([]string, len(specs))
+	for i, spec := range specs {
+		name, url, _ := strings.Cut(spec, "=")
+		out[i] = name + "=" + RedactRemoteURL(url)
+	}
+	return out
 }
 
 func mustGit(dir string, args ...string) string {
@@ -678,7 +688,7 @@ func (e *cloneWordedError) Unwrap() error { return e.err }
 func cloneUnreachable(rawURL string, err error) error {
 	return fmt.Errorf("refusing to clone: %w: %s: %s. If it needs an ssh key this shell does not offer, export "+
 		"GIT_SSH_COMMAND='ssh -i <key> -o IdentitiesOnly=yes -o IdentityAgent=none' and run it again",
-		ErrCloneUnreachable, rawURL, err.Error())
+		ErrCloneUnreachable, RedactRemoteURL(rawURL), err.Error())
 }
 
 // readRecordedRemotes reads the tracked .vibe-palace/remotes.toml; a vault
@@ -701,7 +711,7 @@ func readRecordedRemotes(root string) ([]RecordedRemote, error) {
 		// would land in this host's .git/config.
 		if redactURL(r.URL) != r.URL {
 			return nil, fmt.Errorf("refusing to clone: %w: %s records remote %q as %s; use an ssh key or a credential helper instead",
-				ErrCloneCredentials, remotesFile, r.Name, redactURL(r.URL))
+				ErrCloneCredentials, remotesFile, r.Name, RedactRemoteURL(r.URL))
 		}
 		out = append(out, RecordedRemote{Name: r.Name, URL: r.URL})
 	}
@@ -720,7 +730,7 @@ func readRecordedRemotes(root string) ([]RecordedRemote, error) {
 // behind warns. With nothing recorded, <url> is origin only.
 func wireCloneRemotes(scratch, rawURL, branch, tip string, recorded []RecordedRemote) ([]CloneRemote, []string, error) {
 	if len(recorded) == 0 {
-		return []CloneRemote{{Name: "origin", URL: redactURL(rawURL), State: "cloned"}}, nil, nil
+		return []CloneRemote{{Name: "origin", URL: RedactRemoteURL(rawURL), State: "cloned"}}, nil, nil
 	}
 	want, ok := normaliseRemoteURL(rawURL)
 	idx := -1
@@ -733,10 +743,10 @@ func wireCloneRemotes(scratch, rawURL, branch, tip string, recorded []RecordedRe
 	if idx < 0 {
 		var names []string
 		for _, r := range recorded {
-			names = append(names, r.Name+"="+redactURL(r.URL))
+			names = append(names, r.Name+"="+RedactRemoteURL(r.URL))
 		}
 		return nil, nil, fmt.Errorf("refusing to clone: %w: %s is none of %s (%s); clone from one of them",
-			ErrCloneRemoteUnknown, redactURL(rawURL), remotesFile, strings.Join(names, ", "))
+			ErrCloneRemoteUnknown, RedactRemoteURL(rawURL), remotesFile, strings.Join(names, ", "))
 	}
 	self := recorded[idx]
 	if self.Name != "origin" {
@@ -744,7 +754,7 @@ func wireCloneRemotes(scratch, rawURL, branch, tip string, recorded []RecordedRe
 			return nil, nil, fmt.Errorf("name the clone's remote %s: %w", self.Name, err)
 		}
 	}
-	out := []CloneRemote{{Name: self.Name, URL: redactURL(self.URL), State: "cloned"}}
+	out := []CloneRemote{{Name: self.Name, URL: RedactRemoteURL(self.URL), State: "cloned"}}
 	var warnings []string
 	for i, r := range recorded {
 		if i == idx {
@@ -771,14 +781,14 @@ func wireCloneRemotes(scratch, rawURL, branch, tip string, recorded []RecordedRe
 func checkCloneMirror(repo string, r RecordedRemote, branch, tip string) (CloneRemote, string, error) {
 	mtip, err := liveTip(repo, r.Name, branch)
 	if err != nil {
-		return CloneRemote{}, "", fmt.Errorf("%s (%s) cannot be read: %s", r.Name, redactURL(r.URL), err.Error())
+		return CloneRemote{}, "", fmt.Errorf("%s (%s) cannot be read: %s", r.Name, RedactRemoteURL(r.URL), err.Error())
 	}
 	if _, err := lifecycleGit(repo, lifecycleNetTimeout, "fetch", "--quiet", "--no-tags", r.Name); err != nil {
-		return CloneRemote{}, "", fmt.Errorf("fetch %s (%s): %s", r.Name, redactURL(r.URL), err.Error())
+		return CloneRemote{}, "", fmt.Errorf("fetch %s (%s): %s", r.Name, RedactRemoteURL(r.URL), err.Error())
 	}
 	switch {
 	case mtip == tip:
-		return CloneRemote{Name: r.Name, URL: redactURL(r.URL), State: "in sync"}, "", nil
+		return CloneRemote{Name: r.Name, URL: RedactRemoteURL(r.URL), State: "in sync"}, "", nil
 	case mtip == "":
 		return CloneRemote{}, "", fmt.Errorf("mirror %s has no %s", r.Name, branch)
 	}
@@ -787,7 +797,7 @@ func checkCloneMirror(repo string, r RecordedRemote, branch, tip string) (CloneR
 		return CloneRemote{}, "", fmt.Errorf("mirror %s is at %s, which is neither the cloned tip %s nor behind it; "+
 			"the vault's remotes have diverged, an operator matter", r.Name, shortSHA(mtip), shortSHA(tip))
 	}
-	return CloneRemote{Name: r.Name, URL: redactURL(r.URL), State: "behind"},
+	return CloneRemote{Name: r.Name, URL: RedactRemoteURL(r.URL), State: "behind"},
 		fmt.Sprintf("mirror %s is behind the cloned tip (%s is an ancestor of %s)", r.Name, shortSHA(mtip), shortSHA(tip)), nil
 }
 

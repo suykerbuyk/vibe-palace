@@ -764,7 +764,7 @@ func copyDestinationRefusals(vaultPath string, projects []string, from string) (
 	}
 	for _, u := range urls {
 		if n, ok := normaliseRemoteURL(u); ok && n == want {
-			refusals = append(refusals, fmt.Sprintf("--from %s is one of %s's own remotes: the source must be another vault", from, vaultPath))
+			refusals = append(refusals, fmt.Sprintf("--from %s is one of %s's own remotes: the source must be another vault", RedactRemoteURL(from), vaultPath))
 			break
 		}
 	}

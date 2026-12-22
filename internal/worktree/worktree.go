@@ -31,7 +31,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/suykerbuyk/vibe-palace/internal/gitcred"
 	"github.com/suykerbuyk/vibe-palace/internal/gitenv"
+	"github.com/suykerbuyk/vibe-palace/internal/giterr"
 	slugpkg "github.com/suykerbuyk/vibe-palace/internal/slug"
 )
 
@@ -53,17 +55,24 @@ const (
 // GIT_TERMINAL_PROMPT=0 and GIT_EDITOR=true so an operation can never hang on a
 // credential prompt or an interactive editor.
 var runGit = func(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	full := append([]string{"-C", dir}, args...)
+	verdict := gitcred.Look("", gitenv.SafeGitEnv("GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"), full)
+	cmd := exec.Command("git", full...)
 	cmd.Env = gitenv.SafeGitEnv("GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		msg := strings.TrimSpace(string(out))
+		// A failure can name a remote's URL (a lazy fetch), and both values
+		// are printed.
+		text := giterr.RedactText(string(out))
+		msg := giterr.RedactText(strings.TrimSpace(string(out)))
+		text, msg = verdict.Apply(string(out), text, msg, true)
 		if msg != "" {
-			return string(out), fmt.Errorf("git %s: %w: %s", args[0], err, msg)
+			return text, fmt.Errorf("git %s: %w: %s", args[0], err, msg)
 		}
-		return string(out), fmt.Errorf("git %s: %w", args[0], err)
+		return text, fmt.Errorf("git %s: %w", args[0], err)
 	}
-	return string(out), nil
+	shown, _ := verdict.Apply(string(out), string(out), "", false)
+	return shown, nil
 }
 
 // Manager runs worktree operations against a single project repository root.

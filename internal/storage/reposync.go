@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/suykerbuyk/vibe-palace/internal/gitcred"
 )
 
 // RepoFreshness is CheckRepoFreshness's wire shape: how repoPath's current
@@ -114,7 +116,7 @@ func CheckRepoFreshness(repoPath, remote, branch string, fetch bool, subjectLimi
 
 	rf := RepoFreshness{Branch: branch}
 	if remote == "" && upstream != "" {
-		rf.UpstreamRemote = upstream
+		rf.UpstreamRemote = gitcred.Display(upstream) // the config may hold a URL
 	}
 
 	for _, r := range candidates {
@@ -136,7 +138,7 @@ func CheckRepoFreshness(repoPath, remote, branch string, fetch bool, subjectLimi
 			continue
 		}
 		rfr := RemoteFreshness{
-			Remote:      st.Remote,
+			Remote:      gitcred.Display(st.Remote),
 			Ahead:       st.Ahead,
 			AheadKnown:  st.AheadKnown,
 			Behind:      st.Behind,

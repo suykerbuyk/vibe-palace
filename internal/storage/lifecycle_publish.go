@@ -27,6 +27,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/suykerbuyk/vibe-palace/internal/giterr"
 	"github.com/suykerbuyk/vibe-palace/internal/vaultlock"
 )
 
@@ -600,14 +601,19 @@ type DestinationControlError struct {
 }
 
 func (e *DestinationControlError) Error() string {
-	who := "git config " + e.Key
+	// A url.<base>.insteadOf key holds a URL.
+	key, note := giterr.RedactText(e.Key), ""
+	if key != e.Key {
+		note = " (the key is shown redacted: find it with `git config --get-regexp '^url\\.'`)"
+	}
+	who := "git config " + key
 	if e.Remote != "" {
-		who = "remote " + e.Remote + ": " + e.Key
+		who = "remote " + e.Remote + ": " + key
 	}
 	return fmt.Sprintf("%s holds a control character (value %s): a destination containing a literal newline, carriage return, NUL, tab "+
 		"or any other control byte cannot be bound by the digest, so nothing is written (this checks the literal bytes only; a percent escape is not decoded). Fix the git configuration "+
 		"(`git config --unset %s`, then set a clean value). Every url.*.insteadOf and pushInsteadOf rule is checked, "+
-		"including one that does not apply to this remote", who, e.Value, e.Key)
+		"including one that does not apply to this remote%s", who, e.Value, key, note)
 }
 
 // hasControlByte reports whether v holds a C0 control byte (below 0x20) or DEL.
@@ -703,7 +709,7 @@ func remoteDestination(root, r string) (RemoteDestination, error) {
 	for _, rec := range recs {
 		key, val, ok := strings.Cut(rec, "\n")
 		if !ok {
-			return d, fmt.Errorf("remote %s: malformed rewrite rule record %q", r, rec)
+			return d, fmt.Errorf("remote %s: malformed rewrite rule record %q", r, giterr.RedactText(rec))
 		}
 		if hasControlByte(key) || hasControlByte(val) {
 			return d, controlRefusal("", key, val)

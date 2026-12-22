@@ -232,11 +232,11 @@ type destination struct {
 func fetchDestination(url string) (*destination, error) {
 	h, err := lsRemoteHead(url)
 	if err != nil {
-		return nil, fmt.Errorf("refusing: cannot read the destination %s: %w", url, err)
+		return nil, fmt.Errorf("refusing: cannot read the destination %s: %w", RedactRemoteURL(url), err)
 	}
 	snap, err := newRemoteSnapshot(url, h.Branch)
 	if err != nil {
-		return nil, fmt.Errorf("refusing: cannot fetch the destination %s: %w", url, err)
+		return nil, fmt.Errorf("refusing: cannot fetch the destination %s: %w", RedactRemoteURL(url), err)
 	}
 	return &destination{URL: url, snap: snap}, nil
 }
@@ -448,7 +448,7 @@ func refuseSelfDestination(root, url string) error {
 	}
 	for _, u := range urls {
 		if n, ok := normaliseRemoteURL(u); ok && n == want {
-			return fmt.Errorf("refusing: --moved-to %s is a remote of this vault itself, not another vault", url)
+			return fmt.Errorf("refusing: --moved-to %s is a remote of this vault itself, not another vault", RedactRemoteURL(url))
 		}
 	}
 	return nil
@@ -644,11 +644,11 @@ func findVerifiedCopy(root string, dest *destination, p, fHead string) (string, 
 	}
 	if len(candidates) == 0 {
 		return "", fmt.Errorf("refusing: no commit on %s carries a %s: %s trailer whose %s is a remote of this vault; copy the project there first",
-			dest.URL, trailerCopyProject, p, trailerCopySource)
+			RedactRemoteURL(dest.URL), trailerCopyProject, p, trailerCopySource)
 	}
 	return "", fmt.Errorf("refusing: no copy of %q on %s matches this vault: F(this vault's HEAD)=%s, F(destination tip)=%s; candidates: %s. "+
 		"Either %q changed here after the copy, or the copy was changed or partly reverted there",
-		p, dest.URL, fHead, fTip, strings.Join(mismatch, "; "), p)
+		p, RedactRemoteURL(dest.URL), fHead, fTip, strings.Join(mismatch, "; "), p)
 }
 
 // destinationGeneration is the generation of the destination tip's own record

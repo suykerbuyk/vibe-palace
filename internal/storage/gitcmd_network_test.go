@@ -97,7 +97,7 @@ func TestGitCmdNetworkKeepsTheOperatorsSSHCommand(t *testing.T) {
 // the call waits for the stub child's 30 s.
 func TestGitCmdNetworkDeadlineEndsTheGroup(t *testing.T) {
 	vault := t.TempDir()
-	pidfile := gitproctest.Stall(t, "config", "")
+	pidfile := gitproctest.Stall(t, "config rev-parse", "") // rev-parse: the credential lookup
 	start := time.Now()
 	_, err := gitCmd(vault, 500*time.Millisecond, "fetch", "origin")
 	if el := time.Since(start); el > 5*time.Second {

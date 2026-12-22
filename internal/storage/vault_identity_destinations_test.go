@@ -255,8 +255,9 @@ func TestLifecycleGitRaw_DoesNotTrim(t *testing.T) {
 func TestLifecycleGitRaw_ParityWithThePushCommand(t *testing.T) {
 	v := identityVault(t, "origin")
 	t.Setenv("GIT_SSH_COMMAND", "ssh -i /nonexistent")
-	raw := newLifecycleGitCmd(context.Background(), v.Dir, nil, "config", "-z", "--get-all", "remote.origin.url")
-	push := newLifecycleGitCmd(context.Background(), v.Dir, nil, "push", "--quiet", "origin", "abc:refs/heads/main")
+	extra, pre := lifecycleGitExtra(v.Dir)
+	raw := newLifecycleGitCmd(context.Background(), v.Dir, extra, pre, nil, "config", "-z", "--get-all", "remote.origin.url")
+	push := newLifecycleGitCmd(context.Background(), v.Dir, extra, pre, nil, "push", "--quiet", "origin", "abc:refs/heads/main")
 	if !slices.Equal(raw.Env, push.Env) {
 		t.Errorf("env differs:\n raw  %v\n push %v", raw.Env, push.Env)
 	}
@@ -268,7 +269,6 @@ func TestLifecycleGitRaw_ParityWithThePushCommand(t *testing.T) {
 		t.Errorf("dir differs: %s vs %s", raw.Dir, push.Dir)
 	}
 	// The default publish push is the lifecycleGit path (the same builder).
-	extra, pre := lifecycleGitExtra(v.Dir)
 	if len(extra) == 0 {
 		t.Error("lifecycleGitExtra returned no environment")
 	}

@@ -28,6 +28,13 @@
 // the call site the report actually came from kept emitting the bare exit
 // code. A second copy of the helper in wrapstate would have left the same
 // split available to the next runner; one leaf package both call does not.
+//
+// # URL credentials
+//
+// git repeats remote URLs in its messages, and a URL can carry a password or a
+// token. A new git runner builds its error detail with DetailLine, which
+// redacts, and passes any other git output it prints or returns from a failed
+// or network command through RedactText.
 package giterr
 
 import (
@@ -64,8 +71,13 @@ func (e *GitError) Unwrap() error { return e.Err }
 // DetailLine picks the single most diagnostic line out of git's output. git
 // marks its own failures with "fatal:" or "error:", so prefer the first such
 // line; absent one, the first non-empty line. Returns "" for empty output,
-// which makes GitError render exactly as the bare error did.
+// which makes GitError render exactly as the bare error did. The line is picked
+// from the raw output and then redacted (RedactText).
 func DetailLine(out string) string {
+	return RedactText(pickLine(out))
+}
+
+func pickLine(out string) string {
 	if out == "" {
 		return ""
 	}

@@ -29,6 +29,12 @@ type cloneFixture struct {
 
 func newCloneFixture(t *testing.T) *cloneFixture {
 	t.Helper()
+	return newCloneFixtureAt(t, initBareRemote)
+}
+
+// newCloneFixtureAt is newCloneFixture with the bare remotes bare makes.
+func newCloneFixtureAt(t *testing.T, bare func(*testing.T) string) *cloneFixture {
+	t.Helper()
 	f := &cloneFixture{home: rebindEnv(t)}
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
@@ -39,7 +45,7 @@ func newCloneFixture(t *testing.T) *cloneFixture {
 	}
 	f.cfg = cfg
 	rebindWrite(t, cfg, "vault_path = \""+f.global+"\"\n")
-	f.origin, f.mirror = initBareRemote(t), initBareRemote(t)
+	f.origin, f.mirror = bare(t), bare(t)
 	f.B = filepath.Join(t.TempDir(), "b")
 	rebindVault(t, f.B, "qa", "orch")
 	rebindWrite(t, filepath.Join(f.B, filepath.FromSlash(remotesFile)),

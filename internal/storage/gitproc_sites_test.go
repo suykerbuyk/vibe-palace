@@ -36,9 +36,9 @@ func TestDeadlineBearingGitSitesRunThroughGitproc(t *testing.T) {
 	}{
 		{"lifecycleGitWith", "config", func() { _, _ = lifecycleGit(vault, time.Hour, "status") }},
 		{"gitCmdEnv", "config", func() { _, _ = gitCmd(vault, time.Hour, "status") }},
-		{"gitCmdEnv/network", "config", func() { _, _ = gitCmd(vault, time.Hour, "fetch", "origin") }},
+		{"gitCmdEnv/network", "config rev-parse", func() { _, _ = gitCmd(vault, time.Hour, "fetch", "origin") }},
 		{"gitCmdStdinEnv", "config", func() { _, _, _ = gitCmdStdin(vault, time.Hour, "", "status") }},
-		{"gitCmdStdinEnv/network", "config", func() { _, _, _ = gitCmdStdinEnv(vault, time.Hour, "", nil, "push", "origin") }},
+		{"gitCmdStdinEnv/network", "config rev-parse", func() { _, _, _ = gitCmdStdinEnv(vault, time.Hour, "", nil, "push", "origin") }},
 		{"lifecycleGitRaw", "config", func() { _, _ = lifecycleGitRaw(vault, time.Hour, "status") }},
 		{"footprintHash", "", func() { _, _, _ = footprintHash(vault, "HEAD", "proj") }},
 		{"scanPorcelain", "", func() { _, _ = scanPorcelain(vault, time.Hour) }},
@@ -56,7 +56,8 @@ func TestDeadlineBearingGitSitesRunThroughGitproc(t *testing.T) {
 	}
 	for _, r := range rows {
 		t.Run(r.name, func(t *testing.T) {
-			// `config` (the core.sshCommand lookup) and, for checkoutFootprint,
+			// `config` (the core.sshCommand lookup), `rev-parse` on a network row
+			// (the credential lookup) and, for checkoutFootprint,
 			// `ls-tree` answer at once, so the row stalls in the site's own call.
 			pidfile := gitproctest.Stall(t, r.pass, "Projects/proj")
 			gitproctest.Row(t, pidfile, r.call)
@@ -73,7 +74,7 @@ func TestDeadlineBearingGitSitesRunThroughGitproc(t *testing.T) {
 // the second Acquire waits for the child.
 func TestLifecycleDeadlineReleasesTheVaultLock(t *testing.T) {
 	vault := t.TempDir()
-	gitproctest.Stall(t, "config", "")
+	gitproctest.Stall(t, "config rev-parse", "") // rev-parse: the credential lookup
 	held := make(chan struct{})
 	ended := make(chan error, 1)
 	go func() {

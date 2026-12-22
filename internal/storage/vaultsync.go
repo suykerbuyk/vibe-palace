@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/suykerbuyk/vibe-palace/internal/gitcred"
 	"github.com/suykerbuyk/vibe-palace/internal/gitenv"
 	"github.com/suykerbuyk/vibe-palace/internal/giterr"
 	"github.com/suykerbuyk/vibe-palace/internal/gitproc"
@@ -1590,18 +1591,21 @@ func gitCmdStdin(dir string, timeout time.Duration, stdin string, args ...string
 // gitCmdStdinEnv is gitCmdStdin with extraEnv appended after SafeGitEnv's own
 // settings, so it wins (gitenv.GlobPathspecs, for check-ignore).
 func gitCmdStdinEnv(dir string, timeout time.Duration, stdin string, extraEnv []string, args ...string) (string, int, error) {
+	pre, netEnv := gitNetworkEnv(dir, args)
+	base := append(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, netEnv...), extraEnv...)
+	verdict := gitcred.Look(dir, SafeGitEnv(base...), append(pre, args...))
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	pre, netEnv := gitNetworkEnv(dir, args)
 	cmd := exec.CommandContext(ctx, "git", append(pre, args...)...)
 	cmd.Dir = dir
-	cmd.Env = SafeGitEnv(append(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, netEnv...), extraEnv...)...)
+	cmd.Env = SafeGitEnv(base...)
 	cmd.Stdin = strings.NewReader(stdin)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := gitproc.Output(cmd)
 	if err == nil {
-		return string(out), 0, nil
+		shown, _ := verdict.Apply(string(out), string(out), "", false)
+		return shown, 0, nil
 	}
 	code := -1
 	var exitErr *exec.ExitError
@@ -1609,9 +1613,13 @@ func gitCmdStdinEnv(dir string, timeout time.Duration, stdin string, extraEnv []
 		code = exitErr.ExitCode()
 	}
 	if ctx.Err() != nil {
-		return string(out), code, &GitError{Err: fmt.Errorf("timed out after %s: %w: %w", timeout, ctx.Err(), err)}
+		shown, _ := verdict.Apply(string(out), string(out), "", true)
+		return shown, code, &GitError{Err: fmt.Errorf("timed out after %s: %w: %w", timeout, ctx.Err(), err)}
 	}
-	return string(out), code, &GitError{Detail: gitDetailLine(strings.TrimSpace(stderr.String())), Err: err}
+	shown, _ := verdict.Apply(string(out), string(out), "", true)
+	said := strings.TrimSpace(stderr.String())
+	_, detail := verdict.Apply(said, "", gitDetailLine(said), true)
+	return shown, code, &GitError{Detail: detail, Err: err}
 }
 
 // chunkPaths splits paths into groups whose combined argv-path bytes stay under
@@ -2331,10 +2339,12 @@ func gitCmd(dir string, timeout time.Duration, args ...string) (string, error) {
 // gitCmdEnv is gitCmd with extraEnv appended after its own environment, so an
 // entry there overrides SafeGitEnv's defaults for this one command.
 func gitCmdEnv(dir string, timeout time.Duration, extraEnv []string, args ...string) (string, error) {
+	pre, netEnv := gitNetworkEnv(dir, args)
+	base := append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, netEnv...)
+	// Before the command's deadline starts: the lookup has its own.
+	verdict := gitcred.Look(dir, append(SafeGitEnv(base...), extraEnv...), append(pre, args...))
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-
-	pre, netEnv := gitNetworkEnv(dir, args)
 	cmd := exec.CommandContext(ctx, "git", append(pre, args...)...)
 	cmd.Dir = dir
 	// Prevent interactive prompts. GIT_EDITOR=true short-circuits any editor
@@ -2346,10 +2356,25 @@ func gitCmdEnv(dir string, timeout time.Duration, extraEnv []string, args ...str
 	// GIT_WORK_TREE (spawned from a git hook, or a shell exporting them) would
 	// otherwise have every vault git command answer for that other repository
 	// instead of dir.
-	cmd.Env = append(SafeGitEnv(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, netEnv...)...), extraEnv...)
+	cmd.Env = append(SafeGitEnv(base...), extraEnv...)
 
 	out, err := gitproc.CombinedOutput(cmd)
 	trimmed := strings.TrimSpace(string(out))
+	// The error detail is picked from git's own text (DetailLine redacts it).
+	// What is RETURNED is redacted for a failure and for every network
+	// subcommand, whose output names the remote's URL and is printed even on
+	// success. Code that reads a URL out of git's output (`remote get-url`,
+	// `config --get-regexp`) is neither, so it gets the raw value; code that
+	// parses `ls-remote` reads only sha and ref fields, which redaction cannot
+	// alter. Never parse a URL out of network output.
+	detail := ""
+	if err != nil {
+		detail = gitDetailLine(trimmed)
+	}
+	if err != nil || gitenv.IsNetworkSubcommand(args) {
+		trimmed = giterr.RedactText(trimmed)
+	}
+	trimmed, detail = verdict.Apply(strings.TrimSpace(string(out)), trimmed, detail, err != nil)
 	if err != nil {
 		// A deadline, said as one. exec reports the kill as "signal: killed",
 		// and the detail line would be whatever git happened to have printed
@@ -2369,7 +2394,7 @@ func gitCmdEnv(dir string, timeout time.Duration, extraEnv []string, args ...str
 		// gains the diagnosis without being rewritten, and every future one is
 		// born with it. Patching the human-facing call sites individually would
 		// have left the next one to rot.
-		return trimmed, &GitError{Detail: gitDetailLine(trimmed), Err: err}
+		return trimmed, &GitError{Detail: detail, Err: err}
 	}
 	return trimmed, nil
 }
