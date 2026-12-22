@@ -24,6 +24,7 @@ import (
 
 	"github.com/suykerbuyk/vibe-palace/internal/gitenv"
 	"github.com/suykerbuyk/vibe-palace/internal/giterr"
+	"github.com/suykerbuyk/vibe-palace/internal/gitproc"
 	"github.com/suykerbuyk/vibe-palace/internal/surface"
 	"github.com/suykerbuyk/vibe-palace/internal/vaultfs"
 	"github.com/suykerbuyk/vibe-palace/internal/vaultlock"
@@ -1591,13 +1592,14 @@ func gitCmdStdin(dir string, timeout time.Duration, stdin string, args ...string
 func gitCmdStdinEnv(dir string, timeout time.Duration, stdin string, extraEnv []string, args ...string) (string, int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
+	pre, netEnv := gitNetworkEnv(dir, args)
+	cmd := exec.CommandContext(ctx, "git", append(pre, args...)...)
 	cmd.Dir = dir
-	cmd.Env = SafeGitEnv(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, extraEnv...)...)
+	cmd.Env = SafeGitEnv(append(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, netEnv...), extraEnv...)...)
 	cmd.Stdin = strings.NewReader(stdin)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := gitproc.Output(cmd)
 	if err == nil {
 		return string(out), 0, nil
 	}
@@ -2304,6 +2306,22 @@ func checkIdentity(vaultPath string) error {
 	return nil
 }
 
+// gitNetworkEnv is what a gitCmd-family call adds when its git subcommand talks
+// to a remote (fetch, push, pull, clone, ls-remote): ssh BatchMode and
+// keepalives composed onto the operator's own ssh command, so a dead or
+// prompting ssh fails at once instead of hanging to the deadline. gitproc puts
+// git in its own process group, which cannot read the terminal, so a passphrase
+// prompt could only hang; BatchMode makes it a clean failure. Any other
+// subcommand gets nothing. It returns the leading `-c` arguments and the
+// environment to add.
+func gitNetworkEnv(dir string, args []string) (pre []string, env []string) {
+	if !gitenv.IsNetworkSubcommand(args) {
+		return nil, nil
+	}
+	extra, pre := lifecycleGitExtra(dir)
+	return pre, extra
+}
+
 // gitCmd runs a git command in the vault directory with a timeout. Output is
 // whitespace-trimmed — convenient for SHA / branch-name parsing.
 func gitCmd(dir string, timeout time.Duration, args ...string) (string, error) {
@@ -2316,7 +2334,8 @@ func gitCmdEnv(dir string, timeout time.Duration, extraEnv []string, args ...str
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, "git", args...)
+	pre, netEnv := gitNetworkEnv(dir, args)
+	cmd := exec.CommandContext(ctx, "git", append(pre, args...)...)
 	cmd.Dir = dir
 	// Prevent interactive prompts. GIT_EDITOR=true short-circuits any editor
 	// invocation (e.g. the reconcile's merge composing its commit message) so
@@ -2327,9 +2346,9 @@ func gitCmdEnv(dir string, timeout time.Duration, extraEnv []string, args ...str
 	// GIT_WORK_TREE (spawned from a git hook, or a shell exporting them) would
 	// otherwise have every vault git command answer for that other repository
 	// instead of dir.
-	cmd.Env = append(SafeGitEnv("GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"), extraEnv...)
+	cmd.Env = append(SafeGitEnv(append([]string{"GIT_TERMINAL_PROMPT=0", "GIT_EDITOR=true"}, netEnv...)...), extraEnv...)
 
-	out, err := cmd.CombinedOutput()
+	out, err := gitproc.CombinedOutput(cmd)
 	trimmed := strings.TrimSpace(string(out))
 	if err != nil {
 		// A deadline, said as one. exec reports the kill as "signal: killed",
@@ -2337,13 +2356,9 @@ func gitCmdEnv(dir string, timeout time.Duration, extraEnv []string, args ...str
 		// before it died (the first file of a long listing, say), which reads
 		// as if that line were the fault. Both causes stay in the chain: the
 		// deadline for errors.Is, the exec error for callers that inspect it.
-		// This names the limit; it does not make the call return at it. The
-		// kill reaches git only, so a child that holds the output pipe (ssh, a
-		// lazy fetch) is waited for. gitCmdEnv does not yet run through
-		// internal/gitproc, which would end the whole process group at the
-		// deadline: it waits for the operator's decision on BatchMode for the
-		// gitCmd network calls (a named, temporary entry in the sourceaudit
-		// baseline).
+		// The call runs through internal/gitproc, so the deadline ends git's
+		// whole process group (a child ssh or lazy fetch included) and the call
+		// returns at the limit.
 		if ctx.Err() != nil {
 			return trimmed, &GitError{Err: fmt.Errorf("timed out after %s: %w: %w", timeout, ctx.Err(), err)}
 		}

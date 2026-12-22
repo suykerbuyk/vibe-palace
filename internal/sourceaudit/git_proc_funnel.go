@@ -52,10 +52,7 @@ var gitProcRunners = map[string]bool{"Output": true, "CombinedOutput": true, "Ru
 //     is reported rather than followed.
 //   - exec.Command without a context has no deadline to honour and is not
 //     seen here.
-//   - Findings are keyed by FUNCTION. gitCmdEnv and gitCmdStdinEnv are
-//     baselined as a TEMPORARY entry: they wait for the operator's decision on
-//     BatchMode for the gitCmd network calls, which decides whether they join
-//     the group kill (see the task's plan revision).
+//   - Findings are keyed by FUNCTION.
 func gitProcFunnel(files []file, tree *typedTree) []Finding {
 	type site struct {
 		key     string

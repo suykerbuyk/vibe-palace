@@ -107,3 +107,18 @@ func Row(t *testing.T, pidfile string, call func()) {
 		t.Fatalf("the stub's child (pid %d) survived", pid)
 	}
 }
+
+// NoSurvivor asserts that the stub's child (the pid Stall's stub wrote) is gone
+// within two seconds. It fails if the stub never started a child.
+func NoSurvivor(t *testing.T, pidfile string) {
+	t.Helper()
+	pid := readPid(pidfile)
+	if pid == 0 {
+		t.Fatal("the stub's child never started: the call did not run git")
+	}
+	for end := time.Now().Add(2 * time.Second); alive(pid) && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	}
+	if alive(pid) {
+		t.Fatalf("the stub's child (pid %d) survived the call's deadline", pid)
+	}
+}

@@ -21,9 +21,9 @@ import (
 // against a stub git that stalls with a TERM-ignoring child holding the pipe.
 // Each row interrupts the running command (KillLive) and asserts the call
 // returns at once and nothing survives. A site reverted to a bare cmd.Output()
-// is never registered, so its row fails. gitCmdEnv and gitCmdStdinEnv are NOT
-// rows: they are a named temporary baseline entry in internal/sourceaudit,
-// waiting for the operator's BatchMode decision.
+// is never registered, so its row fails. gitCmdEnv and gitCmdStdinEnv are rows
+// too (a plain and a network subcommand each); their BatchMode composition is
+// pinned in gitcmd_network_test.go.
 func TestDeadlineBearingGitSitesRunThroughGitproc(t *testing.T) {
 	vault := t.TempDir()
 	if err := os.Mkdir(filepath.Join(vault, ".git"), 0o755); err != nil {
@@ -35,6 +35,10 @@ func TestDeadlineBearingGitSitesRunThroughGitproc(t *testing.T) {
 		call func()
 	}{
 		{"lifecycleGitWith", "config", func() { _, _ = lifecycleGit(vault, time.Hour, "status") }},
+		{"gitCmdEnv", "config", func() { _, _ = gitCmd(vault, time.Hour, "status") }},
+		{"gitCmdEnv/network", "config", func() { _, _ = gitCmd(vault, time.Hour, "fetch", "origin") }},
+		{"gitCmdStdinEnv", "config", func() { _, _, _ = gitCmdStdin(vault, time.Hour, "", "status") }},
+		{"gitCmdStdinEnv/network", "config", func() { _, _, _ = gitCmdStdinEnv(vault, time.Hour, "", nil, "push", "origin") }},
 		{"lifecycleGitRaw", "config", func() { _, _ = lifecycleGitRaw(vault, time.Hour, "status") }},
 		{"footprintHash", "", func() { _, _, _ = footprintHash(vault, "HEAD", "proj") }},
 		{"scanPorcelain", "", func() { _, _ = scanPorcelain(vault, time.Hour) }},

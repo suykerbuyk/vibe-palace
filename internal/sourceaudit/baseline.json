@@ -149,14 +149,6 @@
       "reason": "SPAWNED-PROCESS-MEDIATED — derived FALSE, and structurally unable to be otherwise: the handler itself performs only a read-only filepath.Glob and, when the queue is non-empty, calls detachlaunch.LaunchFunc to exec a DETACHED `vp drain summaries` child process. That child is a separate OS process, not a Go call, so no static call-graph analysis of this binary can see what it does — including that a future real summarize.Summarizer implementation will write to the vault from inside it. This is the same shape as the git-mediated divergences (the git channel is exempt from the write funnel by verb; the ruling is recorded on internal/sourceaudit/derived_gate.go's file comment): the real mutation happens through a channel invisible to per-function reachability. DECLARED WINS: launching a background writer against this project's vault is exactly the kind of side-effecting action a stale binary must be prevented from doing, so it stays gated even though the parent process itself writes nothing. Fix direction: none expected — a spawned subprocess is structurally opaque to this analysis, permanently, the same way git is."
     },
     {
-      "id": "git-exec-no-process-group storage.gitCmdEnv",
-      "reason": "TEMPORARY: waits for the operator's decision on BatchMode for the gitCmd network calls (task lifecycle-git-deadlines-kill-only-git-a-stalled-child-outlives, plan revision, operator decision). Joining the group kill puts git in a background process group, where a tty read stops on SIGTTIN, so the same change must decide whether these calls get BatchMode. Remove this entry when the decision lands and the site runs through gitproc."
-    },
-    {
-      "id": "git-exec-no-process-group storage.gitCmdStdinEnv",
-      "reason": "TEMPORARY: same pending operator decision as storage.gitCmdEnv (BatchMode on the gitCmd network calls); it shares gitCmdEnv's callers' environment. Remove this entry when the decision lands and the site runs through gitproc."
-    },
-    {
       "id": "ungated-vault-writer main.cmdCheck",
       "reason": "FALSE POSITIVE via closure attribution, and separately a considered exemption. The reported path is main.cmdCheck -> main.runCheck -> main.binaryInfo -> main.registeredToolCount -> tools.RegisterAll -> a tool constructor's handler closure -> atomicfile.Write: `vp check` COUNTS registered tools, it does not invoke them. The only vault write `vp check` performs is the transient, self-deleting .vp-fs-probe-* that CheckVaultFilesystem creates to test whether the filesystem accepts ':' in a filename — internal/check/vaultfs.go records the matching decision that the MCP-side vp_check stays Mutating:false for it. Gating a diagnostic against a newer vault would remove the tool an operator reaches for precisely when the surface mismatch is what they are diagnosing. Accepted."
     },
@@ -223,6 +215,10 @@
     {
       "id": "uninvoked gitexclude.EnsureLines",
       "reason": "CALLER LANDS WITH THE NEXT UNIT, owned by task vp-init-treats-tracked-agent-files-as-host-local (plan: Plan revision 2026-12-21, unit U2). U0 factors the shared info/exclude lock into internal/gitexclude and ships the generic one-lock EnsureLines primitive with its tests; its production caller, storage's project-ignore reconcile (init and upgrade), is deliberately NOT written yet because it changes what vp init does to a tracked .gitignore and waits on the operator's decisions D1-D4. Not dead: Tx (Open/Lines/Append/Effective/Commit/Rollback) is already in production use through worktree.EnsureVPIgnored. Delete this entry when U2 calls EnsureLines."
+    },
+    {
+      "id": "uninvoked gitproctest.NoSurvivor",
+      "reason": "TEST SUPPORT: internal/gitproc/gitproctest is imported only from _test files (the per-site tests in internal/storage, project, departure and wrapstate), so non-test code never calls it. Added by task lifecycle-git-deadlines-kill-only-git-a-stalled-child-outlives."
     },
     {
       "id": "uninvoked gitproctest.Row",
