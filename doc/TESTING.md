@@ -1,15 +1,18 @@
 # Testing Strategy
 
-**Last updated:** 2026-09-28
+**Last updated:** 2026-12-22
 
 This document describes the testing strategy for vibe-palace, including
 the unit test infrastructure, the integration test architecture, and the
 ONNX model caching system that makes real-embedding tests practical.
 
-As of v8.2.0 the suite runs **~5309 tests** across 59 packages, including
-**153 integration tests** (the ONNX/cross-layer tests `make integration`
-discovers via the `TestIntegration*` prefix). These counts are approximate
-and advisory: they tally `func Test…` declarations — not the table-driven
+As of v12.2.3 the suite runs **~7700 tests** across 71 packages, including
+**150 integration tests** (the ONNX/cross-layer tests `make integration`
+discovers via the `TestIntegration*` prefix). Derive the counts, do not trust
+the prose: `grep -rh "^func Test" --include='*_test.go' internal cmd | wc -l`,
+`grep -rh "^func TestIntegration" --include='*_test.go' internal cmd | wc -l`
+and `go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./... | grep -c .`.
+These counts are approximate and advisory: they tally `func Test…` declarations — not the table-driven
 subtests each may fan out into — and they drift as the suite grows. Derive
 fresh numbers with
 `grep -rh "^func Test" --include='*_test.go' internal cmd | wc -l` (total),
@@ -29,7 +32,7 @@ between speed and fidelity.
 
 **Command:** `make test`
 **Runs:** the `build`, `fmt-check` and `vet` prerequisites, then
-`go test -race -short -cover ./...`, then `make live-canary` (see
+`go test -race -short -cover -timeout 20m ./...`, then `make live-canary` (see
 *Live-vault canaries*)
 **Duration:** not seconds; the larger packages (`internal/storage`,
 `cmd/vp`, `internal/integration`) dominate, and `-race` slows them further
@@ -52,7 +55,7 @@ tests of the type-checked derived-gate rule in `internal/sourceaudit` call
 `skipUnlessFullSuite` (`internal/sourceaudit/derived_gate_test.go`) and skip
 under `-short`, so `make test` does **not** run the rule. `make source-audit`
 (the whole package, no `-short`, no `-race`) runs it, and so do the CI
-`source-audit` and `ubuntu26-canary` jobs that invoke it. The manual
+`source-audit` job that invokes it. The manual
 `make test-full` and `make cover-full` pass no `-short`, so they run it too.
 See *Source Audit*.
 
@@ -76,11 +79,10 @@ All integration test function names start with `TestIntegration` so
 the real ONNX constructor (`embedder.NewONNX(`), with neither `-short` nor
 `-race`. The package list is **derived** by a grep in the Makefile
 (`MODEL_TEST_PKGS`), never hand-listed, and an empty derivation fails the
-target closed. Today it yields `internal/capture`, `internal/check`,
-`internal/embedder` and `internal/search`: `TestCheckEmbedder`, the `TestONNX*`
-tests, and the `TestIntegration*` tests of `internal/search` and
-`internal/capture` (the derived packages' fast tests run again too, which is
-cheap). The pattern needs the `LPAREN := (` indirection: make counts a literal
+target closed. Today it yields `internal/check`, `internal/embedder` and
+`internal/search` (`make -n model-test` prints the list): `TestCheckEmbedder`,
+the `TestONNX*` tests, and the `TestIntegration*` tests of `internal/search`
+(the derived packages' fast tests run again too, which is cheap). The pattern needs the `LPAREN := (` indirection: make counts a literal
 `(` inside `$(shell …)` and a backslash does not escape it; dropping the paren
 instead would match comments that merely name `NewONNX` and pull `cmd/vp` and
 `internal/tools` into a non-`-short` run. It is the CI `model` job's only step.
@@ -275,14 +277,14 @@ the failing names, before believing any silence.
 ## CI job shape (`.github/workflows/ci.yml`)
 
 CI triggers on every push to `main` and on every pull request. The jobs, as of
-v8.2.0 (`sed -n '/^jobs:/,$p' .github/workflows/ci.yml | grep -E '^  [a-z0-9-]+:$'`
+v12.2.3 (`sed -n '/^jobs:/,$p' .github/workflows/ci.yml | grep -E '^  [a-z0-9-]+:$'`
 lists them):
 | Job | Runs | Why it exists |
 |---|---|---|
-| `fmt` | `make fmt-check` | Fast, toolchain-only formatting verdict. `gofmt -l` alone prints drift and exits 0, so the target fails on any drift |
+| `fmt` | `make fmt-check` | Fast, toolchain-only formatting verdict. `gofmt -l` alone prints drift and exits 0, so the target fails on any drift, on a gofmt error, and on an empty source list |
 | `vet` | `go vet ./...` | Static checks, on Linux only |
 | `goreleaser-check` | `make goreleaser-check` | Validates `.goreleaser.yml` with the same GoReleaser the release job installs, after a negative control proves the validator can still reject |
-| `test` | `go test -short -race -cover ./...` | The unit tier. Not `make test`: no `fmt-check` (the `fmt` job has it) and no `live-canary` (CI has no live vault). Carries no model cache, because no `-short` test loads the model |
+| `test` | `go test -short -race -cover ./...` | The unit tier, after verifying `ssh-keygen` and `gpg` are on PATH (the archive signing tests fail, not skip, without them under CI). Not `make test`: no `fmt-check` (the `fmt` job has it) and no `live-canary` (CI has no live vault). Carries no model cache, because no `-short` test loads the model |
 | `model` | `make model-test` | The real-ONNX tier (see Tier 2), with a `~/.cache/huggingface` cache and `timeout-minutes: 15` |
 | `source-audit` | `make source-audit` | Of the jobs that run on pull requests as well as pushes, the only one that runs the type-checked derived-gate rule, which skips under `-short` (see *Source Audit*) |
 | `hnsw` | `make hnsw-check` | `goreleaser build --snapshot --clean` of `./cmd/vp` for every goreleaser target (the only PR-time cross-build), the vendored `coder-hnsw` drift check, and the slow HNSW recall-floor and search-cost tests (`VP_HNSW_SLOW=1`, no `-race`); `timeout-minutes: 20` |
@@ -294,7 +296,6 @@ lists them):
 | `githook-e2e` | `go test -race -run '^TestIntegrationE2EGithook' -v ./internal/integration/...` | Exec-based e2e tier |
 | `walkthrough-e2e` | `go test -race -run '^TestIntegrationE2EWalkthrough' -v ./internal/integration/...` | Exec-based e2e tier; `timeout-minutes: 10` |
 | `workflows-e2e` | `go test -race -run '^TestIntegrationE2EWorkflows' -v ./internal/integration/...` | Exec-based e2e tier; `timeout-minutes: 10`; uploads `metrics.jsonl` on success |
-| `ubuntu26-canary` | on `ubuntu-26.04`: `go test -short -race ./...`, `make source-audit`, the walkthrough e2e, `make model-test` | Temporary, push-only rehearsal of the next runner image, with a removal condition in its ci.yml comment; `timeout-minutes: 25`, no model cache by design |
 
 Each of the five e2e jobs (`init-e2e` through `workflows-e2e`) uploads its
 retained tmpdir when it fails (an `if: failure()` upload step).
@@ -321,8 +322,7 @@ instead of a runner lost for the afternoon. The timeout is a backstop against
 
 **Real-model coverage is its own job.** `model` runs `make model-test` (see
 Tier 2) with the `~/.cache/huggingface` cache (key `hf-cache-v1-…`), and it is
-the only CI job that loads the ONNX model on pull requests as well as pushes (the push-only
-`ubuntu26-canary` also runs `make model-test`, cold). `test` runs `-short -race` and never
+the only CI job that loads the ONNX model. `test` runs `-short -race` and never
 reaches the model, so it carries no model cache. Before this split the only CI
 exercise of the model was a side effect: a step that warmed the cache by
 running one `cmd/vp` check test by name. The `model` job depends on
@@ -498,7 +498,7 @@ same model cache regardless of where `go test` runs from.
 
 Consumed by the ONNX tests in `internal/embedder/onnx_test.go`,
 `onnx_crossprocess_test.go` and `onnx_selfheal_test.go`,
-`internal/search/integration_test.go`, `internal/capture/integration_test.go`,
+`internal/search/integration_test.go`, `internal/vaultstack/registry_test.go`,
 and by `testinfra.NewHarness` (`internal/testinfra/harness.go`) when a harness
 asks for the real embedder, which is how `internal/integration` reaches it.
 Find the current list with `grep -rln 'ProjectCacheDir(' --include='*.go' .`.
@@ -1293,7 +1293,7 @@ upload glob changed accordingly, from
 | `TestCollectNoteCorpus_EmptyBodyContributesNothing` | No | An empty or whitespace-only body is skipped — an empty chunk in the index is a hit with no content. Non-vacuous: the same project with one real body yields exactly one row |
 | `TestCollectNoteCorpus_NoSessionDirIsEmpty` | No | A missing `sessions/` directory is empty-and-nil, matching `collectIterationCorpus`'s missing-file convention rather than inventing a third one |
 | `TestCollectNoteCorpus_UnparseableNoteIsSkipped` | No | A note whose frontmatter will not parse contributes nothing **without failing the rebuild**, matching what the iteration source does when `ParseEntries` yields no entries. An I/O failure still fails the whole rebuild, matching its `os.ReadFile` |
-| `TestNoteCacheID_KeyedOnIdentityNotContent` | No | The honest residual, both halves: ids are `note.{project}.{stem}.c{i}` — keyed on IDENTITY, the opposite trade from `DrawerID = md5(wing+content)` — so a note chunk can never share a key with a transcript chunk, **and** two notes carrying identical text still produce two separate rows. The note corpus is additive and does not dedup against transcripts |
+| `TestNoteCacheID_KeyedOnIdentityAndContent` | No | The honest residual, both halves: ids are `note.{project}.{stem}.c{i}` — keyed on IDENTITY, the opposite trade from `DrawerID = md5(wing+content)` — so a note chunk can never share a key with a transcript chunk, **and** two notes carrying identical text still produce two separate rows. The id is also keyed on the chunk's text, so an edited chunk is embedded again instead of serving the old text's vector. The note corpus is additive and does not dedup against transcripts or itself |
 | `TestRebuild_NoteOnlyProjectIsSearchable` | No | The point of the change: a project captured as notes only — no transcript, no archive, no drawer store — becomes reachable from `vp search`, with `source_type=session-note`, the note's date, and a `source_ref` that navigates back to the file |
 | 🔴 `TestRebuild_NoteCorpusWritesNoKnowledgeGraphAndNoDrawers` | No | **The load-bearing test, and it pins a ruling.** The note pass must never invent knowledge-graph facts from wrap prose. Achieved STRUCTURALLY — nothing calls `capture.IndexTranscript`, so `extractEntities` is not on the path — rather than by a boolean a later edit could flip. Asserts on the FILESYSTEM after a real `Rebuild` over a note-only project: no KG entity file, no `kg/` file anywhere under `palace/`, and no `drawers.jsonl` anywhere; re-asserted after a second rebuild. Non-vacuous: fails first if `NoteChunks == 0`. The prose is deliberately dense in the entity shapes capture's extractor keys on, so a KG write would have something to find |
 | `TestRebuild_NoteChunksSurviveAlongsideIterations` | No | The note source is a THIRD corpus, additive rather than a replacement: a project with both iterations and notes gets `Indexed == IterationChunks + NoteChunks` and both hits come back |
@@ -3643,7 +3643,7 @@ and hid for months anyway.
 
 ### Every rule, and where it is tested
 
-As of v8.2.0 the audit reports 13 kinds of finding. Derive the list with
+As of v12.2.3 the audit reports 21 kinds of finding. Derive the list with
 `grep -rhoE 'Kind[A-Za-z]* *= *"[a-z-]+"' internal/sourceaudit/*.go`. `Run`
 (`sourceaudit.go`) applies the syntactic rules; `RunModule` (`derived_gate.go`)
 applies the type-checked one. All files are under `internal/sourceaudit/`
@@ -3664,19 +3664,68 @@ unless a path says otherwise.
 | `departure-record-writer` | Any caller of a privileged departure-record entry point (`vaultfs.WriteDepartureRecord` and its siblings); each allowed caller is a reviewed baseline entry | `departure_record_writer_test.go` |
 | `automatic-rebuild-unbounded` | An AUTOMATIC `vp index rebuild` spawn site (`tools.NewRebuildLauncher`, `main.spawnRebuildFor`) whose argv does not carry `--no-transcripts`. An automatic trigger with no operator in the loop must be bounded BY CONSTRUCTION, not by configuration: without the flag the spawned run resolves the host's config, so a host with `[index] transcripts = true` gets the historical backlog on a hair trigger any cold search re-arms. The EXPLICIT sites are deliberately NOT in the allow-list | `automatic_rebuild_bounded_test.go` |
 | `derived-gate-divergence` | The surface-gate predicate derived from the call graph disagrees with the hand-declared one for a CLI command or MCP tool. Each accepted divergence is a baseline entry whose reason records the ruling | `derived_gate_test.go`, `derived_gate_declared_test.go`, and `TestDerivedGateBaselineIsCurrent` in `sourceaudit_test.go` |
+| `creating-project-owner` | A caller of the creating-project option (`atomicfile.CreatingProject`, `vaultfs.CreatingProject`) outside its owners, a raw sink the uninitialised-project gate does not sit on (`vaultfs.RenameNoLock`, `os.MkdirAll` in a vault writer), or `EnsureDir` inside `internal/storage` | `creating_project_owner_test.go` |
+| `decision-tracked-reach` | A note-time, ingest or import entry point whose call graph reaches a tracked-tree writer (`storage.AppendDrawers` and siblings): those records belong in the host-local store | `decision_tracked_reach_test.go` |
+| `oneshot-search-engine-close` | The one-shot `vp search` path defers a `Close` that joins the detached embedder construct, so it would print its bounded refusal and then sit through the cold model load | `oneshot_search_no_engine_close_test.go` |
+| `unguarded-vault-commit` | A non-test function that runs `git commit` without the ambient-commit guard, so a commit in the operator's configured vault root could land under test. Expected baseline is EMPTY | `unguarded_vault_commit_test.go` |
+| `vault-dir-creation` | A raw directory creator (`os.Mkdir`/`MkdirAll`/`MkdirTemp`) in a package that can write into a vault root, not bound to `surface.GuardTestPathWrite` and not in the closed allowlist. Expected baseline is EMPTY | `vault_dir_creation_test.go` |
+| `git-exec-no-process-group` | A deadline-bearing `exec.CommandContext` in a scoped package (`storage`, `project`, `departure`, `wrapstate`: `gitProcScopedPackages`) whose command is not run through `gitproc.Output`/`CombinedOutput`/`Run`. Without it a deadline kills only git, and a child (ssh, a filter) keeps the pipe. Syntactic; `exec.Command` without a context is not seen | `git_proc_funnel_test.go` (`TestGitProcFunnelFlagsBypasses`, `...DoesNotFlagCleanCode`, `...IgnoresUnscopedPackages`, `...ReportsVacuity`) |
+| `hermetic-test-main` | A test package with no `TestMain` that calls `testutil.RunHermetic`, whose tests would run on the host's git config and identity. No baseline: a new test package adds `func TestMain(m *testing.M) { os.Exit(testutil.RunHermetic(m)) }` | `hermetic_test_main_test.go` (`TestHermeticTestMainReportsEachUnhermeticPackage`) |
 
 **Where the derived-gate rule runs.** It type-checks the whole module
 (go/packages, SSA and a VTA call graph), so its module-deriving tests call
 `skipUnlessFullSuite` and skip under `-short`. (The fixture tests in
 `derived_gate_declared_test.go` load only a small synthetic module and run
 under `-short` too.) `make test` and the CI `test` job both pass `-short`.
-The rule therefore runs automatically only in the CI `source-audit` job and
-the push-only `ubuntu26-canary` job, both through `make source-audit`
+The rule therefore runs automatically only in the CI `source-audit` job,
+through `make source-audit`
 (`go test -count=1 ./internal/sourceaudit/`, no `-short`, no `-race`). The
 manual `make test-full` and `make cover-full` targets pass no `-short`
-either, so they run it too. If those CI jobs go away, no automated run
+either, so they run it too. If that CI job goes away, no automated run
 checks the rule. The ruling is recorded on `skipUnlessFullSuite`
 in `derived_gate_test.go` and above `source-audit:` in the `Makefile`.
+
+### Git subprocess funnel (`internal/gitproc`)
+
+Every deadline-bearing git subprocess in `storage`, `project`, `departure` and
+`wrapstate` runs through `gitproc.Output`/`CombinedOutput`/`Run`
+(`internal/gitproc/gitproc.go`): its own process group, a kill of the whole group
+on the deadline, a 5 s `WaitDelay` for a pipe held by a process outside the group,
+and a registry so `gitproc.KillAll` ends every live group when vp is interrupted
+(`gitproc.InstallSignalHandlers`, called from `cmd/vp/main.go`). A git that
+exited 0 and then hit `WaitDelay` is reported as success plus a warning. Off
+unix each function is the plain `os/exec` call. The sourceaudit kind
+`git-exec-no-process-group` pins the funnel statically. The dynamic tests use
+`gitproctest.Stall` (`internal/gitproc/gitproctest/gitproctest.go`): a stub `git`
+first on PATH whose child holds the output pipe; a subcommand named in its
+pass-through list exits 0 at once. It uses `t.Setenv`, so those tests must not be
+parallel. The per-site tests are `gitproc_sites_test.go` in `storage`, `project`,
+`wrapstate` and `departure`.
+
+The `gitCmd` family's network calls (fetch, push, pull, clone, ls-remote) also run
+under ssh `BatchMode=yes` with `ServerAliveInterval=15`, `ServerAliveCountMax=4`
+and `ConnectTimeout=20` (`internal/gitenv/sshbatch.go`), keyed on the subcommand
+(`internal/storage/gitcmd_network_test.go`). A passphrase-protected ssh key
+therefore needs a running ssh-agent, ssh commit signing included. vp's own git
+reads never take `.git/index.lock`: `gitenv.SafeGitEnv` sets
+`GIT_OPTIONAL_LOCKS=0` authoritatively (`TestSafeGitEnvIsLockFreeAuthoritatively`
+in `internal/gitenv/gitenv_test.go`).
+
+### Every test package is hermetic and TMPDIR-independent
+
+Each package with tests has `func TestMain(m *testing.M) { os.Exit(testutil.RunHermetic(m)) }`
+(enforced by `hermetic-test-main`). `RunHermetic` (`internal/testutil/hermetic.go`)
+points `XDG_CONFIG_HOME` at the checked-in, read-only fixture
+`internal/testutil/testdata/xdg` (hashed before and after the run), makes git
+hermetic (`GIT_CONFIG_GLOBAL` is the fixture's one test identity,
+`GIT_CONFIG_NOSYSTEM=1`, ambient `GIT_AUTHOR_*`/`GIT_COMMITTER_*`/`EMAIL` unset)
+and moves `TMPDIR` to a git-free root for the whole package run, so a TMPDIR
+inside a git work tree does not put every `t.TempDir()` vault under an enclosing
+`.git`. Helpers for path-sensitive fixtures: `testutil.TempRoot`,
+`testutil.FileURLTempRoot` and `testutil.GoIgnoredDir`
+(`internal/testutil/temproot.go`, `go_ignored_dir.go`). `make fmt-check` fails on
+a gofmt error and on an empty source list (`Makefile`, `fmt-check`), so a
+git-ignored scratch tree such as `.vp/tmp/` cannot change the verdict.
 
 ### The first two findings, and why they are the same bug
 | Kind | What it finds | The defect that earned it |

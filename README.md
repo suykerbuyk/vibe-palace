@@ -56,20 +56,42 @@ and vibe-palace enforces that mechanically rather than by convention:
 
 - **AI artifacts are host-local and gitignored by the tool itself.**
   `vp` maintains a canonical ignore set (`/CLAUDE.md`, `/AGENTS.md`,
-  `/commit.msg`, `/.claude/`, `/.grok/`, `/.agents/`, `/.vibe-palace/`) and reconciles
-  it into the project's `.gitignore` — these files are written into the
-  working tree for the host to find, and must never be committed. Two
-  exceptions are outside that set. Cursor skill rules
+  `/commit.msg`, `/.claude/`, `/.grok/`, `/.agents/`, `/.vibe-palace/`,
+  `/.vp/`) and reconciles it into the project's `.gitignore` — these files
+  are written into the working tree for the host to find, and must never
+  be committed. In a team repository vp reads what git tracks first: a
+  pattern that would cover a tracked path (for example a shared
+  `.claude/settings.json`) is skipped; under `.claude/`, `.grok/` and
+  `.agents/` it is replaced by narrow globs for vp's own `vpc-*` / `vps-*`
+  files (any other skipped pattern gets no replacement), and a tracked `.gitignore` is never edited:
+  the lines go to this clone's `.git/info/exclude` instead (and are printed,
+  with nothing applied, if even that cannot be written). `vp check` reports
+  an ignore rule that would hide new files under a tracked directory; it
+  never edits a rule it did not write. Cursor skill rules
   (`.cursor/rules/vps-*.mdc`, written when `.cursor/` exists) are not
   ignored. A `.cursorrules`, `.rules` or `.github/copilot-instructions.md`
-  file that already exists also gets the managed block written into it in
-  place, so if the repo tracks that file, the block shows up in the diff.
+  file that already exists and is untracked also gets the managed block
+  written into it in place. A file git tracks is the team's: `vp init`,
+  `vp commands upgrade` and `vp absorb` leave it untouched and report it as
+  tracked; the host installs (`vp mcp install --codex` / `--grok` / `--zed`)
+  also leave a tracked `AGENTS.md` alone but print nothing about it.
 - **Context files are thin shims, not context.** The `CLAUDE.md` /
   `AGENTS.md` that vibe-palace writes contain a small managed block whose
   only job is to tell the agent to call the MCP server. The real
   workflow, resume, and task state live in the vault and are served over
   MCP — so every developer's agent gets the *same* context without a
   single context file in the repo.
+- **A tracked agent file is the team's.** If git tracks `CLAUDE.md`,
+  `vp init` and `vp commands upgrade` write vp's block into
+  `CLAUDE.local.md`, a personal file Claude Code loads beside it, and
+  exclude it through this clone's `.git/info/exclude` first (never a shared
+  `.gitignore`; if the rule cannot be written, no file is created). A
+  tracked `AGENTS.md`, `.cursorrules` or copilot file gets no block at all,
+  and neither does an agent file that is a symlink leading outside the
+  project. With any CLAUDE file present, Claude Code does not read
+  `AGENTS.md` unless its *Project instructions* setting is
+  `claude-md-and-agents-md`
+  ([memory docs](https://code.claude.com/docs/en/memory)).
 - **The vault is its own git repository.** Project history trackers
   (resume, iterations, tasks, session notes, commit-message archive)
   live under `Projects/<slug>/` in the vault repo, with its own remotes
@@ -236,7 +258,8 @@ vp check          # installation, config, vault, embedder and host rows
 
 If the repo already carries hand-written `CLAUDE.md` / `AGENTS.md` /
 `.cursorrules` content, `vp absorb --dry-run` shows how it would be moved
-into the vault. The first semantic operation downloads the embedding
+into the vault (only untracked files: a file git tracks is the team's, and
+is reported and left untouched). The first semantic operation downloads the embedding
 model once, so it needs network access the first time.
 
 `vp init` scaffolds the project's space in the vault and writes the

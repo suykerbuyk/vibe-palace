@@ -638,6 +638,23 @@ shim refresh unless its name or label changes.
   healthy, reporting an `Info` row. `vp commands upgrade` refreshes and
   removes project shims; `vp skills upgrade` never touches shims.
   `vp mcp install --claude-plugin` / `--grok` write the user-global plugins.
+- **Tracked agent files are the team's.** `vp init`, `vp commands upgrade`,
+  `vp absorb` and the host installers never write into an agent file
+  (`CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `.rules`,
+  `.github/copilot-instructions.md`) that git tracks. `init`, `upgrade` and
+  `absorb` report the skip; the host installers (`vp mcp install --codex` /
+  `--grok` / `--zed`) leave a tracked `AGENTS.md` untouched and print nothing
+  about it. When `CLAUDE.md` is tracked, vp's managed block goes in
+  an untracked `CLAUDE.local.md`, which Claude Code loads beside `CLAUDE.md`,
+  and `/CLAUDE.local.md` is added to this clone's `.git/info/exclude` first
+  (never a shared `.gitignore`; no rule, no file). With a CLAUDE file present
+  Claude reads CLAUDE files only, not `AGENTS.md`, unless Project instructions
+  is `claude-md-and-agents-md`
+  (<https://code.claude.com/docs/en/memory>). An agent file that is a symlink
+  leading outside the project gets no block. The project ignore lines follow
+  the same rule: a tracked `.gitignore` is never edited (the lines go to
+  `.git/info/exclude`) and a pattern covering a tracked path is replaced by
+  narrow `vpc-*` / `vps-*` globs.
 
 ### Durability by host (Claude vs hook-less)
 
@@ -844,6 +861,9 @@ backslashes).
   a command explicitly as `$vpc-<name>` and a persona as `$vps-<name>`; generated
   `agents/openai.yaml` disables implicit invocation. The managed AGENTS.md
   dispatch rule remains the MCP `vp_cmd` / `vp_skill` path.
+  `vp archive dedupe (--project P | --all-projects)` is a dry run by default;
+  with `--apply` it removes provably redundant older archives (codex-raw and
+  claude-code sessions) from before one archive per session.
 - Review and trust the installed hooks in Codex. SessionStart asks the model to
   call `vp_bootstrap_context` with the explicit marker slug before responding.
   SessionEnd archives the supplied transcript path as `codex-raw` and writes a

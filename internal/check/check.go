@@ -428,7 +428,7 @@ func CheckAgentDrift(projectRoot string) Result {
 	}
 
 	const allowMarker = "vibe-palace:allow-local"
-	var dirty []string
+	var dirty, dirtyTracked []string
 	for _, t := range targets {
 		data, err := os.ReadFile(t.Path)
 		if err != nil {
@@ -448,20 +448,36 @@ func CheckAgentDrift(projectRoot string) Result {
 			}
 		}
 		if hasNonWhitespace(outside) {
-			dirty = append(dirty, t.DisplayName)
+			// A file git tracks is the team's: absorb refuses it, so the remedy
+			// for it is different (internal/absorb/writer.go). Unknown ownership
+			// is treated as tracked: never point at a command that may refuse.
+			if tr, terr := agentfile.IsTracked(projectRoot, t); terr != nil || tr {
+				dirtyTracked = append(dirtyTracked, t.DisplayName)
+			} else {
+				dirty = append(dirty, t.DisplayName)
+			}
 		}
 	}
-	if len(dirty) == 0 {
+	if len(dirty) == 0 && len(dirtyTracked) == 0 {
 		r.Summary = "all agent-context files are clean"
 		return r
 	}
 	r.Status = Info
-	r.Summary = fmt.Sprintf("%d file(s) hold content outside the managed block", len(dirty))
+	r.Summary = fmt.Sprintf("%d file(s) hold content outside the managed block", len(dirty)+len(dirtyTracked))
 	for _, d := range dirty {
 		r.Details = append(r.Details, "  "+d)
 	}
-	r.Details = append(r.Details,
-		"Run `vp absorb` to migrate into the vault, or add `<!-- vibe-palace:allow-local -->` to suppress.")
+	for _, d := range dirtyTracked {
+		r.Details = append(r.Details, "  "+d+" (tracked by git, or ownership unknown: not the operator's to migrate, vp leaves it alone)")
+	}
+	if len(dirty) > 0 {
+		r.Details = append(r.Details,
+			"Run `vp absorb` to migrate into the vault, or add `<!-- vibe-palace:allow-local -->` to suppress.")
+	}
+	if len(dirtyTracked) > 0 {
+		r.Details = append(r.Details,
+			"A tracked file is not migrated by `vp absorb` (it refuses it); its content stays with the team. Nothing to run.")
+	}
 	return r
 }
 

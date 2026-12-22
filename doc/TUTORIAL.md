@@ -359,9 +359,14 @@ vp init
 - `.vibe-palace.toml` is the only file vibe-palace expects you to commit. The
   other files `vp init` writes into the project are host-local: `AGENTS.md`
   (created if missing), `CLAUDE.md` if present, the `.claude/` / `.grok/`
-  shims, and `.vibe-palace/`. Init appends `/CLAUDE.md`, `/AGENTS.md`,
-  `/commit.msg`, `/.claude/`, `/.grok/`, `/.agents/` and `/.vibe-palace/` to the
-  project `.gitignore` — the `/.agents/` line is the Codex skill-shim dir, which
+  shims, and `.vibe-palace/`. Init adds `/CLAUDE.md`, `/AGENTS.md`,
+  `/commit.msg`, `/.claude/`, `/.grok/`, `/.agents/`, `/.vibe-palace/` and
+  `/.vp/` (vp's worktrees and scratch) to the project's ignore rules: appended
+  to `.gitignore`, unless a pattern would cover a path git tracks (then narrow
+  `vpc-*` / `vps-*` globs are used instead), or `.gitignore` itself is tracked
+  (then the lines go to this clone's `.git/info/exclude`, the tracked file is
+  never edited, and if even that cannot be written the lines are printed and
+  nothing is applied) — the `/.agents/` line is the Codex skill-shim dir, which
   `vp commands upgrade` writes rather than init. If you ran `vp init` first the
   line is already there when the directory later appears; if `vp commands
   upgrade` is your first vp command, that same run writes the shims and then
@@ -372,8 +377,8 @@ vp init
   outside that ignore set: Cursor skill rules `.cursor/rules/vps-*.mdc`
   (written when `.cursor/` exists) are not ignored, and a pre-existing
   `.cursorrules`, `.rules` or `.github/copilot-instructions.md` gets the
-  managed block in place, so if the repo tracks that file the block shows
-  up in the diff
+  managed block in place unless git tracks that file (a tracked file is the
+  team's and is left untouched)
 - The name is used as a key throughout the vault directory structure
 
 **Which vault does this project use?** Normally the global `vault_path`. A
@@ -495,7 +500,7 @@ handles — not document bodies; the agent fetches the resume and workflow with
 When an AI starts a session in a fresh project, it needs one concrete pointer
 to call `vp_bootstrap_context` and to interpret `vpc-<name>` command
 triggers. `vp init` handles this by appending a delimited managed block to
-every agent instruction file it detects. The detected files are:
+every untracked agent instruction file it detects. The detected files are:
 
 | File | Where |
 | --- | --- |
@@ -508,6 +513,21 @@ every agent instruction file it detects. The detected files are:
 `vp init` creates an empty `AGENTS.md` when it is missing, so there is always
 at least one file to wire. It never creates `CLAUDE.md`, `.cursorrules`,
 `.rules` or `.github/`.
+
+**Tracked files are skipped.** A file git tracks belongs to the team: `vp init`
+and `vp commands upgrade` report it as tracked and write nothing, and `vp
+absorb` refuses it. A tracked-but-absent file (a sparse checkout) is not
+created. When `CLAUDE.md` is tracked, vp writes its block to `CLAUDE.local.md`
+instead, a personal file Claude Code loads beside `CLAUDE.md`, after adding
+`/CLAUDE.local.md` to this clone's `.git/info/exclude` (never a shared
+`.gitignore`; if the rule cannot be written, no file is created). A tracked
+`AGENTS.md`, `.cursorrules`, `.rules` or copilot file gets no block, and an
+agent file that is a symlink leading outside the project is refused. If git
+cannot say whether a file is tracked, `init` prints an Info row and carries on.
+Caveat: with any CLAUDE file present (including `CLAUDE.local.md`) Claude Code
+reads CLAUDE files only and does not read `AGENTS.md`, unless its *Project
+instructions* setting is `claude-md-and-agents-md`
+(<https://code.claude.com/docs/en/memory>).
 
 The block looks like this (as of v8.2.0; run `vp init` and open `AGENTS.md`
 to see the block your binary writes):
@@ -1125,6 +1145,16 @@ left untouched under a departed project). `Working tree: clean` means none of
 those exist; a tree holding only an orphaned or deferred transcript is not clean,
 and an orphan is named with the same `ORPHANED` notice tidy and sync print. By default it runs a bounded `git fetch` so behind counts
 are real; `--no-fetch` skips the network and reports behind as unknown.
+
+A brand-new empty remote is reported as `<remote>: remote is empty — N
+commit(s) to publish (run `vp vault sync`)`, not as an error, and the first
+`vp vault sync` publishes the vault's own branch to it. Only a remote that
+answers and advertises no refs at all counts as empty; a remote holding some
+other branch is never reported empty (`internal/storage/vaultstatus.go`,
+`RemoteEmpty`). The network git operations (fetch, push, pull, clone,
+ls-remote) run non-interactively under ssh `BatchMode`, so a
+passphrase-protected key needs a running ssh-agent; the same applies to ssh
+commit signing.
 
 ### Keeping Config Current
 
@@ -2084,11 +2114,17 @@ marker are reported as `custom` and left strictly alone.
 
 The shims are regeneratable on any fresh clone, so they are treated as
 host-local by default: `vp init` (and `vp commands upgrade`) reconcile
-the project repo-root `.gitignore` to ignore `/.claude/` along with the
+the project's ignore rules to ignore `/.claude/` along with the
 other vp-written artifacts (`/CLAUDE.md`, `/AGENTS.md`, `/commit.msg`,
-`/.grok/`, `/.agents/`, `/.vibe-palace/`). The reconcile is append-only and
-idempotent — it never rewrites or reorders your existing `.gitignore` lines —
-and `vp check` flags an advisory when a canonical entry is missing.
+`/.grok/`, `/.agents/`, `/.vibe-palace/`, `/.vp/`). The reconcile is
+append-only and idempotent — it never rewrites or reorders your existing
+`.gitignore` lines — and `vp check` flags an advisory when a canonical entry is
+missing. If the repo already tracks files under `.claude/`, vp does not write
+`/.claude/`: it writes narrow globs for its own `vpc-*` / `vps-*` files
+instead, and if `.gitignore` is tracked the lines go to `.git/info/exclude`.
+`vp check` also reports (Info) an ignore rule, committed, uncommitted or from
+a local exclude, that would hide new files under a tracked `.claude/`,
+`.grok/` or `.agents/`; vp never edits a rule it did not write.
 
 One wrinkle worth knowing before you script it: `vp commands upgrade`
 reconciles the `.gitignore` only on a run that reaches the apply step. A
@@ -2100,9 +2136,12 @@ That is why `vp check`'s advisory names `--overwrite`.
 
 Teams that instead want everyone to see the same `/vpc-` menu checked
 in can commit the shim bodies (they are deterministic, so diffs are
-stable); since the reconciler ignores all of `/.claude/`, narrow the
-ignore yourself (e.g. drop `/.claude/` and add only the paths you don't
-want tracked) and keep the shim files force-added.
+stable). A team that already tracks `.claude/` needs no manual narrowing of
+`/.claude/`: vp skips it. But the narrow globs vp writes instead are exactly its
+own `vpc-*` / `vps-*` shims, so committed shims, and any new ones a later
+`vp commands upgrade` writes, must be force-added (`git add -f`). A team that
+does not yet track `.claude/` can drop `/.claude/` from the ignore rules and
+keep the shim files force-added.
 
 ### Ending a Session
 

@@ -228,3 +228,40 @@ func TestCheckProjectGitignoreReportsAVisibleClaudeLocal(t *testing.T) {
 		t.Errorf("an excluded CLAUDE.local.md must not be reported:\n%s", d)
 	}
 }
+
+// The drift row must not send the operator to `vp absorb` for a file git tracks:
+// absorb refuses it. An untracked file with hand-written content still gets it.
+func TestAgentDriftRemedyIsCorrectForATrackedFile(t *testing.T) {
+	root := teamProj(t, "node_modules/\n") // CLAUDE.md "# team" is tracked and has content outside a block
+	d := text(CheckAgentDrift(root))
+	if !strings.Contains(d, "CLAUDE.md (tracked by git, or ownership unknown") {
+		t.Fatalf("tracked file not labelled:\n%s", d)
+	}
+	if strings.Contains(d, "vp absorb` to migrate") || strings.Contains(d, "Run `vp absorb`") {
+		t.Errorf("a tracked file is sent to absorb, which refuses it:\n%s", d)
+	}
+	// Untracked with content: unchanged advice.
+	root2 := t.TempDir()
+	gitT(t, root2, "init", "-q", "-b", "main")
+	putT(t, root2, "CLAUDE.md", "# mine\n")
+	d2 := text(CheckAgentDrift(root2))
+	if !strings.Contains(d2, "Run `vp absorb` to migrate") || strings.Contains(d2, "tracked by git") {
+		t.Errorf("an untracked file lost its absorb remedy:\n%s", d2)
+	}
+	// Mixed: both lines, each for its own file.
+	putT(t, root, "AGENTS.md", "# mine\n")
+	d3 := text(CheckAgentDrift(root))
+	if !strings.Contains(d3, "Run `vp absorb` to migrate") || !strings.Contains(d3, "CLAUDE.md (tracked by git, or ownership unknown") {
+		t.Errorf("mixed case wrong:\n%s", d3)
+	}
+}
+
+func TestAgentDriftNeverSendsAnUnansweredOwnershipToAbsorb(t *testing.T) {
+	root := teamProj(t, "node_modules/\n")
+	if err := os.WriteFile(filepath.Join(root, ".git", "HEAD"), []byte("garbage\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if d := text(CheckAgentDrift(root)); strings.Contains(d, "Run `vp absorb`") {
+		t.Errorf("unknown ownership was sent to absorb:\n%s", d)
+	}
+}
