@@ -125,7 +125,7 @@ they run it. The wrap flow runs BEFORE the commit, so retiring at wrap time
 stays forbidden — retire once the commit lands. When unsure whether a given
 commit is the completing one, ask.
 
-**Eight actions, and each header field has exactly ONE writer.** That
+**Nine actions, and each header field has exactly ONE writer.** That
 disjointness is the design: where two writers can set one field, the reader and
 the writer eventually disagree about which value is real.
 
@@ -137,7 +137,8 @@ the writer eventually disagree about which value is real.
 | `set_meta` | `title`, `priority` | **the only writer for either** |
 | `update_status` | `status` | non-terminal values only |
 | `set_relations` | `parent`, `depends_on` | structure is derived from these two edges |
-| `retire` / `cancel` | moves the file | `retire` requires `approved_by_human` |
+| `retire` / `cancel` | moves the file | `retire` requires `approved_by_human`; `cancel` optionally takes `superseded_by`, the slug of the task its remaining intent moved to (validated only as a slug, not for existence) |
+| `move` | moves an ACTIVE task to another project | requires `to_project`; refused if the task's `parent` or a `depends_on` slug does not resolve there or the slug already exists there; appends a "Moved from <source>" section and files a tombstone under the source's `tasks/cancelled/` |
 
 **`overwrite` does not break the one-writer rule — it is refused when it would.**
 Its `content` is the ENTIRE file, header block included, so it necessarily

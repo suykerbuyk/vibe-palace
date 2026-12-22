@@ -44,7 +44,7 @@ func cmdCheck(info cli.BuildInfo) *cli.Command {
 		// typed out: a hand-written copy is a second registry of check names,
 		// and this one had already gone stale once by omitting checks the
 		// registry accepted.
-		Description: "Verify installation, config, vault, embedder, surface compatibility, project detection, and vault hygiene (vault filesystem, stray scaffolds, retired per-project vault configs, resume.md size/row caps, host-local plan refs, host-rooted absolute paths, inviolable-core size floor, resume pin-marker coverage). Reports pass/fail status for each component. With --check, runs only the named check(s) via selective execution — skipping the expensive embedder load and tool-registry build — for fast scripting / AI preflights. Selectable names: " + strings.Join(check.ProducerOrder, ", ") + ".",
+		Description: "Verify installation, config, vault, embedder, surface compatibility, project detection, and vault hygiene (vault filesystem, stray scaffolds, retired per-project vault configs, resume.md size/row caps, host-local plan refs, host-rooted absolute paths, inviolable-core size floor, resume pin-marker coverage, project ignore lines including a rule that would hide new files under a tracked directory, the commit.msg hook, Codex host wiring). Reports pass/fail status for each component. With --check, runs only the named check(s) via selective execution — skipping the expensive embedder load and tool-registry build — for fast scripting / AI preflights. Selectable names: " + strings.Join(check.ProducerOrder, ", ") + ".",
 		Flags:       checkFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp check", Comment: "Run all installation checks"},

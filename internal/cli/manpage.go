@@ -27,10 +27,7 @@ func FormatManPage(cmd *Command, children []*Command, section int, date, version
 
 	// NAME
 	b.WriteString(".SH NAME\n")
-	desc := cmd.Description
-	if idx := strings.IndexByte(desc, '.'); idx >= 0 {
-		desc = desc[:idx]
-	}
+	desc := strings.TrimSuffix(firstSentence(cmd.Description), ".")
 	// Use the user-facing command name with spaces (e.g. "vp vault pull").
 	fmt.Fprintf(&b, "%s \\- %s\n", troffEscape("vp "+cmd.Name), troffEscape(strings.ToLower(desc)))
 
@@ -86,10 +83,7 @@ func FormatManPage(cmd *Command, children []*Command, section int, date, version
 				synopsis = "vp " + child.Name
 			}
 			fmt.Fprintf(&b, ".TP\n\\fB%s\\fR\n", troffEscape(synopsis))
-			childDesc := child.Description
-			if idx := strings.IndexByte(childDesc, '.'); idx >= 0 {
-				childDesc = childDesc[:idx+1]
-			}
+			childDesc := firstSentence(child.Description)
 			fmt.Fprintf(&b, "%s\n", troffEscape(childDesc))
 		}
 	}

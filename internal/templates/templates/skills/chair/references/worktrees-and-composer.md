@@ -15,8 +15,10 @@ trusting the diagnostics feed.
 For a project that ships the `vp worktree` convention (vibe-palace, ADR-017),
 create those worktrees with `vp worktree create` — under `<root>/.vp/wt/<name>` (a tree an older vp put under `<root>/.wt/<name>` is still listed, reconciled and removed; finish it where it is), on a
 branch whose name equals the directory name — never a hand-rolled `git worktree add`
-(off-convention, and flagged by `vp worktree reconcile`). Remove a worktree in
-close-out **after** the operator's push, not before.
+(off-convention, and flagged by `vp worktree reconcile`). If `create` (or `remove`) refuses
+with "unregistered path", the name is blocked by debris git does not know, not by a live run:
+`vp worktree reconcile` lists it as role `orphan`; tell the operator, who inspects and deletes it
+(vp never does). Remove a worktree in close-out **after** the operator's push, not before.
 
 ---
 

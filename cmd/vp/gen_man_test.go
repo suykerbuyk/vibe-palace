@@ -14,7 +14,7 @@ import (
 
 // manPageDate is the date stamped into every generated page; bump it when
 // regenerating after a CLI-facing change so pages carry the generation date.
-const manPageDate = "2026-09-20"
+const manPageDate = "2026-12-22"
 
 // TestGenerateManPages generates man pages from command metadata.
 // By default it writes to t.TempDir() to validate formatting.

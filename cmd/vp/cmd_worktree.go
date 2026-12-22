@@ -208,7 +208,9 @@ func cmdWorktreeList() *cli.Command {
 		Name:     "worktree list",
 		Synopsis: "vp worktree list [--all] [--json]",
 		Description: "List the vp worktrees in flight — the coordination surface for concurrent " +
-			"plan runs. --all includes every worktree (the main checkout and any others).",
+			"plan runs. --all includes every worktree (the main checkout and any others). " +
+			"In text mode it also prints a one-line pointer when unregistered paths exist under " +
+			"either worktree root (see `vp worktree reconcile`); --json stays a clean entry list.",
 		Flags: worktreeListFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp worktree list", Comment: "Show in-flight vp worktrees"},

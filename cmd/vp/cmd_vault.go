@@ -597,7 +597,7 @@ func cmdVaultStatus() *cli.Command {
 		Name:     "vault status",
 		Synopsis: "vp vault status [--json] [--no-fetch] [--vault PATH]",
 		Description: "Report the vault's sync state against every configured remote " +
-			"(ahead/unpushed, behind, diverged, reachable) plus working-tree dirt " +
+			"(ahead/unpushed, behind, diverged, reachable, or empty and awaiting its first publish) plus working-tree dirt " +
 			"(the tidy sweep/report split). Read-only: never commits, pushes, or " +
 			"touches the working tree. By default it runs a bounded per-remote " +
 			"`git fetch` (network) so behind counts are real; --no-fetch is the fast " +

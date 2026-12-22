@@ -526,9 +526,12 @@ every other disposition is a **report**, never an action.
 ## Step 6c: Reconcile Git Worktrees
 
 Wrap runs co-located with the git worktrees this host created, so it is where
-orphaned trees under `<root>/.vp/wt/` (or the legacy `<root>/.wt/`) get caught; reconcile also lists an unregistered path under either root as role `orphan` (verdict `keep`: it reports it and never deletes it) — the per-unit close-out removal (the
-`chair`/`execute-plan` prose) fires only when a unit LANDS, so a pivot-abandonment
-or a cross-session orphan never trips it. Worktrees are host-local and invisible
+orphaned trees under `<root>/.vp/wt/` (or the legacy `<root>/.wt/`) get caught: the
+per-unit close-out removal (the `chair`/`execute-plan` prose) fires only when a
+unit LANDS, so a pivot-abandonment or a cross-session orphan never trips it.
+Reconcile also lists an *unregistered path* under either root (a directory, file
+or symlink git does not know) as role `orphan`, verdict `keep`: it is reported
+and never deleted. Worktrees are host-local and invisible
 to the vault, so nothing else enumerates them.
 
 **Prefer the MCP reporter.** Call `vp_worktree_reconcile` with `project_path` set
@@ -541,7 +544,9 @@ dirty state, and a verdict:
   worktree/branch remains.
 - `keep` — with a reason: uncommitted work; unmerged commits; an unmerged branch
   that is on the remote (a possible live PR — do not delete); merged but `main` is
-  not yet on the remote (push before removing); or off-convention (hand-rolled).
+  not yet on the remote (push before removing); off-convention (hand-rolled); or
+  an **unregistered path** (role `orphan`: debris under either worktree root that
+  git does not know; it blocks a same-name `create`).
 - `skip` — the main checkout and harness `.claude/worktrees/*` trees.
 
 - **Fallback:** if `vp_worktree_reconcile` is unavailable (an older binary), run
@@ -554,6 +559,8 @@ human removes it **after their push** with `vp worktree remove <name>
 <epic> --delete-branch` (the `--epic` form runs the task-leftover guard; a
 positional `<epic>` routes to the single-task remove and skips it). Wrap removes
 nothing.
+List every `orphan` too, with its path and reason; the human inspects it and
+deletes it by hand (`vp worktree remove` cannot, and wrap never does).
 
 **Offline is normal, not a bug.** `reclaimable` requires confirming `main` is on
 the live remote, so with no reachable remote every merged tree reports `keep`
@@ -702,7 +709,10 @@ command works in AI hosts without arbitrary-shell support).
 remote in one call. If a push fails for one remote, it continues to
 the next and surfaces the error at the end. If all pushes fail
 (no remote, network error), warn and proceed — local state is still
-valid.
+valid. If the error is an ssh authentication failure (`Permission denied
+(publickey)`) on a host whose key has a passphrase, the key is not loaded in
+`ssh-agent` (vp runs git over ssh with `BatchMode`, so it cannot prompt): tell
+the human to `ssh-add` it; do not retry in a loop or switch transports.
 
 A `git is disabled` refusal is expected on a host whose operator set
 `git_enabled = false`: proceed to the next step, do not retry, do not fall

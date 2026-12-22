@@ -12,7 +12,7 @@ Before any code changes, create an isolated worktree so this plan never touches 
 
     vp worktree create <slug>
 
-where `<slug>` is the plan's task slug. This creates a worktree at `<root>/.vp/wt/<slug>` (`vp paths --wt` prints the root; a tree an older vp made under `<root>/.wt/` stays managed) on a `<slug>` branch (branch name == directory name) cut from `main`, and prints the path. **All subsequent code work — your edits, every subagent's edits, builds, tests — happens inside that worktree, never in the main checkout.** If `vp worktree create` reports that the path or branch already exists, a run for this plan is already in flight: stop and confirm with the human rather than colliding.
+where `<slug>` is the plan's task slug. This creates a worktree at `<root>/.vp/wt/<slug>` (`vp paths --wt` prints the root; a tree an older vp made under `<root>/.wt/` stays managed) on a `<slug>` branch (branch name == directory name) cut from `main`, and prints the path. **All subsequent code work — your edits, every subagent's edits, builds, tests — happens inside that worktree, never in the main checkout.** If `vp worktree create` reports that the path or branch already exists, a run for this plan is already in flight: stop and confirm with the human rather than colliding. If it instead reports an **unregistered path** (a directory, file or symlink git does not know, so not a vp worktree), that is leftover debris and not a run in flight: run `vp worktree reconcile` to see it, then stop and tell the human, who inspects it and deletes it (vp never does).
 
 ## 2. Record that the plan is executing
 

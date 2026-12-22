@@ -28,7 +28,7 @@ func cmdAbsorb() *cli.Command {
 		Name:          "absorb",
 		RoutesProject: true,
 		Synopsis:      "vp absorb [--dry-run] [--yes] [--project SLUG] [--project-root PATH] [--no-stage]",
-		Description:   "Migrate legacy agent-context files (CLAUDE.md, AGENTS.md, .cursorrules, .rules, copilot instructions) into the palace vault. Sections are routed to resume/workflow/knowledge/doc files; resume-bound content is queued for manual merge. Source files are rewritten down to preamble + managed block, with backups under .vibe-palace/. Use --yes to accept every proposed route non-interactively; during interactive use, press A at any prompt to accept the rest.",
+		Description:   "Migrate legacy agent-context files (CLAUDE.md, AGENTS.md, .cursorrules, .rules, copilot instructions) into the palace vault. Sections are routed to resume/workflow/knowledge/doc files; resume-bound content is queued for manual merge. Source files that git does not track are rewritten down to preamble + managed block, with backups under .vibe-palace/. A source file that git tracks is a shared team file: it is reported and left untouched (nothing is read from it into the vault, and it is neither backed up nor rewritten), as is a link that leaves the project. Use --yes to accept every proposed route non-interactively; during interactive use, press A at any prompt to accept the rest.",
 		Flags:         absorbFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp absorb --dry-run", Comment: "Preview the routing plan"},

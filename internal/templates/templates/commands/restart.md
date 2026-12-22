@@ -63,7 +63,11 @@ git text (`[pull <remote>] …` lines, plus any `[heal] …` lines).
   resolution (e.g. `CONFLICT`, "Automatic merge failed"), inform the
   user before proceeding.
 - If the call returns an error (no remote configured, network failure),
-  warn and proceed — local state is still valid.
+  warn and proceed — local state is still valid. An ssh authentication
+  failure (`Permission denied (publickey)`) on a host whose key has a
+  passphrase means the key is not loaded in `ssh-agent` (vp runs git over
+  ssh with `BatchMode`, so it cannot prompt): tell the human to `ssh-add` it;
+  do not retry in a loop.
 - A `git is disabled` refusal is expected on a host whose operator set
   `git_enabled = false`: proceed to the next step, do not retry, do not fall
   back to the Bash `vp vault …` command (it refuses too), and do not edit

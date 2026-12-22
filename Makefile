@@ -140,7 +140,7 @@ arch-cites: ## FAIL if doc/ARCHITECTURE.md cites a missing file or a line past E
 
 ##@ Test
 .PHONY: test
-test: build fmt-check vet ## Run unit tests — fast, no model download
+test: build fmt-check vet ## Build, fmt-check, vet, then race unit tests (-short, no model download) and the live-vault canary
 	# -timeout 20m (not go test's 10m default): internal/storage's -race suite runs
 	# ~220s alone but is starved under ./... package-parallelism and can pass 600s,
 	# a parallelism-contention edge, not a hang. The ceiling still catches a real hang.

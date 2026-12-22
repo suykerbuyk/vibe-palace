@@ -121,10 +121,7 @@ func FormatHelpWithSubs(cmd *Command, resolver func(string) *Command) string {
 		fmt.Fprintf(&b, "  %s\n", synopsis)
 		if child.Description != "" {
 			// First sentence only for the compact listing.
-			desc := child.Description
-			if idx := strings.IndexByte(desc, '.'); idx >= 0 {
-				desc = desc[:idx+1]
-			}
+			desc := firstSentence(child.Description)
 			fmt.Fprintf(&b, "      %s\n", desc)
 		}
 		b.WriteString("\n")
@@ -168,11 +165,8 @@ func FormatUsage(cmds []*Command, info BuildInfo) string {
 	}
 
 	for _, cmd := range cmds {
-		desc := cmd.Description
 		// Use only first sentence for the listing.
-		if idx := strings.IndexByte(desc, '.'); idx >= 0 {
-			desc = desc[:idx+1]
-		}
+		desc := firstSentence(cmd.Description)
 		// Truncate long descriptions.
 		if len(desc) > 60 {
 			desc = desc[:57] + "..."

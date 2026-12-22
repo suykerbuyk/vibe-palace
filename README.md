@@ -173,7 +173,7 @@ Moving projects between vaults uses these commands:
 | `vp vault project delete <project>... (--moved-to <url> \| --discard) [--vault <path>]` | Acts on the vault the projects leave (default vault, or `--vault`): delete them in one published commit that writes their departure records (`Audits/departures/<project>.json`). |
 | `vp config bind <slug>... --vault <path>` | Bind one or more projects to a vault on this host (one `[project_vaults]` write). |
 | `vp vault clone <url> <path> [--bind <project>...]` | On another host, after `vp vault pull`: clone the vault and bind the projects in one step. |
-| `vp vault status` | Each remote's sync state (ahead, behind, diverged, reachable) plus working-tree dirt. |
+| `vp vault status` | Each remote's sync state (ahead, behind, diverged, reachable, or empty and awaiting its first publish) plus working-tree dirt. |
 
 `copy`, `project delete` and `clone` share a pattern. You run them with
 `--dry-run` first, and the dry run prints a plan, a digest and a
@@ -202,9 +202,10 @@ arm64, `.tar.gz`) and windows amd64 (`.zip`), plus a sha256
 `checksums.txt`. Each archive holds `vp`, `LICENSE` and `README.md`.
 
 ```bash
-curl -LO https://github.com/suykerbuyk/vibe-palace/releases/download/v8.2.0/vp_8.2.0_linux_amd64.tar.gz
+VERSION=<x.y.z>   # the release you want; see the releases page for the newest
+curl -LO https://github.com/suykerbuyk/vibe-palace/releases/download/v${VERSION}/vp_${VERSION}_linux_amd64.tar.gz
 mkdir -p ~/.local/bin
-tar -xzf vp_8.2.0_linux_amd64.tar.gz -C ~/.local/bin vp   # ~/.local/bin must be in PATH
+tar -xzf vp_${VERSION}_linux_amd64.tar.gz -C ~/.local/bin vp   # ~/.local/bin must be in PATH
 vp version
 ```
 
@@ -221,7 +222,7 @@ make build && make test && make install
 step for you. Restart the host afterwards.
 
 ```bash
-vp mcp install --claude-plugin   # Claude Code; also --grok, --zed (several at once is fine)
+vp mcp install --claude-plugin   # Claude Code; also --grok, --zed, --codex (several at once is fine)
 ```
 
 **Initialize a project.** The first run also creates the global config and
@@ -296,9 +297,13 @@ loads full context on turn one.
   The dimensions are deliberately not listed here: the report names each
   one and prints the command that reproduces its numbers, so `vp audit
   vault` is the live list.
-- **Worktree isolation** — `vp worktree create|remove|list` gives plan
-  execution its own branch + working tree, keeping agent edits off your
-  checkout until a human merges.
+- **Worktree isolation** — `vp worktree create|remove|list|reconcile` gives
+  plan execution its own branch + working tree under `<root>/.vp/wt/` (a tree
+  an older vp put under `<root>/.wt/` stays managed), keeping agent edits off
+  your checkout until a human merges. `reconcile` is read-only and also
+  reports any unregistered path under either root. `vp paths` prints the
+  canonical worktree and scratch roots (`--wt`, `--tmp`; `--tmp --unit <slug>`
+  creates a git-ignored scratch unit) so no brief hardcodes a path.
 - **Migration** — import existing VibeVault sessions and MemPalace data
   into the palace.
 - **Vault lifecycle** — create vaults, move projects between them, and
@@ -399,6 +404,7 @@ mixed.
 | **Grok Build** | `vp mcp install --grok` | native `.grok/plugins/.../commands/vpc-*.md` + `.grok/skills/` + `/vpc` hub | ✅ **when wired** — `vp hook` accepts Grok's own wire dialect; vibe-palace does not assume it, so MCP capture stays the mechanism to rely on (**inline archive defaults on** for handshake-derived grok/xai with a `transcript`) |
 | **Zed — Claude-shaped ACP agent** (the supported Zed path) | `vp mcp install --zed` | via `AGENTS.md` managed block → `vp_cmd` / `vp_skill` | ✅ full Claude hook path, **fired by archiving the thread** — not by idling, `restart`, or `exit` |
 | **Zed — native pane** (Zed's default) | `vp mcp install --zed` | same managed block | — MCP-only: inline archive when `transcript` is supplied; **fails loud** when it is not |
+| **Codex CLI / IDE** | `vp mcp install --codex` | explicit `$vpc-*` commands and `$vps-*` skills under `.agents/skills/` (implicit invocation disabled) | ✅ trust-gated `vp codex hook session-start` / `session-end`; the SessionEnd archive keeps the Codex file as `codex-raw` (see the Codex section below) |
 | **Cursor** | manual MCP config | `.cursor/rules/vps-*.mdc` (skills) | — |
 | **Any MCP host** | manual MCP config | `vp_cmd` / `vp_skill` tools directly | — |
 
@@ -541,13 +547,19 @@ absorbed most of `vv`'s distinctive strengths.
 | Knowledge graph | — | Temporal entity-relationship graph with time-travel |
 | Friction analytics | `vv friction` / `trends` / `effectiveness` | `vp friction` / `vp trends` / `vp effectiveness` |
 | LLM enrichment | Enrichment at capture time | Agent authors sections directly; optional enrichment layer (ADR-005) |
-| IDE coverage | Claude Code + Zed | Claude Code + Grok Build + Zed + Cursor + any MCP host |
+| IDE coverage | Claude Code + Zed | Claude Code + Grok Build + Zed + Codex CLI/IDE + Cursor + any MCP host |
 | LLM dependency | Optional enrichment layer | None required for capture; optional for tuning |
 
 Zed thread ingestion is also covered: `vp archive threads --adapter zed`
 lists threads and `vp archive create --adapter zed --session-id <id>` reads
 Zed's SQLite thread DB and archives threads by id, alongside the
 default Claude Code JSONL adapter.
+
+A session is archived once: a later capture of the same Claude Code session
+replaces its archive rather than adding a per-day copy. Duplicates left by
+older versions are cleaned with `vp archive dedupe`, a dry run unless you pass
+`--apply`; it removes only archives it hashed and proved redundant, commits the
+removals locally and never pushes (run `vp vault sync`).
 
 In short: `vv` remains a fine passive observer for a single developer;
 reach for `vp` when you want agents to actively *use* shared memory —
@@ -565,7 +577,7 @@ and when more than one person (or more than one project) is involved.
 - [Migration](doc/MIGRATION.md) — migrating from VibeVault and MemPalace
 - [Absorb](doc/absorb.md) — moving existing agent-context files into the vault
 - [Template Policy](doc/TEMPLATE_POLICY.md) — how embedded templates, overrides and resets interact
-- [Release notes: v8.2.0](doc/rollout/v8.2.0-release-notes.md) (earlier: [v7.2.0](doc/rollout/v7.2.0-release-notes.md))
+- [Release notes](doc/rollout/) — one file per release, `v<X.Y.Z>-release-notes.md`; list them with `ls doc/rollout`
 - [PRD](doc/PRD-vibe-palace.md) — full product requirements
 - [ADR 001: Transcript Archive](doc/adr/001-transcript-archive.md) — copyright-provenance ledger format
 - [ADR 003: Vault Write Locking](doc/adr/003-vault-write-locking.md) — per-path locks and the CAS contract
