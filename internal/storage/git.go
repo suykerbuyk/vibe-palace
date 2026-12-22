@@ -197,6 +197,14 @@ func ReconcileProjectGitignore(projectRoot string) error {
 		CanonicalProjectGitignorePatterns, true)
 }
 
+// ReconcileProjectGitignoreLines is ReconcileProjectGitignore for a caller-chosen
+// line set (internal/projectignore drops the patterns that would cover a tracked
+// path and adds narrow globs instead). Same mechanism: exact-line, append-only,
+// untouched when nothing is missing.
+func ReconcileProjectGitignoreLines(projectRoot string, lines []string) error {
+	return reconcileGitignore(filepath.Join(projectRoot, ".gitignore"), lines, true)
+}
+
 // TopUpVaultGitignore appends every VaultGitignorePatterns line missing
 // from an EXISTING <vaultRoot>/.gitignore, preserving the file's content and
 // order verbatim, and returns how many lines it added. When nothing is missing

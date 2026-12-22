@@ -116,3 +116,46 @@ func TestAgentWiringOwnershipUnknownIsAnInfoRowNotAFailure(t *testing.T) {
 		t.Errorf("no Info row says ownership could not be determined:\n%s", rowText(rows))
 	}
 }
+
+// The plan's §1 fixture through the init step: a tracked .gitignore is not
+// modified, the rows name what was skipped and where the rest went.
+func TestProjectGitignoreStepLeavesATrackedGitignoreAlone(t *testing.T) {
+	root := gitRepoWith(t, map[string]string{
+		"CLAUDE.md": "# team\n", ".claude/settings.json": "{}\n", ".gitignore": "node_modules/\n",
+	})
+	rows := stepProjectGitignore(context.Background(), Request{ProjectDir: root})
+	if b, _ := os.ReadFile(filepath.Join(root, ".gitignore")); string(b) != "node_modules/\n" {
+		t.Errorf("tracked .gitignore modified:\n%s", b)
+	}
+	out, err := exec.Command("git", "-C", root, "status", "--porcelain").Output()
+	if err != nil || strings.TrimSpace(string(out)) != "" {
+		t.Errorf("git status --porcelain = %q (%v), want clean", out, err)
+	}
+	if len(rows) != 1 || rows[0].Status != Pass {
+		t.Fatalf("rows = %+v", rows)
+	}
+	d := strings.Join(rows[0].Details, "\n")
+	for _, want := range []string{"info/exclude", "not written: /.claude/ (tracked files under .claude)", "not written: /CLAUDE.md"} {
+		if !strings.Contains(d, want) {
+			t.Errorf("details lack %q:\n%s", want, d)
+		}
+	}
+}
+
+func TestProjectGitignoreStepPrintsTheLinesWhenItCannotApplyThem(t *testing.T) {
+	root := gitRepoWith(t, map[string]string{".gitignore": "node_modules/\n"})
+	ex := filepath.Join(root, ".git", "info", "exclude")
+	_ = os.MkdirAll(filepath.Dir(ex), 0o755)
+	_ = os.Remove(ex)
+	if err := os.Mkdir(ex, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows := stepProjectGitignore(context.Background(), Request{ProjectDir: root})
+	if len(rows) != 1 || rows[0].Status != Info || !strings.Contains(rows[0].Summary, "nothing was written") ||
+		!strings.Contains(strings.Join(rows[0].Details, "\n"), "/AGENTS.md") {
+		t.Fatalf("rows = %+v", rows)
+	}
+	if b, _ := os.ReadFile(filepath.Join(root, ".gitignore")); string(b) != "node_modules/\n" {
+		t.Error("fell back to the tracked .gitignore")
+	}
+}

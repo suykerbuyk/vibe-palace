@@ -16,6 +16,7 @@ import (
 	"github.com/suykerbuyk/vibe-palace/internal/commands"
 	vpctx "github.com/suykerbuyk/vibe-palace/internal/context"
 	"github.com/suykerbuyk/vibe-palace/internal/project"
+	"github.com/suykerbuyk/vibe-palace/internal/projectignore"
 	"github.com/suykerbuyk/vibe-palace/internal/shims"
 	"github.com/suykerbuyk/vibe-palace/internal/skills"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
@@ -598,8 +599,24 @@ func applyAndReport(w, errw io.Writer, projectRoot string, acceptedBlocks []comm
 	// self-heal (ignore host-local vp artifacts) without a full re-init.
 	// Append-only and idempotent; non-fatal — log and carry on.
 	if projectRoot != "" {
-		if err := storage.ReconcileProjectGitignore(projectRoot); err != nil {
+		rep, err := projectignore.Reconcile(projectRoot)
+		if err != nil {
 			slog.Error("project gitignore reconcile error", "err", err)
+		}
+		summary, problem, details := rep.Rows()
+		switch {
+		case problem:
+			fmt.Fprintf(errw, "vp commands upgrade: %s\n", summary)
+			for _, d := range details {
+				fmt.Fprintf(errw, "  %s\n", d)
+			}
+		case len(rep.Skipped) > 0:
+			for _, d := range details {
+				if strings.HasPrefix(d, "skipped ") { // already ignored: not news on a re-run
+					continue
+				}
+				fmt.Fprintf(w, "[ignore] %s\n", d)
+			}
 		}
 		// Same reason, same posture: install the post-commit commit.msg
 		// reaper so an existing clone gets it without a full re-init. It is

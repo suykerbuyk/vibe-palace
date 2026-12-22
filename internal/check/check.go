@@ -17,6 +17,7 @@ import (
 	"github.com/suykerbuyk/vibe-palace/internal/agentfile"
 	"github.com/suykerbuyk/vibe-palace/internal/embedder"
 	"github.com/suykerbuyk/vibe-palace/internal/project"
+	"github.com/suykerbuyk/vibe-palace/internal/projectignore"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
 	"github.com/suykerbuyk/vibe-palace/internal/surface"
 )
@@ -552,24 +553,188 @@ func gitTracksFile(path string) (bool, error) {
 // vp-owned changes and never resets a vault Templates/ override.
 func CheckProjectGitignore(projectRoot string) Result {
 	r := Result{Name: "Project .gitignore", Status: Pass}
-	missing, err := storage.MissingProjectGitignorePatterns(projectRoot)
+	plan, perr := projectignore.BuildPlan(projectRoot)
+	if perr != nil {
+		r.Status = Info
+		r.Summary = "could not tell what git tracks: " + perr.Error()
+		return r
+	}
+	var missing []string
+	var err error
+	if plan.Repo && (plan.GitignoreTracked || len(plan.Skipped) > 0) {
+		// The team owns something vp would otherwise ignore: judge by what git
+		// effectively ignores (.gitignore AND the shared info/exclude, negations
+		// honoured), not by whether a line is present in one file.
+		missing, err = missingEffective(projectRoot, plan.Lines)
+	} else {
+		missing, err = storage.MissingProjectGitignorePatterns(projectRoot)
+	}
 	if err != nil {
 		r.Status = Info
 		r.Summary = "could not read .gitignore: " + err.Error()
 		return r
 	}
-	if len(missing) == 0 {
+	var hides []string
+	if plan.Repo {
+		hides = hiddenTrackedDetails(projectRoot)
+	}
+	if len(missing) == 0 && len(hides) == 0 {
 		r.Summary = "host-local vp artifacts ignored"
+		for _, s := range plan.Skipped {
+			r.Details = append(r.Details, fmt.Sprintf("broad pattern %s not written: %s", s.Pattern, s.Why))
+		}
 		return r
 	}
 	r.Status = Info
-	r.Summary = fmt.Sprintf("%d canonical entry(ies) missing", len(missing))
-	for _, m := range missing {
-		r.Details = append(r.Details, "  "+m)
+	if len(hides) > 0 {
+		r.Summary = "an ignore rule hides new files under a tracked directory"
+		r.Details = append(r.Details, hides...)
 	}
-	r.Details = append(r.Details,
-		"Run `vp commands upgrade --overwrite` (or `vp init`) to reconcile the project .gitignore.")
+	if len(missing) > 0 {
+		if len(hides) == 0 {
+			r.Summary = fmt.Sprintf("%d canonical entry(ies) missing", len(missing))
+		}
+		for _, m := range missing {
+			r.Details = append(r.Details, "  missing: "+m)
+		}
+		// Only when nothing hides tracked paths: that command cannot fix a hiding
+		// rule, and the advice would read as if it could.
+		if len(hides) == 0 {
+			r.Details = append(r.Details,
+				"Run `vp commands upgrade --overwrite` (or `vp init`) to reconcile the project ignore lines.")
+		}
+	}
 	return r
+}
+
+// missingEffective returns the lines whose probe path git does not effectively
+// ignore, by any source.
+func missingEffective(root string, lines []string) ([]string, error) {
+	if len(lines) == 0 {
+		return nil, nil
+	}
+	probes := make([]string, len(lines))
+	for i, l := range lines {
+		probes[i] = projectignore.Probe(l)
+	}
+	v, err := storage.GitPathIgnoreVerdicts(root, probes)
+	if err != nil {
+		return nil, err
+	}
+	var missing []string
+	for i, l := range lines {
+		if !v[probes[i]].Ignored {
+			missing = append(missing, l)
+		}
+	}
+	return missing, nil
+}
+
+// hiddenTrackedDetails reports, for each vp-covered directory that holds tracked
+// files, an ignore rule that would hide a NEW file there. Matching is effective:
+// .gitignore and the shared info/exclude are both read by git, negations are
+// honoured. It names the deciding rule and whether it is committed (in HEAD),
+// uncommitted (worktree only) or local to this clone (info/exclude). Read-only,
+// and its remedy never suggests the commands that create such a rule.
+func hiddenTrackedDetails(root string) []string {
+	dirs := []string{".claude", ".grok", ".agents"}
+	own, err := storage.ProjectOwnership(root, dirs...)
+	if err != nil || !own.Repo {
+		return nil
+	}
+	var tracked, probes []string
+	for _, d := range dirs {
+		if own.IsTracked(d) {
+			tracked = append(tracked, d)
+			probes = append(probes, d+"/vp-probe-x")
+		}
+	}
+	if len(tracked) == 0 {
+		return nil
+	}
+	v, err := storage.GitPathIgnoreVerdicts(root, probes)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for i, d := range tracked {
+		vd := v[probes[i]]
+		if !vd.Ignored {
+			continue
+		}
+		where := ruleOrigin(root, vd)
+		out = append(out, fmt.Sprintf("  %s/ holds tracked files, but %s:%d `%s` (%s) would hide a new file there",
+			d, vd.Source, vd.Line, vd.Pattern, where))
+	}
+	if len(out) > 0 {
+		out = append(out, "Remove the rule, narrow it, or add a `!` exception; vp does not edit a rule it did not write.")
+	}
+	return out
+}
+
+// isGlobalExclude reports whether source is git's global excludes file
+// (core.excludesFile, else git's own default $XDG_CONFIG_HOME/git/ignore or
+// ~/.config/git/ignore), compared by resolved path. Such a rule belongs to this
+// host, not to the repository, so it is never "committed" or "uncommitted".
+func isGlobalExclude(root, source string) bool {
+	global := ""
+	cmd := exec.Command("git", "-C", root, "config", "--get", "core.excludesFile")
+	cmd.Env = storage.SafeGitEnv("GIT_TERMINAL_PROMPT=0")
+	if out, err := cmd.Output(); err == nil {
+		global = strings.TrimSpace(string(out))
+	}
+	home, _ := os.UserHomeDir()
+	switch {
+	case strings.HasPrefix(global, "~/") && home != "":
+		global = filepath.Join(home, global[2:])
+	case global == "":
+		if x := os.Getenv("XDG_CONFIG_HOME"); x != "" {
+			global = filepath.Join(x, "git", "ignore")
+		} else if home != "" {
+			global = filepath.Join(home, ".config", "git", "ignore")
+		}
+	}
+	if global == "" || source == "" {
+		return false
+	}
+	resolve := func(p string) string {
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(root, p)
+		}
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
+		return filepath.Clean(p)
+	}
+	return resolve(global) == resolve(source)
+}
+
+// ruleOrigin says whether the deciding rule is local to this clone, committed, or
+// only in the work tree.
+func ruleOrigin(root string, v storage.IgnoreVerdict) string {
+	if strings.HasSuffix(filepath.ToSlash(v.Source), "info/exclude") {
+		return "local exclude, this clone only"
+	}
+	if isGlobalExclude(root, v.Source) {
+		return "global git excludes, this host only"
+	}
+	rel := v.Source
+	if filepath.IsAbs(rel) {
+		if r, err := filepath.Rel(root, rel); err == nil {
+			rel = r
+		}
+	}
+	cmd := exec.Command("git", "-C", root, "show", "HEAD:"+filepath.ToSlash(rel))
+	cmd.Env = storage.SafeGitEnv("GIT_TERMINAL_PROMPT=0")
+	out, err := cmd.Output()
+	if err == nil {
+		for _, l := range strings.Split(string(out), "\n") {
+			if l == v.Pattern {
+				return "committed"
+			}
+		}
+	}
+	return "uncommitted"
 }
 
 // CheckGitPostCommitHook reports whether the project repo carries the

@@ -19,6 +19,7 @@ import (
 	"github.com/suykerbuyk/vibe-palace/internal/hook"
 	"github.com/suykerbuyk/vibe-palace/internal/plugin"
 	"github.com/suykerbuyk/vibe-palace/internal/project"
+	"github.com/suykerbuyk/vibe-palace/internal/projectignore"
 	"github.com/suykerbuyk/vibe-palace/internal/reconcile"
 	"github.com/suykerbuyk/vibe-palace/internal/shims"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
@@ -635,11 +636,23 @@ func stepHookWiring(_ context.Context, _ Request) []Outcome {
 // row and are logged, mirroring how the vault .gitignore reconcile is treated,
 // so a gitignore hiccup never aborts onboarding.
 func stepProjectGitignore(_ context.Context, req Request) []Outcome {
-	if err := storage.ReconcileProjectGitignore(req.ProjectDir); err != nil {
+	rep, err := projectignore.Reconcile(req.ProjectDir)
+	if err != nil {
 		slog.Error("project gitignore reconcile error", "err", err)
-		return []Outcome{{Status: Info, Summary: "could not reconcile .gitignore: " + err.Error()}}
+		summary, _, details := rep.Rows()
+		if len(rep.Printed) == 0 {
+			summary = "could not reconcile .gitignore: " + err.Error()
+			details = nil
+		} else {
+			details = append([]string{err.Error()}, details...)
+		}
+		return []Outcome{{Status: Info, Summary: summary, Details: details}}
 	}
-	return []Outcome{{Status: Pass, Summary: "host-local vp artifacts ignored"}}
+	summary, problem, details := rep.Rows()
+	if problem {
+		return []Outcome{{Status: Info, Summary: summary, Details: details}}
+	}
+	return []Outcome{{Status: Pass, Summary: summary, Details: details}}
 }
 
 // stepGitPostCommitHook installs the post-commit hook that deletes the
