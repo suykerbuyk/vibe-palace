@@ -62,6 +62,7 @@ func TestIntegrationCheckReachesRealHostRegistry(t *testing.T) {
 	cmd.Env = []string{
 		"PATH=" + shim + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"HOME=" + dirs["home"],
+		"TMPDIR=" + os.Getenv("TMPDIR"),
 		"USERPROFILE=" + dirs["home"],
 		"XDG_CONFIG_HOME=" + dirs["cfg"],
 		"APPDATA=" + dirs["cfg"],

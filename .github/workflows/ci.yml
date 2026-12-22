@@ -213,12 +213,14 @@ jobs:
   # sequential `go test` invocation would trade it away for no benefit) and
   # the per-tier failure granularity of the old artifact uploads.
   #
-  # testinfra.RetainOnFailure names its directory "vp-e2e-<tag>.<random>" —
-  # deliberately the SAME "vp-e2e-<tier>.*" dot-separator convention the old
-  # `mktemp -t` runs used — so these upload globs are unchanged from the bash
-  # era.
+  # testinfra.RetainOnFailure names its directory "vp-e2e-<tag>.<random>", the
+  # "vp-e2e-<tier>.*" dot-separator convention the old `mktemp -t` runs used.
+  # It keeps a failed test's directory only under VP_E2E_KEEP_DIR, which each
+  # job sets and each upload glob starts with.
   init-e2e:
     runs-on: ubuntu-latest
+    env:
+      VP_E2E_KEEP_DIR: /tmp/vp-e2e-keep
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -231,7 +233,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: init-e2e-tmpdir
-          path: /tmp/vp-e2e-init.*
+          path: /tmp/vp-e2e-keep/vp-e2e-init.*
           retention-days: 3
           if-no-files-found: ignore
 
@@ -242,6 +244,8 @@ jobs:
   # E2E-prefixed set for no behavioral reason.
   dispatch-e2e:
     runs-on: ubuntu-latest
+    env:
+      VP_E2E_KEEP_DIR: /tmp/vp-e2e-keep
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -254,12 +258,14 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: dispatch-e2e-tmpdir
-          path: /tmp/vp-e2e-dispatch.*
+          path: /tmp/vp-e2e-keep/vp-e2e-dispatch.*
           retention-days: 3
           if-no-files-found: ignore
 
   githook-e2e:
     runs-on: ubuntu-latest
+    env:
+      VP_E2E_KEEP_DIR: /tmp/vp-e2e-keep
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -272,12 +278,14 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: githook-e2e-tmpdir
-          path: /tmp/vp-e2e-githook.*
+          path: /tmp/vp-e2e-keep/vp-e2e-githook.*
           retention-days: 3
           if-no-files-found: ignore
 
   walkthrough-e2e:
     runs-on: ubuntu-latest
+    env:
+      VP_E2E_KEEP_DIR: /tmp/vp-e2e-keep
     # Same reasoning as workflows-e2e below; this job carried the identical apt
     # step and therefore the identical latent hang, and merely got lucky.
     timeout-minutes: 10
@@ -293,12 +301,14 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: walkthrough-e2e-tmpdir
-          path: /tmp/vp-e2e-walkthrough.*
+          path: /tmp/vp-e2e-keep/vp-e2e-walkthrough.*
           retention-days: 3
           if-no-files-found: ignore
 
   workflows-e2e:
     runs-on: ubuntu-latest
+    env:
+      VP_E2E_KEEP_DIR: /tmp/vp-e2e-keep
     # The harness runs in ~40s (46s job wall-clock on 32166971383). 10 minutes is
     # ~15x that: generous for a slow runner, and short enough that a wedged step
     # is a red job inside ten minutes instead of occupying a runner for the
@@ -318,24 +328,23 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: workflows-e2e-tmpdir
-          path: /tmp/vp-e2e-workflows.*
+          path: /tmp/vp-e2e-keep/vp-e2e-workflows.*
           retention-days: 3
           if-no-files-found: ignore
       # FIXED, not merely ported: the retired bash harness's run.sh deleted
       # its own $TMPROOT on the success path (cleanup trap) before this
       # separate step ever ran, so this upload has been silently uploading
       # nothing on every green run since it was added (if-no-files-found:
-      # ignore swallowed the failure). testinfra's workflowsMetricsDir (see
+      # ignore swallowed the failure). workflowsMetricsDir (see
       # internal/integration/e2e_workflows_test.go) writes metrics.jsonl
-      # under a plain os.MkdirTemp directory with NO cleanup registered
-      # whenever CI=true (which GitHub Actions sets on every job), so the
-      # directory is still here, unmodified, when this step runs.
+      # under VP_E2E_KEEP_DIR with NO cleanup registered, so the directory is
+      # still here, unmodified, when this step runs.
       - name: Upload workflows metrics on success
         if: success()
         continue-on-error: true
         uses: actions/upload-artifact@v6
         with:
           name: workflows-metrics-${{ github.sha }}
-          path: /tmp/vp-e2e-workflows-metrics.*/metrics.jsonl
+          path: /tmp/vp-e2e-keep/vp-e2e-workflows-metrics.*/metrics.jsonl
           retention-days: 14
           if-no-files-found: ignore

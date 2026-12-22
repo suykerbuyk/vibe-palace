@@ -23,17 +23,21 @@ import (
 //     one, and git discovery alone cannot be bounded: GIT_CEILING_DIRECTORIES
 //     does not stop vp's own ancestor check).
 //
+// The directory is a child of a fresh root, and the root is what gets removed,
+// so a sibling the test makes by renaming it (dir+".away") goes too.
+//
 // It tries os.TempDir() first, so under a default TMPDIR nothing changes, and
 // falls back to /dev/shm, /var/tmp and /tmp only when the property does not
 // hold there. A fixture that cannot get an acceptable root fails loudly rather
 // than running with a path that makes it fail for an unrelated reason.
 func TempRoot(t testing.TB, accept func(dir string) bool) string {
 	t.Helper()
-	dir, err := tempRootDir(accept)
+	root, dir, err := tempRootDir(accept)
 	if err != nil {
 		t.Fatalf("%v", err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	recordTempRoot(root)
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	return dir
 }
 
@@ -47,55 +51,29 @@ func FileURLTempRoot(t testing.TB, limit int) string {
 	return TempRoot(t, func(d string) bool { return len("file://"+filepath.ToSlash(d)) <= limit })
 }
 
+// fallbackTempBases are tried when os.TempDir() does not have the property a
+// caller needs.
+var fallbackTempBases = []string{"/dev/shm", "/var/tmp", "/tmp"}
+
 // tempRootDir is TempRoot without a *testing.T: it returns the first fresh
-// directory accept approves, or an error when no candidate root qualifies. The
-// caller removes it.
-func tempRootDir(accept func(dir string) bool) (string, error) {
-	for _, base := range []string{os.TempDir(), "/dev/shm", "/var/tmp", "/tmp"} {
+// directory accept approves and the root to remove, or an error when no
+// candidate root qualifies.
+func tempRootDir(accept func(dir string) bool) (root, dir string, err error) {
+	for _, base := range append([]string{os.TempDir()}, fallbackTempBases...) {
 		if st, err := os.Stat(base); err != nil || !st.IsDir() {
 			continue
 		}
-		dir, err := os.MkdirTemp(base, "vp")
+		root, err := os.MkdirTemp(base, "vp")
 		if err != nil {
 			continue
 		}
-		if accept(dir) {
-			return dir, nil
+		dir := filepath.Join(root, "vp")
+		if err := os.Mkdir(dir, 0o700); err == nil && accept(dir) {
+			return root, dir, nil
 		}
-		_ = os.RemoveAll(dir)
+		_ = os.RemoveAll(root)
 	}
-	return "", fmt.Errorf("no temp root satisfies the fixture's path requirement under TMPDIR, /dev/shm, /var/tmp or /tmp")
-}
-
-// useGitFreeTempDir points TMPDIR at a directory with no enclosing .git when the
-// current one has one, so every t.TempDir() of the package is git-free; a TMPDIR
-// that is already git-free is left alone. It returns what to call after m.Run to
-// restore TMPDIR and remove the directory. RunHermetic calls it, so every
-// package that runs hermetically gets it from one place: `vp init` skips
-// `git init` (and a vault commit lands in the wrong repository) when any
-// ancestor of the vault holds a .git, and the project's scratch TMPDIR may
-// itself sit inside a git work tree.
-func useGitFreeTempDir() (restore func(), err error) {
-	if NoGitAncestor(os.TempDir()) {
-		return func() {}, nil
-	}
-	dir, err := tempRootDir(NoGitAncestor)
-	if err != nil {
-		return nil, err
-	}
-	old, had := os.LookupEnv("TMPDIR")
-	if err := os.Setenv("TMPDIR", dir); err != nil {
-		_ = os.RemoveAll(dir)
-		return nil, err
-	}
-	return func() {
-		if had {
-			_ = os.Setenv("TMPDIR", old)
-		} else {
-			_ = os.Unsetenv("TMPDIR")
-		}
-		_ = os.RemoveAll(dir)
-	}, nil
+	return "", "", fmt.Errorf("no temp root satisfies the fixture's path requirement under TMPDIR, /dev/shm, /var/tmp or /tmp")
 }
 
 // NoGitAncestor reports whether neither dir nor any directory above it holds a

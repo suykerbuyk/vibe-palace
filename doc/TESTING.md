@@ -101,6 +101,64 @@ target: no CI job invokes it (see *CI job shape*).
 
 ---
 
+## Temp files
+
+A test run leaves the temp directory and `/dev/shm` as it found them. Two
+things see to it.
+
+**The guard** is `testutil.RunHermetic`, which every test package calls from
+`TestMain`. It points `TMPDIR` at one new git-free `vpt-*` directory per test
+binary, unsets `GOTMPDIR` (`t.TempDir` would prefer it), and fails the package,
+naming each entry, if anything is left there after `m.Run`, if a `TempRoot`
+fixture survived its test, or if the directory cannot be removed. A test that
+needs a temp file uses `t.TempDir()`; something built once for the whole binary
+uses `testutil.ProcessTempDir`. A helper subprocess that re-enters `TestMain`
+leaves the check to its parent through `VP_TEST_TMPROOT`, which a helper that
+builds its own environment has to pass on. The guard does not see a write to a
+literal `/tmp` or `/dev/shm` path, or a test that moves `TMPDIR` outside its
+root.
+
+**The cleaner** is `internal/testinfra/gatetmp`, which `make test`, `make
+live-canary` and `make integration` build as `build/gatetmp` and run their `go
+test` through. A panic, a `-timeout` or a signal ends a test binary before the
+guard runs; the helper removes the whole run directory anyway. INT, TERM, HUP
+and QUIT are passed on to the command's process group (followed by CONT, so a
+stopped command acts on it), a second INT kills it,
+and whatever the command leaves running in that group gets TERM, then KILL
+after 5 s. The exit status is the command's (128+n for a signal); a failed
+removal turns 0 into 1.
+
+The directory is `<TMPDIR or /tmp>/vp-gate-<uid>/<hash of the checkout path>`,
+the same from run to run so that `go test` still caches results. A `TMPDIR`
+inside a git work tree is passed over for a system temp directory. A lock on
+`<directory>.lock`, held for the whole run, says the directory is in use; the
+kernel drops it however the holder dies, so the next run empties and reuses
+what a killed one left. A second run of one checkout at the same time, or a
+`vp-gate-<uid>` that is not a private directory of yours, gets a random
+directory and is not cached. On Windows the helper only runs the command.
+
+Not covered:
+
+- A bare `go test` that panics or is killed leaves `vpt-*` and `go-build*`, as
+  do the make targets not named above.
+- A SIGKILLed helper (or one sent SIGABRT or SIGSEGV) leaves its command
+  running, and the next run of that checkout takes the lock and empties the
+  directory under it. A `vp-gate-run-*` directory, made when `vp-gate-<uid>`
+  is refused, has no lock and then stays.
+- A `<directory>.lock` that cannot be opened (a directory, a symlink, mode 000)
+  stops every run until it is deleted; the message names it.
+- A process that left the command's process group is not ended.
+- The command is not in the terminal's foreground group: one that reads or
+  reconfigures the terminal stops, and the helper waits until `^C`; `^Z` does
+  not stop it. `go test` gives tests `/dev/null` as stdin.
+
+`testinfra.RetainOnFailure` keeps a failed test's tree only when
+`VP_E2E_KEEP_DIR` names a directory outside any git work tree:
+
+```sh
+VP_E2E_KEEP_DIR=/var/tmp/vp-keep go test -run '^TestIntegrationE2EInit' ./internal/integration/
+```
+
 ## Live-vault canaries
 
 A small class of test runs against the **operator's real vault**, resolved through
@@ -298,7 +356,9 @@ lists them):
 | `workflows-e2e` | `go test -race -run '^TestIntegrationE2EWorkflows' -v ./internal/integration/...` | Exec-based e2e tier; `timeout-minutes: 10`; uploads `metrics.jsonl` on success |
 
 Each of the five e2e jobs (`init-e2e` through `workflows-e2e`) uploads its
-retained tmpdir when it fails (an `if: failure()` upload step).
+retained tmpdir when it fails (an `if: failure()` upload step). Each sets
+`VP_E2E_KEEP_DIR=/tmp/vp-e2e-keep`, without which nothing is retained (see
+*Temp files*).
 
 `make test-full`, `make cover-full` and `make integration` are manual targets
 that no job invokes. So any `TestIntegration*` test that skips under `-short`
@@ -1150,9 +1210,9 @@ since none skip under anything but `-short`.
 **Retained properties**, each independently verifiable (see the migration
 task for the full acceptance list): the walkthrough transcript is written
 directly to `os.Stdout` (not `t.Log`) so it prints on both pass and fail;
-every tier's working directory survives a failure via
-`testinfra.RetainOnFailure` (`/tmp/vp-e2e-<tier>.*`, same convention `ci.yml`'s
-per-tier `if: failure()` artifact upload already globs); and the workflows
+every tier's working directory survives a failure under `VP_E2E_KEEP_DIR` via
+`testinfra.RetainOnFailure` (`vp-e2e-<tier>.*`, which `ci.yml`'s per-tier
+`if: failure()` artifact upload globs); and the workflows
 tier's `metrics.jsonl` now actually reaches its 14-day-retention CI upload —
 see the "Fixed, not merely ported" note below.
 
@@ -1228,16 +1288,12 @@ exec'd binary.
 workflows metrics on success" step ever ran, so that upload had been
 silently uploading nothing on every green run since it was added
 (`if-no-files-found: ignore` swallowed it). The Go port's
-`workflowsMetricsDir` helper writes `metrics.jsonl` under a directory whose
-retention policy depends on where it runs: under CI (`CI=true`, which GitHub
-Actions sets on every job) it is a plain `os.MkdirTemp` directory with **no**
-cleanup registered, so it is still there, unmodified, when the upload step
-runs; outside CI it is `t.TempDir()`, which IS cleaned up automatically, so a
-developer running `make integration` repeatedly over weeks does not
-accumulate one leaked directory per run on their own machine. `ci.yml`'s
-upload glob changed accordingly, from
-`/tmp/vp-e2e-workflows.*/cases/*/metrics.jsonl` to
-`/tmp/vp-e2e-workflows-metrics.*/metrics.jsonl`.
+`workflowsMetricsDir` helper writes `metrics.jsonl` under `VP_E2E_KEEP_DIR`
+with **no** cleanup registered when that variable is set, as `ci.yml` sets it,
+so it is still there when the upload step runs; unset, it is `t.TempDir()`,
+which IS cleaned up, so a developer running `make integration` accumulates
+nothing. The upload glob is
+`/tmp/vp-e2e-keep/vp-e2e-workflows-metrics.*/metrics.jsonl`.
 
 ### `internal/integration/` — Phase 12 Tests (Room Classification)
 | Test | Layers | ONNX? | What it proves |

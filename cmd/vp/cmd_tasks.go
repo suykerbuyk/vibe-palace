@@ -722,6 +722,7 @@ func runTasksEdit(vault *storage.Vault, proj, slug string, out, errOut io.Writer
 	edited, err := os.ReadFile(tmpPath)
 	if err != nil {
 		fmt.Fprintf(errOut, "vp tasks edit: re-read temp file: %v\n", err)
+		fmt.Fprintf(errOut, "the task was not changed; the temp file is %s\n", tmpPath)
 		return cli.ExitSystem
 	}
 	if string(edited) == content {

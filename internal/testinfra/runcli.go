@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/suykerbuyk/vibe-palace/internal/testutil"
 )
 
 // Binary build is cached across the whole test process — `go build` is the
@@ -53,7 +55,7 @@ var realEnviron = os.Environ()
 func BuildVPBinary(t *testing.T) string {
 	t.Helper()
 	vpBinaryOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "vp-integration-bin-")
+		dir, err := testutil.ProcessTempDir("vp-integration-bin-")
 		if err != nil {
 			vpBinaryErr = err
 			return
@@ -160,24 +162,47 @@ func (r CLIResult) Must(t *testing.T) CLIResult {
 	return r
 }
 
-// RetainOnFailure returns a fresh directory under os.TempDir() named
-// "vp-e2e-<tag>.<random>" (dot separator matches the retired bash harnesses'
-// `mktemp -t vp-e2e-<tier>.XXXXXX` convention, so ci.yml's artifact-upload
-// path globs need no edit) that is removed on cleanup UNLESS t.Failed(),
-// matching the bash harnesses' retain-tmpdir-on-failure contract.
-// t.TempDir() cannot express this: its cleanup is unconditional regardless of
-// test outcome, so a failing case would lose its on-disk post-mortem state
-// exactly like a passing one.
+// keepDirEnv names the directory e2e trees are retained in. Unset, nothing
+// outlives its test.
+const keepDirEnv = "VP_E2E_KEEP_DIR"
+
+// KeepDir returns the VP_E2E_KEEP_DIR directory, creating it, or "" when the
+// variable is unset. It fails the test if the directory is inside a git work
+// tree, where a vault fixture cannot be initialised.
+func KeepDir(t *testing.T) string {
+	t.Helper()
+	keep := os.Getenv(keepDirEnv)
+	if keep == "" {
+		return ""
+	}
+	if err := os.MkdirAll(keep, 0o755); err != nil {
+		t.Fatalf("%s: %v", keepDirEnv, err)
+	}
+	if !testutil.NoGitAncestor(keep) {
+		t.Fatalf("%s=%s is inside a git work tree", keepDirEnv, keep)
+	}
+	return keep
+}
+
+// RetainOnFailure returns a fresh directory named "vp-e2e-<tag>.<random>" that
+// is removed on cleanup. With VP_E2E_KEEP_DIR set it is made under that
+// directory and kept when the test failed, so ci.yml can upload it; without
+// the variable it is removed pass or fail, like t.TempDir(), and a failure
+// says how to keep it.
 func RetainOnFailure(t *testing.T, tag string) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "vp-e2e-"+tag+".")
+	keep := KeepDir(t)
+	dir, err := os.MkdirTemp(keep, "vp-e2e-"+tag+".")
 	if err != nil {
 		t.Fatalf("RetainOnFailure: mkdtemp: %v", err)
 	}
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("retained tmpdir: %s", dir)
-			return
+			if keep != "" {
+				t.Logf("retained tmpdir: %s", dir)
+				return
+			}
+			t.Logf("set %s=<dir> to keep this tree", keepDirEnv)
 		}
 		if err := os.RemoveAll(dir); err != nil {
 			t.Logf("RetainOnFailure: cleanup %s: %v", dir, err)

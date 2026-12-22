@@ -113,6 +113,7 @@ func TestIntegrationMigrateLoadsNoModel(t *testing.T) {
 			cmd.Env = []string{
 				"PATH=" + os.Getenv("PATH"),
 				"HOME=" + home,
+				"TMPDIR=" + os.Getenv("TMPDIR"),
 				"USERPROFILE=" + home,
 				"XDG_CONFIG_HOME=" + cfg,
 				"APPDATA=" + cfg,

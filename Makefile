@@ -139,12 +139,24 @@ arch-cites: ## FAIL if doc/ARCHITECTURE.md cites a missing file or a line past E
 	scripts/check-architecture-citations.sh
 
 ##@ Test
+# GATE_TMP gives a test run a private TMPDIR and removes it however the run
+# ends, a panic, a -timeout or Ctrl-C included (see doc/TESTING.md, *Temp
+# files*). It goes in front of the `go test` of `test`, `live-canary` and
+# `integration`, which depend on `gatetmp`. It is built first, not `go run`, so
+# signals and the exit status reach make untouched. On Windows it only runs the
+# command.
+GATE_TMP := build/gatetmp
+
+.PHONY: gatetmp
+gatetmp: ## Build the temp-directory wrapper the test targets run under
+	go build -o $(GATE_TMP) ./internal/testinfra/gatetmp
+
 .PHONY: test
-test: build fmt-check vet ## Build, fmt-check, vet, then race unit tests (-short, no model download) and the live-vault canary
+test: build fmt-check vet gatetmp ## Build, fmt-check, vet, then race unit tests (-short, no model download) and the live-vault canary
 	# -timeout 20m (not go test's 10m default): internal/storage's -race suite runs
 	# ~220s alone but is starved under ./... package-parallelism and can pass 600s,
 	# a parallelism-contention edge, not a hang. The ceiling still catches a real hang.
-	go test -race -short -cover -timeout 20m ./...
+	$(GATE_TMP) go test -race -short -cover -timeout 20m ./...
 	@$(MAKE) --no-print-directory live-canary
 
 # The live-vault canaries measure a vault that lives OUTSIDE this module, so `go
@@ -159,8 +171,8 @@ test: build fmt-check vet ## Build, fmt-check, vet, then race unit tests (-short
 # -v IS LOAD-BEARING: `go test` prints a bare `ok` for a package whose tests all
 # SKIPPED, so without it a skipped canary is visually identical to a passing one.
 .PHONY: live-canary
-live-canary: ## Run the live-vault bootstrap canary uncached and verbose (SKIP is printed, not hidden)
-	go test -count=1 -v -run TestBootstrapLiveVaultStillRestoresASession ./internal/tools/
+live-canary: gatetmp ## Run the live-vault bootstrap canary uncached and verbose (SKIP is printed, not hidden)
+	$(GATE_TMP) go test -count=1 -v -run TestBootstrapLiveVaultStillRestoresASession ./internal/tools/
 
 # THE ONLY THING THAT RUNS THE DERIVED-GATE RULE. That rule type-checks the whole
 # module (go/packages + SSA + a VTA call graph) to derive which commands and tools
@@ -269,8 +281,8 @@ test-full: build vet ## Run full test suite including ONNX integration tests
 	go test -count=1 -cover -v ./...
 
 .PHONY: integration
-integration: build ## Run integration tests only (requires ONNX model)
-	go test -count=1 -run TestIntegration -v ./...
+integration: build gatetmp ## Run integration tests only (requires ONNX model)
+	$(GATE_TMP) go test -count=1 -run TestIntegration -v ./...
 
 # MODEL_TEST_PKGS is DERIVED, never hand-listed: every package outside
 # internal/integration (that tier is `make integration`) with a test file that

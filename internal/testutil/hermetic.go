@@ -61,6 +61,10 @@ var (
 // GIT_CONFIG_GLOBAL itself. A test that writes `git config --global` writes
 // into the fixture and fails the hash check below.
 //
+// It also guards the temp directory: TMPDIR points at one new git-free
+// directory for the whole run, and the package fails, naming each entry, if
+// anything is left in it (see tempguard.go).
+//
 // The fixture is read-only. RunHermetic hashes the whole fixture tree before
 // and after m.Run() and fails the package, naming every added, removed or
 // changed entry, if a test wrote into it — the signature of a test that writes
@@ -88,15 +92,9 @@ func RunHermetic(m *testing.M) int {
 		return 2
 	}
 
-	// A TMPDIR inside a git work tree would put every t.TempDir() vault under an
-	// enclosing .git; move it to a git-free root for the whole package run.
-	restoreTmp, err := useGitFreeTempDir()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "testutil.RunHermetic: %v\n", err)
-		return 2
-	}
-	code := m.Run()
-	restoreTmp()
+	// Every temp file of the run goes under one directory, which must be empty
+	// again afterwards (see tempguard.go).
+	code := runInTempDir(m.Run)
 
 	after, err := hashTree(dir)
 	if err != nil {

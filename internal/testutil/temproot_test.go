@@ -55,7 +55,7 @@ func TestTempRootHonoursTheRequirementAndCleansUp(t *testing.T) {
 	}
 }
 
-func TestUseGitFreeTempDirMovesAGitTmpdirAndRestoresIt(t *testing.T) {
+func TestUsePackageTempDirMovesAGitTmpdirAndRestoresIt(t *testing.T) {
 	outer := t.TempDir()
 	if err := os.Mkdir(filepath.Join(outer, ".git"), 0o755); err != nil {
 		t.Fatal(err)
@@ -65,7 +65,8 @@ func TestUseGitFreeTempDirMovesAGitTmpdirAndRestoresIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("TMPDIR", inside)
-	restore, err := useGitFreeTempDir()
+	t.Setenv(tempRootMarker, "")
+	restore, err := usePackageTempDir()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,17 +83,26 @@ func TestUseGitFreeTempDirMovesAGitTmpdirAndRestoresIt(t *testing.T) {
 	}
 }
 
-func TestUseGitFreeTempDirLeavesAGitFreeTmpdirAlone(t *testing.T) {
-	if !NoGitAncestor(os.TempDir()) {
+func TestUsePackageTempDirMakesAChildOfAGitFreeTmpdir(t *testing.T) {
+	base := t.TempDir()
+	if !NoGitAncestor(base) {
 		t.Skip("this run's TMPDIR is itself inside a git tree")
 	}
-	before := os.TempDir()
-	restore, err := useGitFreeTempDir()
+	setTemp(t, base)
+	t.Setenv(tempRootMarker, "")
+	restore, err := usePackageTempDir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer restore()
-	if os.TempDir() != before {
-		t.Errorf("TMPDIR moved from %q to %q though it was already git-free", before, os.TempDir())
+	root := os.TempDir()
+	if filepath.Dir(root) != base || !strings.HasPrefix(filepath.Base(root), "vpt-") {
+		t.Errorf("TMPDIR = %q, want a vpt- child of %q", root, base)
+	}
+	restore()
+	if got := os.Getenv("TMPDIR"); got != base {
+		t.Errorf("TMPDIR = %q after restore, want %q", got, base)
+	}
+	if _, err := os.Stat(root); !os.IsNotExist(err) {
+		t.Errorf("the package root outlived the run: %v", err)
 	}
 }

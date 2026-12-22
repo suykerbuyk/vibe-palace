@@ -46,32 +46,20 @@ const allTestingMockResponse = `[
 ]`
 
 // workflowsMetricsDir returns the directory this test writes metrics.jsonl
-// into, and is the fix for a confirmed-real, pre-existing bug found while
-// porting this tier: the retired test/e2e/workflows/run.sh's own cleanup
-// trap deleted $TMPROOT on ANY success exit before ci.yml's separate
-// "Upload workflows metrics on success" step ever ran, so that 14-day-
-// retention upload has been silently uploading nothing on every green run
-// (if-no-files-found: ignore swallowed it).
-//
-// Retention policy (criterion 3, and the local-dev-leak Medium finding from
-// review): under CI (the CI env var GitHub Actions sets), return a plain
-// os.MkdirTemp directory with NO t.Cleanup — the process exits long before
-// any garbage collection would matter, and ci.yml's own upload step needs the
-// directory to survive past this test process's exit, which t.TempDir()
-// cannot do (its cleanup is unconditional, pass or fail). Outside CI, return
-// t.TempDir() instead: a developer running `make integration` repeatedly
-// over weeks must not accumulate one leaked directory per run forever, and
-// local runs have no separate upload step reading it after the fact anyway.
+// into. With VP_E2E_KEEP_DIR set (ci.yml's e2e jobs) it is a directory under
+// that one, never removed, so the upload step that runs after the test process
+// can read it. Otherwise it is t.TempDir().
 func workflowsMetricsDir(t *testing.T) string {
 	t.Helper()
-	if os.Getenv("CI") == "true" {
-		dir, err := os.MkdirTemp("", "vp-e2e-workflows-metrics.")
-		if err != nil {
-			t.Fatalf("workflowsMetricsDir: mkdtemp: %v", err)
-		}
-		return dir
+	keep := testinfra.KeepDir(t)
+	if keep == "" {
+		return t.TempDir()
 	}
-	return t.TempDir()
+	dir, err := os.MkdirTemp(keep, "vp-e2e-workflows-metrics.")
+	if err != nil {
+		t.Fatalf("workflowsMetricsDir: mkdtemp: %v", err)
+	}
+	return dir
 }
 
 // metricEmitter appends one JSONL row per call, mirroring lib.sh's

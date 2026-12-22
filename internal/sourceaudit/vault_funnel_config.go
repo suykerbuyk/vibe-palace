@@ -161,6 +161,10 @@ var typecheckAccounted = map[string]accountedIssues{
 		"declaration-conflict|sign_detach_unix.go|detachFromTerminal",
 		"declaration-conflict|sign_detach_windows.go|detachFromTerminal",
 	}},
+	modulePath + "/internal/testinfra/gatetmp": {reason: "build-tag twins (main_unix.go and main_other.go) type-checked together in one package", fingerprints: []string{
+		"declaration-conflict|main_other.go|main",
+		"declaration-conflict|main_unix.go|main",
+	}},
 	modulePath + "/internal/atomicfile": {reason: "build-tag twins (_unix/_windows or _go/_ort files) type-checked together in one package", fingerprints: []string{
 		"declaration-conflict|rename_other.go|retryableRenameErr",
 		"declaration-conflict|rename_windows.go|retryableRenameErr",

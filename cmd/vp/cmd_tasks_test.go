@@ -554,6 +554,27 @@ func TestRunTasksEditEditorAbort(t *testing.T) {
 	}
 }
 
+// An edit that cannot be read back may still be the user's only copy, so the
+// message has to say where it is.
+func TestRunTasksEditRereadFailureNamesTheTempFile(t *testing.T) {
+	v := testVault(t)
+	mkTask(t, v, "test-proj", "vanish", "")
+	dir := t.TempDir()
+	drafts := t.TempDir()
+	t.Setenv("TMPDIR", drafts)
+	t.Setenv("VISUAL", "")
+	t.Setenv("EDITOR", writeStubEditor(t, dir, "rm \"$1\"\n"))
+	assumeTerminal(t)
+
+	var out, errOut bytes.Buffer
+	if code := runTasksEdit(v, "test-proj", "vanish", &out, &errOut); code != cli.ExitSystem {
+		t.Fatalf("exit = %d, want ExitSystem; stderr=%q", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "the temp file is "+filepath.Join(drafts, "vp-task-")) {
+		t.Errorf("stderr does not name the temp file: %q", errOut.String())
+	}
+}
+
 func TestRunTasksEditArchivedGuard(t *testing.T) {
 	v := testVault(t)
 	mkTask(t, v, "test-proj", "gone", "")
@@ -623,12 +644,20 @@ func TestRunTasksEditRefusesAHeaderChange(t *testing.T) {
 			t.Setenv("VISUAL", "")
 			t.Setenv("EDITOR", stub)
 			assumeTerminal(t)
+			// The refused edit is preserved, on purpose: own the directory it
+			// is preserved in.
+			drafts := t.TempDir()
+			t.Setenv("TMPDIR", drafts)
 
 			var out, errOut bytes.Buffer
 			if code := runTasksEdit(v, "test-proj", "hdr", &out, &errOut); code != cli.ExitUser {
 				t.Fatalf("exit = %d, want ExitUser; stdout=%q stderr=%q", code, out.String(), errOut.String())
 			}
 			es := errOut.String()
+			kept, _ := filepath.Glob(filepath.Join(drafts, "vp-task-*.md"))
+			if len(kept) != 1 || !strings.Contains(es, kept[0]) {
+				t.Errorf("the refused edit must be preserved and its path printed: kept %v, stderr %q", kept, es)
+			}
 			if !strings.Contains(es, tc.wantField) {
 				t.Errorf("CLI refusal must name the field %q, got %q", tc.wantField, es)
 			}
