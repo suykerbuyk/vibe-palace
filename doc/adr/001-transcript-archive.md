@@ -3,7 +3,10 @@
 **Status:** Accepted (2026-04-15); the bidirectional note↔manifest link is
 extended by ADR-007 (2026-07-17) — see the note under "Field notes"; amended
 2026-09-28 (the `inline` adapter, signing shipped, git-notes and prune not
-implemented — see the dated notes in place)
+implemented — see the dated notes in place); 2026-11-20 (`regenerated`, and
+repairing an orphaned archive); 2026-12-16 (one live archive per session for
+opted-in adapters; `vp archive dedupe`); 2026-12-21 (`claude-code` joins the
+session-keyed layout)
 **Deciders:** Project owner
 **Context:** Vibe-palace Plan 4 — Transcript Archive / Copyright Provenance Ledger
 

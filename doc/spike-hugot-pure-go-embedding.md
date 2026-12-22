@@ -7,10 +7,10 @@
 > different host with a pre-release binary and have not been re-run (binary
 > size included). The HNSW index the last section assumes is not what ships:
 > at `a32a2d4`, search is an exact brute-force cosine index
-> (`internal/search/vector_index.go:25-30`). ADR-014, which is **Proposed**, not
-> accepted, specifies HNSW as target behaviour, chosen per project by size:
-> `coder/hnsw` behind a wrapper, compiled per host, at or above a measured chunk
-> count; smaller projects keep the exact brute-force index, which is also the
+> (`internal/search/vector_index.go:25-30`). ADR-014 (Accepted 2026-10-02) specifies HNSW as
+> the approximate index for large projects, chosen per project by size: `coder/hnsw` behind a
+> wrapper (`internal/search/hnsw_index.go`, since landed), compiled per host, at or above a
+> measured chunk count; smaller projects keep the exact brute-force index, which is also the
 > test oracle.
 
 ## Date: 2026-04-07

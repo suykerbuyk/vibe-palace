@@ -2,8 +2,8 @@
 
 **Version:** 0.2.0 **Date:** 2026-04-06 (split 2026-08-15) **Authors:** John Suykerbuyk, Claude Opus
 4.6 **Status:** Phases 1–10, 12–18 Implemented | Phase 11 Planned | Host-local search index
-(ADR-014) Accepted, not shipped **Current as of:** v8.2.0 (MCP surface 8, data format 2).
-`vp --version` reports the build.
+(ADR-014) shipped in v10.2.0 **Current as of:** the spec text is written against
+`a32a2d4` (v8.2.0; MCP surface 8, data format 2) in the present tense. `vp --version` reports the build.
 
 > **🔴 THIS DOCUMENT SPECIFIES, IT DOES NOT NARRATE (split 2026-08-15).** It grew
 > to 4,355 lines / 188 KB by fusing a specification with an implementation
@@ -23,7 +23,8 @@
 
 > **Target behaviour: the marker convention (ADR-014).** This document describes the
 > code at `a32a2d4` (v8.2.0) in the present tense. ADR-014 (Accepted 2026-10-02)
-> specifies a redesign of storage and search that is **not shipped**. Its
+> specifies a redesign of storage and search that **shipped in v10.2.0** (see
+`doc/ARCHITECTURE.md`); the requirement-voice text below is the spec that was implemented. Its
 > requirements appear in requirement voice ("must"), each marked with one of two
 > tags:
 >
@@ -1370,12 +1371,13 @@ archive are then deterministic. *(shipped)* Decision and note chunks already car
 date; iteration chunks carry none. The session date must be the **UTC** day of the session's start:
 the timestamp of the first transcript record that carries one, as the archive's adapter reads it, so
 two hosts date the same archive identically. Only for a transcript with no timestamped record must
-it fall back to the manifest's `captured_at` (`internal/archive/manifest.go:42`). `captured_at`
+it fall back to the manifest's `captured_at` (`internal/archive/manifest.go:40`). `captured_at`
 alone is not the session date: it is when the archive was made, and `vp archive create` passes no
 time (`cmd/vp/cmd_archive.go:93-102`), so an old transcript archived today would be dated today. The
 linked session note is not used, because the hook links it after archiving and the link can fail;
-nor is the archive filename's date prefix, which is the archiving day as a local calendar day
-(`internal/archive/archive.go:165-166`) (ADR-014 decision 4).
+nor is the archive filename's date prefix, which is the day the session was FIRST archived, as a
+local calendar day (`internal/archive/archive.go`, `Create`; a session-keyed archive keeps that name when it
+later grows, ADR-001 amendments 2026-12-16 and 2026-12-21) (ADR-014 decision 4).
 
 An importer that writes an archive for an old session must write the session's original
 record timestamps when the source has them. Otherwise (the vibevault importer, whose notes

@@ -4,6 +4,9 @@ This document describes the migration path from vibe-vault to vibe-palace.
 The two systems share the same vault directory and are designed to coexist
 during a gradual transition.
 
+> This document is a historical record of the 2026-04 vibe-vault migration plan; the phases below
+> are complete unless a line says otherwise.
+
 ---
 
 ## Architecture: Shared Vault, Separate Subtrees
@@ -36,8 +39,9 @@ Within the vault, each system owns distinct subtrees:
     └── session-index.json          # session metadata index
 ```
 
-**No write conflicts:** vibe-palace never writes to `Projects/` or
-`.vibe-vault/`. vibe-vault never writes to `palace/`. The `Projects/`
+**No write conflicts (historical, 2026-04, Phase 0):** vibe-palace did not yet write to `Projects/`
+(today it is the active writer of `Projects/<project>/`: sessions, tasks, iterations, resume) and never wrote
+to `.vibe-vault/`. vibe-vault never writes to `palace/`. The `Projects/`
 directory is the shared contract — vibe-vault creates session and workflow
 files there; vibe-palace reads them for import and context injection.
 
@@ -57,7 +61,7 @@ files there; vibe-palace reads them for import and context injection.
 
 ## Migration Phases
 
-### Phase 0: Coexistence (Current)
+### Phase 0: Coexistence (historical, 2026-04)
 
 Both systems run simultaneously. vibe-vault handles session capture via its
 Claude Code hook (`vv hook`). vibe-palace provides MCP tools for context
@@ -74,7 +78,7 @@ injection and semantic search over any content captured through its own
 **What doesn't work yet:**
 - Historical vibe-vault sessions are not searchable via vibe-palace
   (import via `vp migrate vibevault` is implemented but not yet run)
-- vibe-palace has no Claude Code hook equivalent
+- vibe-palace had no Claude Code hook equivalent (hooks ship today: `internal/hook`, `internal/codexhook`)
 
 ### Phase 1: Data Import (PRD Phase 8)
 
@@ -110,9 +114,9 @@ knowledge-graph files, and it loads no embedding model. For each project:
 - A session id of the form `mempalace:<sha256>:<n>` is refused: that is a
   MemPalace import batch id (below), and a session must never carry one.
 
-**Not indexed yet.** The imported archives are not indexed on this host
-until a later release indexes archives; there is nothing to run now. The
-session notes themselves stay searchable as notes. On a host that already
+**Indexing the imported archives.** Run `vp index rebuild` to index them on a host
+(see the host-local search index section below). The session notes themselves stay
+searchable as notes meanwhile. On a host that already
 has an index ledger for the project, the import first adds the source
 hashes of the archives it brings in to that host's baseline set, so they
 are historical backlog there rather than pending work. Only archives with
@@ -444,7 +448,7 @@ vp check
 vp migrate vibevault --dry-run
 vp migrate vibevault
 
-# The sessions are archived; a later release indexes the archives
+# The sessions are archived; build the index from them with: vp index rebuild
 ```
 
 ### After Phase 9 is implemented

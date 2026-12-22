@@ -25,7 +25,7 @@ agent-context file contains non-managed content.
 - Immediately after `vp init` on a project that already has a populated
   `CLAUDE.md` or other agent-context file.
 - Any time `vp check` reports "N file(s) hold content outside the managed
-  block" on its **Agent-file drift** row.
+  block" on its **Agent-file drift** row, for a file git does not track.
 
 ## Routing
 
@@ -90,6 +90,13 @@ the vault afterwards (`vp vault commit --paths … --message …`, or at wrap).
 
 ## Safety
 
+- **A git-tracked agent file is the team's and is never absorbed.** If git tracks `CLAUDE.md`,
+  `AGENTS.md`, `.cursorrules`, `.rules` or `.github/copilot-instructions.md` (ownership comes from git's
+  index: a staged-new or sparse-checkout path counts), absorb reads nothing from it, writes no backup,
+  rewrites nothing and prints `Tracked by git (shared team file, left untouched): <files>`. It would
+  move shared team content into a personal vault and rewrite the team's file. A source that is a
+  symlink out of the project root is likewise listed as unsupported and left untouched. Absorb a tracked
+  file only by first untracking it. (`internal/absorb/planner.go`, `writer.go`, `cmd/vp/cmd_absorb.go`.)
 - Absorb writes only into an initialised project: `Projects/{slug}/` must
   hold an init-scaffold marker (`commands/README.md` or `skills/README.md`)
   or real history (`resume.md`, `iterations.md`, or any file under
@@ -131,6 +138,8 @@ of the names `vp check --check` accepts). When any agent-context file
 contains non-whitespace content outside the managed block, the row is
 Info, not a warning or failure: "N file(s) hold content outside the managed
 block", followed by the file names and "Run `vp absorb` to migrate into the
-vault, or add `<!-- vibe-palace:allow-local -->` to suppress." Suppress
+vault, or add `<!-- vibe-palace:allow-local -->` to suppress." The row does not test ownership
+(`internal/check/check.go` `CheckAgentDrift`), so it still reports content outside the block in a file git
+tracks even though absorb will not touch it; use the marker to silence it there. Suppress
 per-file with a `<!-- vibe-palace:allow-local -->` marker anywhere in the
 file.

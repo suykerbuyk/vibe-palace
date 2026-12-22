@@ -20,7 +20,7 @@ covers how a host resolves a project's vault, and
 [ADR-013](adr/013-vault-project-lifecycle-and-departure-records.md)
 covers the lifecycle commands and departure records. `vp <command> --help`
 is the authoritative flag reference. This guide describes behaviour as of
-v10.2.1.
+v12.2.4.
 
 ## How a host finds a project's vault
 
@@ -135,6 +135,23 @@ Only a `git revert` of the delete commit restores a departed project. A
   `delete`, `vault pull`, `vault sync` and `vault status` act on the global
   `vault_path`. With it, they act on the named vault (the top level of its
   own git repository).
+- **Network git never prompts.** vp runs `fetch`, `push`, `pull`, `clone` and `ls-remote` under ssh
+  `BatchMode=yes` with keepalives (`ServerAliveInterval=15`, `ServerAliveCountMax=4`,
+  `ConnectTimeout=20`); a value you already set in `GIT_SSH_COMMAND` or `core.sshCommand` wins on the
+  command line. A passphrase-protected ssh key therefore needs a running ssh-agent, because the git
+  process group cannot read the terminal and a prompt cannot be answered; a passphrase-protected ssh
+  signing key that is not in ssh-agent can likewise stall vp's commits until their deadline. If `GIT_SSH`
+  is set without `GIT_SSH_COMMAND`, vp cannot add BatchMode and an ssh prompt can only wait out the limit.
+  (`internal/gitenv/sshbatch.go`, `internal/storage/lifecycle_git.go`.)
+- **Publishing a vault to an empty remote.** `vp vault sync` (or `vp vault push`) to a remote that
+  answers and holds no refs at all is a first publication: sync prints `<remote> is empty (no refs);
+  nothing to pull` and pushes the vault's own branch (not the literal `main`). `vp vault status`
+  reports it as `<remote>: remote is empty — N commit(s) to publish (run vp vault sync)`; its JSON carries
+  `remote_empty: true` and the status report is schema 5. A remote that holds ANY ref (another branch such
+  as `master`, or only a tag) is not treated as empty: vp will not publish into what may be the same vault
+  under another name, and the sync reports a stranded remote. An unreachable remote and any auth or
+  protocol error keep the old failure. (`internal/storage/vaultpull.go`, `lifecycle_publish.go`,
+  `vaultstatus.go`.)
 
 ## The commands
 
@@ -164,9 +181,9 @@ A vault carries an immutable **id** (a random UUID v4) and a shared **name** (a 
 `personal` or `quantum`) in `.vibe-palace/vault.toml` ([ADR-018](adr/018-host-vault-registry-and-vault-identity.md)).
 The id is how vp can tell that two paths, or the github and gitlab clones of one vault, are the same
 vault. A vault created by `vp vault init` (`--vault-name NAME`, default the directory's basename) or by
-`vp init` is born with both. A vault created before this release has neither and reads as `id unknown`
+`vp init` is born with both. A vault created before surface 12 has neither and reads as `id unknown`
 until it is back-filled; everything works meanwhile. This is not a data-format change
-(`RequiredDataFormat` stays 2) and it moves the MCP surface from 11 to 12.
+(`RequiredDataFormat` stays 2) and the identity work moved the MCP surface from 11 to 12.
 
 ```sh
 vp vault id                                   # show: "id <uuid>, name personal" or "id unknown"
@@ -554,7 +571,12 @@ What that costs, for a project of a few thousand files:
 - **A commit in the receiving vault waits, with no message, while a copy's
   push runs.** The copy holds that vault's lock while it commits and until
   every remote has the commit. On a slow link that can be minutes.
-- The fetches, the commit and the push each have a 30-minute limit.
+- Every network git call has a limit: 30 seconds for the small ones (`ls-remote`, a remote's live tip,
+  the publish push of `init` and `delete`) and 30 minutes for the project-sized steps (the snapshot and
+  blob fetches, the footprint checkout, `clone`, and the copy's `git add`, `git commit` and publish
+  push). At the limit vp kills git's whole process group, ssh included, so the call returns at the limit
+  and the vault lock is released with it (on Windows only `git` itself is killed). Interrupting vp
+  (Ctrl-C, SIGTERM, SIGHUP, SIGQUIT, or closing the MCP server) ends its git children the same way.
 
 A vault that holds a departure record for a project refuses a copy of that
 project ("a project cannot be copied back over its own departure in v1").
@@ -791,8 +813,8 @@ binary across two hosts, with vault paths that contain spaces, and runs each
 printed line exactly as printed. Host **A** does the move. Host **H** is
 every other host that works on the projects.
 
-**Before you start:** every host that uses these vaults must run a v8
-binary (`vp version --surface` prints `surface: 8` or later). After
+**Before you start:** every host that uses these vaults must run surface 8
+or later (`vp version --surface`; current binaries print 12). After
 installing it, restart every AI host on that host: a running older
 `vp mcp` is not replaced by the install. The first v8-stamped write raises
 the vault's surface floor for every host.
@@ -844,7 +866,7 @@ git -C ~/team-vault log --oneline <copy-commit>..origin/main -- Projects/proj-a 
 Repeat it for each project. Once anyone has written to the project in the
 destination, plain-git undo no longer applies. In v1 a project cannot be
 copied back into a vault that holds its departure record (`vp vault copy`
-refuses), so moving it back is not supported by the commands as of v8.2.0.
+refuses), so moving it back is not supported by the commands as of v12.2.4.
 
 After the undo, every host, A included, pulls **both** vaults:
 `vp vault pull` and `vp vault pull --vault ~/team-vault`. Once the

@@ -6,8 +6,12 @@ lost-update hole*, then *compare-and-set on blind whole-file overwrites*),
 first if you are here to write to `resume.md`*), 2026-08-18 (Windows
 `LockFileEx` and the atomic-rename retry), 2026-09-19 (one ordered pair
 acquisition, `AcquirePair`), 2026-09-27 (what the repo-root key covers),
-2026-10-09 (ADR-014's index locks are separate from this ADR's locks), 2026-11-19 (the lock primitive refuses an ambient vault under test); dated
-in-place corrections 2026-09-28
+2026-10-09 (ADR-014's index locks are separate from this ADR's locks), 2026-10-27 (a `.vp-locks` GC
+coordination lock), 2026-11-19 (the lock primitive refuses an ambient vault under test), 2026-11-22 (vp
+sweeps its own lock sidecars), 2026-12-17 (a session exit commits what it wrote, through a detached child),
+2026-12-18 (single-field note writers refuse before they write), 2026-12-20 (a Codex SessionEnd that loses
+the receipt lock retries, then hands it to the drain child), 2026-12-21 (git deadlines end the process
+group; the shared `info/exclude` lock); dated in-place corrections 2026-09-28
 **Deciders:** Project owner
 **Context:** Vibe-palace vault-write-concurrency — serializing vault read-modify-write
 
@@ -1367,3 +1371,35 @@ which writes nothing. Six concurrent real hooks left 1 receipt (5 of 5 runs).
    artifact; the receipt hand-off passes its `--owned` list regardless and the
    child's commit step re-checks the opt-in.
 6. **Receipts lost before this change are not backfilled.**
+
+## Amendment 2026-12-21 — git deadlines end the process group; the shared `info/exclude` lock
+
+**Status:** Accepted (shipped in the v12.2.4 build: `9cc2bc1`, `d799604`, `7a27f63`; item 3 records `caea1d3`, which shipped earlier, in v12.2.3).
+
+The root lock can be held across git calls (a fetch, a merge, a commit, a push), so what a git
+deadline does decides how long the lock is held.
+
+1. **A deadline ends the whole process group.** A lifecycle or `gitCmd`-family git call runs through
+   `internal/gitproc`: git gets its own process group and the deadline kills the group, so a child (ssh
+   on a stalled link, a filter, a credential helper) can no longer keep the output pipe, or the vault
+   lock, past the limit. The limits are 30 seconds for the small network calls (`ls-remote`, a remote's
+   live tip, the publish push of `init` and `delete`) and 30 minutes for the project-sized steps
+   (`lifecycleNetTimeout`, `lifecycleBulkTimeout`, `internal/storage/lifecycle_git.go`). On Windows
+   `gitproc` is the plain `os/exec` call and only `git` itself is killed. An interrupted `vp` (SIGINT,
+   SIGTERM, SIGHUP, SIGQUIT; or `vp mcp` shutting down) kills every live git group. If vp itself is
+   SIGKILLed, a child can outlive it until ssh's keepalive expires; it holds no vp lock, because the
+   lock file is close-on-exec.
+2. **Network git never prompts.** `fetch`, `push`, `pull`, `clone` and `ls-remote` run under ssh
+   `BatchMode=yes` with `ServerAliveInterval=15`, `ServerAliveCountMax=4` and `ConnectTimeout=20`,
+   composed onto the operator's own ssh command (`internal/gitenv/sshbatch.go`). A process group
+   cannot read the terminal, so a passphrase-protected ssh key must be in ssh-agent: a prompt fails
+   clearly instead of waiting out the limit. A commit that needs a passphrase-protected ssh signing key
+   outside ssh-agent can likewise stall until its deadline (the vault commit runs through `gitCmd`,
+   `internal/storage/vaultsync.go`).
+3. **vp's git reads take no `index.lock`.** `SafeGitEnv` sets `GIT_OPTIONAL_LOCKS=0`
+   authoritatively, so a read never races a committer for the lock this ADR's repo-root key serializes.
+4. **One lock outside `.vp-locks`.** `internal/gitexclude` serializes appends to a clone's
+   `.git/info/exclude` with `vp-ignore.lock` in the git COMMON dir (`vaultlock.AcquireFileWithTimeout`,
+   a 10 s wait budget). It is used by `vp worktree create`, `vp paths --tmp --unit`, the project
+   ignore reconcile and `CLAUDE.local.md`. It guards a project clone's exclude file, not a vault path.
+   This amendment makes no claim about its order relative to the vault root lock.

@@ -1,6 +1,6 @@
 # ADR 017: vibe-palace Worktrees Live Under `<root>/.wt/<slug>` on a Bare-Slug Branch
 
-**Status:** Accepted (2026-10-21)
+**Status:** Accepted (2026-10-21); amended 2026-12-21 (new worktrees under `<root>/.vp/wt`; `<root>/.wt` is read-only legacy)
 **Deciders:** Project owner
 **Context:** Task `worktree-discipline-wt-dir-slug-convention-and-lifecycle`, whose
 "Implementation plan — scoped and decided 2026-10-21" section records seven operator-confirmed
@@ -222,7 +222,7 @@ git ignores it. If `<root>/.vp/` is already ignored (a tracked `.gitignore` rule
 is written. Otherwise `/.vp/` is appended to the repository's **shared `.git/info/exclude`**, never to a
 tracked file, so the first create in any project is safe and needs no commit there. The guarantee is one
 helper (`worktree.EnsureVPIgnored`) that every vp path creating under `.vp/` must use, including the
-future scratch helper.
+scratch helper (`Manager.EnsureScratch`, behind `vp paths --tmp --unit`).
 - It holds a lock in the git common dir across the **whole** create (ensure, `git worktree add`, then
   commit or roll back), so a creator that fails after appending takes back exactly the line it added and
   can never remove a rule another creator is relying on.
@@ -247,3 +247,9 @@ root (role `orphan`, verdict `keep`, never deleted), and `vp paths` prints the c
 --unit <slug>` creates `<root>/.vp/tmp/<slug>` through the same locked, rollback-safe ignore transaction as
 `create`. The shipped command and skill text that names the worktree root follows the new layout. The chair
 skill's scratch convention moved from `.build/chair/` to `.vp/tmp/<unit>/` on the operator's approval (2026-12-21).
+`create` and `remove` name an unregistered path rather than surfacing git's own error, and `vp worktree list`
+prints a one-line pointer in text mode; there is no `remove --orphan`, so an orphan is inspected and removed by
+hand. `vp paths` (`--wt`, `--tmp`, `--legacy-wt`, `--json`) is read-only and writes not even the ignore line;
+only `--tmp --unit <slug>` creates, and it refuses outside a git work tree, through a symlinked `.vp`,
+`.vp/tmp` or unit directory, and over an unignored non-empty `.vp/`; every refusal exits 1 with empty stdout
+(`cmd/vp/cmd_paths.go`, `internal/worktree/scratch.go`).

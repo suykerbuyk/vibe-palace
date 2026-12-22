@@ -1,6 +1,6 @@
 # Architecture: Vibe-Palace
 
-**Last updated:** 2026-10-02
+**Last updated:** 2026-12-21
 
 Vibe-palace is a compiled Go binary that serves as an MCP (Model Context
 Protocol) server for AI-assisted development. It provides context injection,
@@ -50,7 +50,7 @@ over stdio JSON-RPC 2.0.
 | `internal/commands` | Shared command list/upgrade/reset surface over the Resolver | `List`, `Plan`, `Reset`, `RenderUnified` |
 | `internal/reconcile` | Check → Plan → Apply reconcilers for managed config-file tiers | (per-artifact reconcilers) |
 | `internal/templates` | Compiled-in template corpus (incl. the agent doctrine, `templates/doctrine.md`) + override-only reconcile, lock and reset-backup helpers | `PreserveBackup`, `BackupName`, `Lock` |
-| `internal/worktree` | Git-worktree isolation for plan execution (`vp worktree create\|remove\|list`) | `Create`, `Remove`, `List` |
+| `internal/worktree` | Git-worktree isolation for plan execution under `<root>/.vp/wt` (legacy `<root>/.wt` read-only), unregistered-path (orphan) reporting and git-ignored scratch (`vp worktree create\|remove\|list\|reconcile`, `vp paths`, `vp_worktree_reconcile`) | `Create`, `Remove`, `List`, `Reconcile`, `Orphans`, `EnsureScratch` |
 | `internal/check` | Doctor checks for config, vault, embedder, git, agent drift, resume.md caps, host-rooted paths, template drift and the deleted `vp-surface` merge driver | `Run`, `CheckConfig`, `CheckAgentDrift`, `CheckResumeCaps`, `CheckVaultAbsPaths`, `CheckSurfaceMergeDriver` |
 | `internal/slug` | Project-slug validation and normalization | `Slugify`, `Validate` |
 | `internal/surface` | MCP tool-surface `.surface` stamps and the vault data-format manifest (`.vibe-palace/vault.toml`); the fail-stop/warn gate primitives (see *Versioning and the surface gate*) | `MCPSurfaceVersion`, `RequiredDataFormat`, `CheckCompatible`, `EnforceFailStop` |
@@ -65,10 +65,14 @@ over stdio JSON-RPC 2.0.
 | `internal/summarize` | Host-local background queue and drain plumbing for iteration and session-note summarization jobs (`internal/itersummary`, `internal/notesummary` implement its `Summarizer`) | `Summarizer` |
 | `internal/mcphost` | Cross-host registry for registering the MCP server with AI hosts (`vp mcp install/uninstall`) | (per-host registrars) |
 | `internal/plugin` | Generate and register vibe-palace as a Claude Code plugin from a local marketplace | (install helpers) |
-| `internal/sourceaudit` | Static analysis of this repository's own source for known defect classes (write-only fields, uninvoked functions, ungated vault writers, writes outside the funnel, …) | (rule kinds) |
+| `internal/sourceaudit` | Static analysis of this repository's own source for known defect classes (write-only fields, uninvoked functions, ungated vault writers, writes outside the funnel, …); includes `git-exec-unsafe-env` and `git-exec-no-process-group` (every git exec takes its environment from `gitenv` and, in the scoped packages, runs through `gitproc`) and `hermetic-test-main` (every test package's `TestMain` calls `testutil.RunHermetic`) | (rule kinds) |
+| `internal/gitenv` | The environment for a git subprocess: strips repo-local variables, sets `GIT_OPTIONAL_LOCKS=0` authoritatively, and composes ssh `BatchMode` and keepalives onto the operator's own ssh command (see *Git subprocess discipline*) | `SafeGitEnv`, `SSHBatchModeOverride` |
+| `internal/gitproc` | Runs a git subprocess in its own process group so a deadline or a vp shutdown ends the whole process tree, not only git | `Run`, `Output`, `CombinedOutput`, `KillAll`, `InstallSignalHandlers` |
+| `internal/gitexclude` | The one writer of a clone's shared `.git/info/exclude`: one named lock (`vp-ignore.lock`, in the git common dir), append-only lines, byte-exact rollback | `Tx`, `EnsureLines` |
+| `internal/projectignore` | Decides where vp's project ignore lines go given what git tracks: never covers a tracked path, never edits a tracked `.gitignore` | (reconcile entry point) |
 | `internal/wrapstate` | Wrap-state and anchor machinery behind `/wrap` and `/restart`: next iteration, commits and task deltas since the last anchor, dirty flags | (see `vp_collect_wrap_state`) |
 
-Other packages (`apperr`, `chunk`, `detachlaunch`, `gitenv`, `giterr`, `hostsession`, `jobqueue`, `mdfence`, `scopetoken`, and the test helpers `testinfra`, `testutil`, `memorytestutil` and `integration`) are small; all but `chunk` and `integration` carry a `// Package` comment that describes them. List every package with `find internal -mindepth 1 -maxdepth 1 -type d`.
+Other packages (`apperr`, `chunk`, `detachlaunch`, `giterr`, `hostsession`, `jobqueue`, `mdfence`, `scopetoken`, and the test helpers `testinfra`, `testutil`, `memorytestutil` and `integration`) are small; all but `chunk` and `integration` carry a `// Package` comment that describes them. List every package with `find internal -mindepth 1 -maxdepth 1 -type d`.
 
 ---
 
@@ -458,6 +462,42 @@ itself keeps it distinct from the per-path keys the content writers take, so a
 committer that already holds a per-path lock cannot self-deadlock (the paths
 hash to different sidecar files).
 
+### Git subprocess discipline
+
+Every git subprocess vp starts takes its environment from `internal/gitenv.SafeGitEnv`:
+repo-local variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, …) are stripped so the command's
+directory alone picks the repository, and `GIT_OPTIONAL_LOCKS=0` is set authoritatively
+(an inherited `=1` does not win), so a read such as `git status` never takes `.git/index.lock` to
+refresh the index. That closed the capture-commit race that failed with `index.lock: File exists`;
+the repo-root commit lock above still serializes the real writers (`add`, `commit`).
+
+The deadline-bearing git calls in `storage`, `project`, `departure` and `wrapstate` run through
+`internal/gitproc` (`Output`, `CombinedOutput`, `Run`): git gets its own process group, a deadline
+kills the whole group (so a child such as ssh on a stalled link, a clean/smudge filter or a
+credential helper cannot keep the output pipe, or the vault lock, past the limit), the group is killed
+again after `Wait`, and output is drained for at most `WaitDelay`. A git that exited 0 and then left
+a pipe held is a success plus a warning, never a failure, so a push that landed is not rolled back.
+Live groups are registered: `main` installs one handler for SIGINT, SIGTERM, SIGHUP and SIGQUIT
+(`gitproc.InstallSignalHandlers`) that kills every live group and then dies by the same signal; a
+signal ignored at startup (nohup, a background job) stays ignored. `vp mcp` removes that handler,
+owns its shutdown and kills live groups when a signal or the host closing stdin ends it. On Windows
+and any non-unix build `gitproc` is the plain `os/exec` call. Limit: SIGKILL of vp, or a kill of its
+whole process group, can orphan a child until ssh's keepalive expires; it holds no vp lock (the lock
+file is close-on-exec).
+
+The `gitCmd` family's network calls (`fetch`, `push`, `pull`, `clone`, `ls-remote`; the subcommand is
+found past global options such as `-c k=v` and `-C dir`) and the lifecycle path add ssh
+`BatchMode=yes` plus `ServerAliveInterval=15`, `ServerAliveCountMax=4` and `ConnectTimeout=20`
+(`gitenv.SSHBatchModeOverride`). The options compose onto, never replace, the operator's own
+`GIT_SSH_COMMAND` or `core.sshCommand` (ssh takes the first value of a repeated `-o`, so an
+operator's own wins on the command line; an `ssh_config` value of those three keys does not). With
+`GIT_SSH` set and no `GIT_SSH_COMMAND`, vp cannot add BatchMode and says so in the error hint.
+Because the process group cannot read the terminal and BatchMode forbids a prompt, a
+passphrase-protected ssh key must be in ssh-agent (or be an unencrypted deploy key) for these calls;
+a prompt now fails clearly instead of hanging. The sourceaudit rules `git-exec-unsafe-env` and
+`git-exec-no-process-group` keep new call sites on this path (`internal/gitenv/sshbatch.go`,
+`internal/storage/lifecycle_git.go`, `internal/gitproc/gitproc.go`).
+
 ### Vault resolution: 3 tiers (ADR-012)
 
 Which vault a command reads and writes is resolved separately from the settings
@@ -729,14 +769,14 @@ entry with `git rm --cached` and **deletes the file**, concludes the merge or
 continues the rebase, drops an autostash only when it holds nothing but derived
 paths, and reports each path it deleted. It runs at every pull path that can
 leave an unmerged entry: the merge in `pullCore`
-(`internal/storage/vaultpull.go:179`, the merge via `mergeFetchedTip` at `:300`); the rebase in
-`reconcileIfAhead` (`internal/storage/vaultsync.go:993`), reached from a
-commit-and-push (`:306`) and from the mirror prune
-(`internal/storage/vaultsync_verify.go:250`), where the heal runs before the
+(`internal/storage/vaultpull.go:179`, the merge via `mergeFetchedTip` at `:314`); the guarded merge in
+`reconcileIfAhead` (`internal/storage/vaultsync.go:1214`), reached from a
+commit-and-push (`:407`) and from the mirror prune
+(`internal/storage/vaultsync_verify.go:252`), where the heal runs before the
 path's abort on conflict and the abort stays for any non-derived conflict; and
-the push-rejection reconcile's rebase (`reconcileRejectedPush`,
-`vaultsync.go:1836`). The resumed clone's merge is `--ff-only`
-(`internal/storage/vault_clone.go:531`), so it never leaves an unmerged entry
+the push-rejection reconcile's guarded merge (`reconcileRejectedPush`,
+`vaultsync.go:2174`). The resumed clone's merge is `--ff-only`
+(`internal/storage/vault_clone.go:532`), so it never leaves an unmerged entry
 and needs no heal. `UU` on `kg/entities.jsonl` — the migrator rewrote the file
 and a lagging host appended to it — is reported by name and never resolved;
 only the operator attestation (every writer host synced, pushed and left clean)
@@ -744,7 +784,7 @@ prevents it. The heal deletes rather than moves the bytes (ADR-014 decision 11,
 *Delete, not move*): every host rebuilds its index from archives, and the
 `pre-authored-only-<date>` tag holds the pre-migration tree.
 **Explicit staging never re-tracks a derived path** (unconditional):
-`stageInBatches` (`internal/storage/vaultsync.go:1171`) never names one,
+`stageInBatches` (`internal/storage/vaultsync.go:1401`) never names one,
 because `git add -- <path>` on a tracked, ignored file stages it (and exits 1).
 
 The real vault layout requires deep (`**`) matching: triples nest arbitrarily under a source-derived
@@ -939,20 +979,20 @@ last step, hook-less capture and `vp mcp` startup; see *Host-Local Index*.
   ingester for the vault it pulled, passing the vault root and the one project slug it resolved; a
   pull names no archive. The run processes that triggering project first, then every other project
   of that vault with pending archives, within the per-run budget.
-- **Which code paths count as a pull.** Every path that merges or rebases remote commits into the
+- **Which code paths count as a pull.** Every path that merges remote commits into the
   vault:
   - `storage.Pull` (`internal/storage/vaultpull.go:152`), behind both `pullAll` and `gitPull`;
-  - the rebase inside a commit-and-push (`internal/storage/vaultsync.go:993`, in
+  - the guarded merge inside a commit-and-push (`internal/storage/vaultsync.go:1214`, in
     `reconcileIfAhead`), and its second caller, the mirror prune
-    (`internal/storage/vaultsync_verify.go:250`);
-  - the push-rejection reconcile (`internal/storage/vaultsync.go:1836`);
-  - the fast-forward merge in a resumed `vp vault clone` (`internal/storage/vault_clone.go:531`).
+    (`internal/storage/vaultsync_verify.go:252`);
+  - the push-rejection reconcile (`internal/storage/vaultsync.go:2174`);
+  - the fast-forward merge in a resumed `vp vault clone` (`internal/storage/vault_clone.go:532`).
 - **The pull never ingests in-line.** It starts the ingester as a detached process through
   `internal/detachlaunch` and returns at once:
   - setsid on POSIX (`internal/detachlaunch/launch_unix.go:20`);
-  - stdout and stderr go to a log file, never the puller's pipes (`launch.go:96-97`);
+  - stdout and stderr go to a log file, never the puller's pipes (`launch.go:159-160`);
   - on Windows, a new process group with job breakaway (`launch_windows.go:38`). Breakaway is
-    dropped on a fallback retry when the job forbids it (`launch.go:72-77`), and then the child
+    dropped on a fallback retry when the job forbids it (`launch.go:140-144`), and then the child
     can die with the job.
 
   A pull, and the `vp vault sync` or MCP call that contains it, is never delayed by embedding.
@@ -989,6 +1029,15 @@ have to clear first. The order is correctness-critical:
    error (`Pull`/`PushPlain` return `err == nil` and record outcomes per remote),
    and a post-merge re-assert re-scans for genuine dirt plus unmerged index
    entries before pushing over a conflicted tree.
+6. **An empty remote is a first publication, not a strand.** `pullCore` fetches the vault branch by name,
+   and git fails that fetch for an unreachable remote and for an empty one alike, so a failed fetch is
+   asked once more with an `ls-remote` (`remoteHasNoRefs`, `internal/storage/lifecycle_publish.go`). Only a
+   remote that answers and advertises **no refs at all** records no failure and lets the sync go on to
+   push; a remote holding any ref (another branch, only a tag), an unreachable one and any transport,
+   auth or protocol error keep the failure and strand. The push names the vault's own branch
+   (`branchOrMain`), not the literal `main`. `vp vault status` reports such a remote as
+   `<remote>: remote is empty — N commit(s) to publish` and its JSON carries `remote_empty`
+   (status report version 5, `internal/storage/vaultstatus.go`).
 
 `--no-tidy` (CLI) / `no_tidy:true` (MCP) bypasses `SyncVault` entirely and
 restores the old raw pull+push, which refuses on **any** uncommitted change.
@@ -1682,6 +1731,17 @@ into the base branch with `merge --ff-only`, mirroring the epic-orchestrator's
 `vp paths` prints the canonical roots (read-only) and `vp paths --tmp --unit <slug>` creates a
 git-ignored scratch directory under `<root>/.vp/tmp` through the same locked transaction as `Create`.
 
+`.vp/` is guaranteed git-ignored: `Create` and `vp paths --tmp --unit` add `/.vp/` to the clone's
+shared `info/exclude` through `internal/gitexclude` (one lock held across the whole operation,
+append-only, byte-exact rollback on failure), and `/.vp/` is in the canonical project ignore set. The
+legacy `<root>/.wt` is read-only: its worktrees are listed, reconciled and removable, never created.
+`vp worktree list` and the reconcile (`vp_worktree_reconcile`, whose result carries a `layout` block
+equal to `vp paths --json`) also report **unregistered ("orphan") paths** under either root: a child
+git does not know, reported as role `orphan`, verdict `keep`, and never deleted. `create` and `remove`
+name such a path as an unregistered path instead of surfacing git's own error. There is no
+`remove --orphan`: an orphan is inspected and removed by hand
+(`internal/worktree/orphan.go`, ADR-017 amendment 2026-12-21).
+
 ### Tasks and the board (`internal/taskgraph`)
 
 A task is one markdown file under `Projects/<p>/tasks/`, written by
@@ -1827,15 +1887,30 @@ reconciler-owned mirror. Templates flow through four stations:
    `<vault>/Projects/<slug>/{commands,skills}/` with a README stub
    (`TemplateTreeReconciler` in `Scaffold` mode — directory + README, no
    per-file copy). It also reconciles the *consuming project's* repo-root
-   `.gitignore` via `storage.ReconcileProjectGitignore`, appending the
-   host-local AI artifacts vp writes into the project tree
+   `.gitignore` via `storage.ReconcileProjectGitignore` (an untracked or absent `.gitignore` is appended
+   to; see below for a tracked one), covering the host-local AI artifacts vp writes into the project tree
    (`storage.CanonicalProjectGitignorePatterns`: `/CLAUDE.md`,
    `/AGENTS.md`, `/commit.msg`, `/.claude/`, `/.grok/`, `/.agents/`,
-   `/.vibe-palace/`)
-   so they are never committed. `AGENTS.md` is a host-local vp-managed
-   bootstrap shim — `vp init` creates and wires it (the cross-host
-   `agents.md` baseline that teaches `vp_bootstrap_context` + the
-   `vpc-*`/`vps-*` triggers), exactly as it treats `CLAUDE.md`. That project-root reconcile is append-only and
+   `/.vibe-palace/`, `/.vp/`)
+   so they are never committed. `AGENTS.md` is a vp-managed bootstrap shim — `vp init` creates and wires it
+   when it is untracked (the cross-host `agents.md` baseline that teaches `vp_bootstrap_context` + the
+   `vpc-*`/`vps-*` triggers). A tracked `AGENTS.md` is the team's and is skipped; unlike `CLAUDE.md` it has
+   no `.local` fallback (only a tracked `CLAUDE.md` does: `internal/onboard/steps.go`, `localClaudeRow`).
+   In a team repository the reconcile goes through `internal/projectignore`, which asks git's index
+   first: a pattern that would cover a git-tracked path is never written (vp's own `vpc-*`/`vps-*`
+   shim names get narrow globs instead); when `.gitignore` is itself tracked it is never edited and
+   the lines go to the clone's shared `info/exclude` through `gitexclude.EnsureLines`; when
+   neither is possible the lines are printed and nothing is applied. An untracked or absent
+   `.gitignore`, and a directory that is not a work tree, behave as before. `vp check` reports a rule
+   that would hide new files under a tracked `.claude/`, `.grok/` or `.agents/` (an Info row naming
+   `source:line`). Likewise `vp init`, `vp commands upgrade`, `vp absorb` and the host installs never
+   write into a git-tracked agent file (`CLAUDE.md`, `AGENTS.md`, …; ownership is
+   `storage.ProjectOwnership`, from git's index): when the team tracks `CLAUDE.md`, vp's block goes
+   into an excluded, untracked `CLAUDE.local.md` (`internal/agentfile/local.go`; with a CLAUDE file
+   present Claude reads CLAUDE files only, not `AGENTS.md`, unless its *Project instructions* setting
+   is `claude-md-and-agents-md`); a tracked `AGENTS.md` is skipped with no fallback; an agent file
+   symlinked out of the project, or dangling, is refused (`agentfile.ErrOutsideRoot`) and gets no block.
+   The reconcile on an untracked `.gitignore` is append-only and
    idempotent — it never removes or reorders user lines, and a run where
    every canonical line is already present touches nothing. It also runs
    on `vp commands upgrade` so existing projects self-heal, and
@@ -2719,7 +2794,7 @@ the ledger records a different `source_sha256` for that session; a pending re-ar
 session is a supersede (below). This matters because a PreCompact archive and a later SessionEnd archive
 of the same session share ONE path, on the same day or a later one: claude-code and codex-raw are
 session-keyed (ADR-001, amendments 2026-12-16 and 2026-12-21), so a grown source replaces the first
-archive in place (`internal/archive/archive.go:181-184`). That one pass covers the hook's archives (SessionEnd and
+archive in place (`internal/archive/archive.go`, the session-keyed path of `Create`). That one pass covers the hook's archives (SessionEnd and
 PreCompact), archives pulled from other hosts, and inline archives from hook-less hosts.
 
 - **Scope of an automatic run.** An automatic trigger ingests every pending
@@ -2895,7 +2970,7 @@ PreCompact), archives pulled from other hosts, and inline archives from hook-les
   stderr to a log file, never the parent's pipes (`launch.go:96-97`), and on
   Windows a new process group with job breakaway (`launch_windows.go:38`).
   Breakaway is dropped on a fallback retry when the job forbids it
-  (`launch.go:72-77`), and then the child can die with the job. The child's
+  (`launch.go:140-144`), and then the child can die with the job. The child's
   working directory is set away from any checkout, and inherited descriptors,
   including any vault-lock descriptor, are closed; `detachlaunch` sets no
   working directory at `a32a2d4`, so that part is new work for
@@ -2910,13 +2985,13 @@ PreCompact), archives pulled from other hosts, and inline archives from hook-les
   (`HookTimeout`, `internal/hook/settings.go:20`, registered for SessionEnd,
   Stop and PreCompact at `:23`), and embedding runs at about 46–48 s per MiB of
   archive, so session exit is never delayed by indexing. (2) A vault pull that
-  brings in new archives — every code path that merges or rebases remote
+  brings in new archives — every code path that merges remote
   commits into the vault: `storage.Pull` (`internal/storage/vaultpull.go:152`),
-  the rebase inside a commit-and-push (`internal/storage/vaultsync.go:993`) and
-  its second caller, the mirror prune (`internal/storage/vaultsync_verify.go:250`),
-  the push-rejection reconcile (`internal/storage/vaultsync.go:1836`), and the
+  the guarded merge inside a commit-and-push (`internal/storage/vaultsync.go:1214`) and
+  its second caller, the mirror prune (`internal/storage/vaultsync_verify.go:252`),
+  the push-rejection reconcile (`internal/storage/vaultsync.go:2174`), and the
   fast-forward merge in a resumed `vp vault clone`
-  (`internal/storage/vault_clone.go:531`). (3) `vp_capture_session`, after it
+  (`internal/storage/vault_clone.go:532`). (3) `vp_capture_session`, after it
   creates an inline archive on a hook-less host. (4) `vp mcp` startup, as a
   backstop for a spawn lost when the host kills the hook before its last step.
   So an archive is ingested by the next session start or pull at the latest,
@@ -3152,16 +3227,18 @@ chunk only immutable archive content is used, so its date never depends on a lat
 today would be dated today. The linked session note (`vault_rel_session_note`, `:41`) is not used:
 the hook makes that link after archiving (`internal/hook/hook.go:495`, `:516`), and the link can
 fail. The archive filename's `<date>-` prefix is not used either: it is the archiving day, as a
-local calendar day (`internal/archive/archive.go:181-182`). An importer that writes an archive for
+local calendar day (`internal/archive/archive.go:227`, through `CalendarDay`). An importer that writes an archive for
 an old session writes the session's original record timestamps when the source has them. Otherwise —
 the vibevault importer, whose notes carry a session-level `date:` and no per-record timestamps — it
 passes the session's day at **12:00 UTC** as `archive.CreateOptions.Now`, never the clock
 (`sessionNoon`, `internal/migrate/vibevault_archive.go:246-253`), so `captured_at` is `<day>T12:00:00Z` and the fallback
 reads that day on every host. Noon, not midnight, because `archive.Create` takes the filename's day
-from the same `Now` in the process-local zone (`archive.go:181-182`, through `CalendarDay`,
+from the same `Now` in the process-local zone (`archive.go:227`, through `CalendarDay`,
 `internal/storage/clock.go:43-45`): at midnight UTC every host west of UTC would name the file for
 the previous day, and a re-import on another host would miss `Create`'s idempotence skip
-(`archive.go:211-228`) and add a second tracked archive of the session. Noon keeps the filename day
+(the `Skipped` return in `internal/archive/archive.go`) and add a second tracked archive of the session. A
+session-keyed adapter looks the session up under ANY day prefix, so the filename day is the day the session
+was FIRST archived. Noon keeps the filename day
 equal to the session day in every zone within ±11 h of UTC. One helper, `index.SessionDate`, owned
 by `importers-write-the-frozen-tracked-corpus` so that it sits upstream of every caller, serves the
 ingester and the rebuild driver; the decision-chunk writer does not call it. A rebuild of the same
@@ -3579,7 +3656,7 @@ MCP path (vp_capture_session):
 4. After creating an inline archive, spawn the pending-archive ingester,
    detached, and return
 
-Pull paths (storage.Pull, the rebase inside commit-and-push and its second
+Pull paths (storage.Pull, the guarded merge inside commit-and-push and its second
 caller the mirror prune, the push-rejection reconcile, the fast-forward in a
 resumed vp vault clone) and vp mcp startup spawn the same ingester, detached.
 
@@ -4236,7 +4313,11 @@ in ADR-007; the mechanics:
   it sits in, which is authoritative: no non-terminal status in `done/` or
   `cancelled/`, and no terminal status in `tasks/`, the signature of a
   rewrite-then-rename crash), `task-file-validity` (every archived task file
-  passes the whole-file task validator `storage.ValidateWholeTaskFile`).
+  passes the whole-file task validator `storage.ValidateWholeTaskFile`),
+  `archive-redundancy` (`internal/vaultaudit/archive_redundancy.go`; REPORT-ONLY: the older
+  archives of a session that the session's newest archive provably covers — the duplicate and
+  superseded-prefix copies a daemon restart or a day rollover left; a session the decompress budget
+  cannot cover is reported UNKNOWN, never a claim; `vp archive dedupe` is the remedy).
   `palace-store-drawers` (registered at `internal/vaultaudit/audit.go:157`;
   it flags a palace store whose drawer store is empty,
   `internal/vaultaudit/dimensions.go:714`) is skipped on a migrated vault in
@@ -4380,11 +4461,20 @@ source hash is a best-effort stability check, not a snapshot proof. A missing,
 changing, over-limit, or timed-out file is reported as incomplete. Codex does not
 provide a semantic summary in the SessionEnd event, so the receipt says so.
 
-The `codex-raw` adapter keeps ONE live archive per session across calendar days
-(ADR-001, amendment 2026-12-16; `archive.SessionKeyed`): a later-day SessionEnd
+The `codex-raw` and `claude-code` adapters keep ONE live archive per session across calendar days
+(ADR-001, amendments 2026-12-16 and 2026-12-21; `archive.SessionKeyed`; `vp archive dedupe`
+removes the per-day duplicates written before the rule): a later-day SessionEnd
 with an unchanged source is a Skip at the first-day path, a proven-superset
 growth replaces the archive in place with no `.bak`, and any other change is
 staged, then backed up under content-derived names, then installed.
+
+Concurrent SessionEnd hooks each get their receipt: the hook retries its non-blocking receipt locks
+within its 3 s budget and, if it still cannot write the receipt, hands it to the detached drain child
+with `vp drain archives --receipt-manifest`, which retries for up to 30 s and commits it with the
+archive pair (`cmd/vp/cmd_drain_archives.go`). `vp check codex-host` runs a structural check of the
+installed Codex hook rows (descriptors exported from `internal/codexhook`) and returns real verdicts,
+failing when vp's MCP entry is present and the hooks are wrong, missing or duplicated; install and
+uninstall own only rows whose command runs `vp`.
 
 A SessionEnd event is not proof the session ended. Codex's app-server
 self-updater restarts the daemon on each release, and thread teardown sends
