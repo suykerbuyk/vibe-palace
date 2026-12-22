@@ -29,7 +29,7 @@ func TestIntegrationAgentWiringRoundTrip(t *testing.T) {
 		t.Fatalf("detect = %+v, want single CLAUDE.md", targets)
 	}
 
-	res, err := agentfile.Wire(targets[0])
+	res, err := agentfile.Wire(root, targets[0])
 	if err != nil {
 		t.Fatalf("Wire: %v", err)
 	}
@@ -48,7 +48,7 @@ func TestIntegrationAgentWiringRoundTrip(t *testing.T) {
 
 	// Second wire: must report Unchanged; mtime must not change.
 	info1, _ := os.Stat(path)
-	res2, err := agentfile.Wire(targets[0])
+	res2, err := agentfile.Wire(root, targets[0])
 	if err != nil {
 		t.Fatalf("second Wire: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestIntegrationAgentWiringSymlinkDedup(t *testing.T) {
 	if targets[0].DisplayName != "CLAUDE.md" || len(targets[0].Aliases) != 1 || targets[0].Aliases[0] != "AGENTS.md" {
 		t.Errorf("display/aliases = %s/%v", targets[0].DisplayName, targets[0].Aliases)
 	}
-	if _, err := agentfile.Wire(targets[0]); err != nil {
+	if _, err := agentfile.Wire(root, targets[0]); err != nil {
 		t.Fatalf("Wire: %v", err)
 	}
 	// Both paths must see the same content (proves we wrote the underlying file).
@@ -132,13 +132,13 @@ func TestIntegrationAgentWiringThreeRunsIdempotent(t *testing.T) {
 	}
 
 	// Run 1: Added.
-	if r, _ := agentfile.Wire(targets[0]); r.Kind != agentfile.Added {
+	if r, _ := agentfile.Wire(root, targets[0]); r.Kind != agentfile.Added {
 		t.Errorf("run 1 Kind = %v, want Added", r.Kind)
 	}
 	info2Before, _ := os.Stat(path)
 
 	// Run 2: Unchanged.
-	if r, _ := agentfile.Wire(targets[0]); r.Kind != agentfile.Unchanged {
+	if r, _ := agentfile.Wire(root, targets[0]); r.Kind != agentfile.Unchanged {
 		t.Errorf("run 2 Kind = %v, want Unchanged", r.Kind)
 	}
 	info2After, _ := os.Stat(path)
@@ -147,7 +147,7 @@ func TestIntegrationAgentWiringThreeRunsIdempotent(t *testing.T) {
 	}
 
 	// Run 3: Unchanged.
-	if r, _ := agentfile.Wire(targets[0]); r.Kind != agentfile.Unchanged {
+	if r, _ := agentfile.Wire(root, targets[0]); r.Kind != agentfile.Unchanged {
 		t.Errorf("run 3 Kind = %v, want Unchanged", r.Kind)
 	}
 	info3, _ := os.Stat(path)
@@ -165,7 +165,7 @@ func TestIntegrationAgentWiringRestoresTamperedBlock(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 	targets, _ := agentfile.Detect(root)
-	if _, err := agentfile.Wire(targets[0]); err != nil {
+	if _, err := agentfile.Wire(root, targets[0]); err != nil {
 		t.Fatalf("initial wire: %v", err)
 	}
 
@@ -176,7 +176,7 @@ func TestIntegrationAgentWiringRestoresTamperedBlock(t *testing.T) {
 		t.Fatalf("tamper: %v", err)
 	}
 
-	res, err := agentfile.Wire(targets[0])
+	res, err := agentfile.Wire(root, targets[0])
 	if err != nil {
 		t.Fatalf("restore wire: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestIntegrationAgentWiringPerFileIsolation(t *testing.T) {
 		t.Fatalf("targets = %d, want 2", len(targets))
 	}
 	for _, target := range targets {
-		if _, err := agentfile.Wire(target); err != nil {
+		if _, err := agentfile.Wire(root, target); err != nil {
 			t.Errorf("wire %s: %v", target.DisplayName, err)
 		}
 	}

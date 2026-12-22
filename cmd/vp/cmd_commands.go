@@ -245,7 +245,7 @@ func runCommandsUpgrade(opts commandsUpgradeOpts) int {
 	}
 	pendingBlocks := 0
 	for _, b := range blockChanges {
-		if b.Kind != commands.BlockCurrent {
+		if blockActionable(b) {
 			pendingBlocks++
 		}
 	}
@@ -372,7 +372,15 @@ func runCommandsUpgrade(opts commandsUpgradeOpts) int {
 	// Agent-file managed blocks: collect acceptances using the same prompt.
 	acceptedBlocks := make([]commands.BlockChange, 0, len(blockChanges))
 	for _, b := range blockChanges {
-		if b.Kind == commands.BlockCurrent {
+		if !blockActionable(b) {
+			switch b.Kind {
+			case commands.BlockTracked:
+				fmt.Fprintf(opts.Stdout, "[skip] agent-block %s (tracked by git — not modified)\n", b.Target.DisplayName)
+			case commands.BlockOutsideRoot:
+				fmt.Fprintf(opts.Stdout, "[skip] agent-block %s (resolves outside the project root — not modified)\n", b.Target.DisplayName)
+			case commands.BlockOwnershipUnknown:
+				fmt.Fprintf(opts.Stdout, "[skip] agent-block %s (could not tell whether it is tracked by git — not modified)\n", b.Target.DisplayName)
+			}
 			continue
 		}
 		if acceptAll {
@@ -629,6 +637,16 @@ func keptAndStale(overrides, stale int) string {
 	return strings.Join(halves, "; ")
 }
 
+// blockActionable reports whether an agent-file block change is something upgrade
+// may write: a file git tracks (or may track) is reported, never offered.
+func blockActionable(b commands.BlockChange) bool {
+	switch b.Kind {
+	case commands.BlockCurrent, commands.BlockTracked, commands.BlockOwnershipUnknown, commands.BlockOutsideRoot:
+		return false
+	}
+	return true
+}
+
 func printBlockPlan(w io.Writer, changes []commands.BlockChange) {
 	if len(changes) == 0 {
 		return
@@ -644,6 +662,12 @@ func printBlockPlan(w io.Writer, changes []commands.BlockChange) {
 				c.Target.DisplayName, c.PresentSha, c.ExpectedSha)
 		case commands.BlockCurrent:
 			fmt.Fprintf(w, "  current   %s\n", c.Target.DisplayName)
+		case commands.BlockTracked:
+			fmt.Fprintf(w, "  tracked   %s  (tracked by git — not modified)\n", c.Target.DisplayName)
+		case commands.BlockOutsideRoot:
+			fmt.Fprintf(w, "  outside   %s  (resolves outside the project root — not modified)\n", c.Target.DisplayName)
+		case commands.BlockOwnershipUnknown:
+			fmt.Fprintf(w, "  unknown   %s  (could not tell whether it is tracked by git — not modified)\n", c.Target.DisplayName)
 		}
 	}
 }

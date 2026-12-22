@@ -21,7 +21,7 @@ func writeHost(t *testing.T, content string) string {
 
 func TestWireAddsBlockToNonEmptyFile(t *testing.T) {
 	path := writeHost(t, "# CLAUDE.md\n\nExisting user content.\n")
-	res, err := Wire(Target{Path: path, DisplayName: "CLAUDE.md"})
+	res, err := Wire(filepath.Dir(path), Target{Path: path, DisplayName: "CLAUDE.md"})
 	if err != nil {
 		t.Fatalf("Wire: %v", err)
 	}
@@ -46,13 +46,13 @@ func TestWireAddsBlockToNonEmptyFile(t *testing.T) {
 
 func TestWireIdempotentUnchanged(t *testing.T) {
 	path := writeHost(t, "# hello\n")
-	if _, err := Wire(Target{Path: path}); err != nil {
+	if _, err := Wire(filepath.Dir(path), Target{Path: path}); err != nil {
 		t.Fatalf("first Wire: %v", err)
 	}
 	info1, _ := os.Stat(path)
 	data1, _ := os.ReadFile(path)
 
-	res, err := Wire(Target{Path: path})
+	res, err := Wire(filepath.Dir(path), Target{Path: path})
 	if err != nil {
 		t.Fatalf("second Wire: %v", err)
 	}
@@ -76,7 +76,7 @@ func TestWireUpdatesStaleBlock(t *testing.T) {
 	stale := "<!-- vibe-palace:begin v=1 sha=deadbee -->\nOld body text.\n<!-- vibe-palace:end -->"
 	path := writeHost(t, "# head\n\n"+stale+"\n\n# tail\n")
 
-	res, err := Wire(Target{Path: path})
+	res, err := Wire(filepath.Dir(path), Target{Path: path})
 	if err != nil {
 		t.Fatalf("Wire: %v", err)
 	}
@@ -105,7 +105,7 @@ func TestWirePreservesExternalContent(t *testing.T) {
 	after := "\n## Appendix\nLine C\n"
 	path := writeHost(t, before+after)
 
-	if _, err := Wire(Target{Path: path}); err != nil {
+	if _, err := Wire(filepath.Dir(path), Target{Path: path}); err != nil {
 		t.Fatalf("Wire: %v", err)
 	}
 	data, _ := os.ReadFile(path)
@@ -123,7 +123,7 @@ func TestWirePreservesExternalContent(t *testing.T) {
 
 func TestWirePreservesCRLFLineEndings(t *testing.T) {
 	path := writeHost(t, "# CRLF host\r\n\r\nBody.\r\n")
-	if _, err := Wire(Target{Path: path}); err != nil {
+	if _, err := Wire(filepath.Dir(path), Target{Path: path}); err != nil {
 		t.Fatalf("Wire: %v", err)
 	}
 	data, _ := os.ReadFile(path)
@@ -136,7 +136,7 @@ func TestWirePreservesCRLFLineEndings(t *testing.T) {
 	}
 	// Round-trip: a second Wire must report Unchanged (proving the CRLF
 	// version bytes-equals on re-read).
-	res, err := Wire(Target{Path: path})
+	res, err := Wire(filepath.Dir(path), Target{Path: path})
 	if err != nil {
 		t.Fatalf("second Wire: %v", err)
 	}
@@ -149,7 +149,7 @@ func TestWireRestoresManuallyAlteredBlock(t *testing.T) {
 	// Wire once, then a user hand-edits inside the delimiters. Re-wiring
 	// must restore the canonical content without touching outside.
 	path := writeHost(t, "# host\n")
-	if _, err := Wire(Target{Path: path}); err != nil {
+	if _, err := Wire(filepath.Dir(path), Target{Path: path}); err != nil {
 		t.Fatalf("first Wire: %v", err)
 	}
 	data, _ := os.ReadFile(path)
@@ -158,7 +158,7 @@ func TestWireRestoresManuallyAlteredBlock(t *testing.T) {
 		t.Fatalf("tamper: %v", err)
 	}
 
-	res, err := Wire(Target{Path: path})
+	res, err := Wire(filepath.Dir(path), Target{Path: path})
 	if err != nil {
 		t.Fatalf("re-Wire: %v", err)
 	}
@@ -190,7 +190,7 @@ func TestWireUpgradesV1BlockToV2(t *testing.T) {
 	below := "\n\n## Tail section\n\nUser-authored content BELOW the block.\n"
 	path := writeHost(t, above+v1Block+below)
 
-	res, err := Wire(Target{Path: path})
+	res, err := Wire(filepath.Dir(path), Target{Path: path})
 	if err != nil {
 		t.Fatalf("Wire: %v", err)
 	}
@@ -224,7 +224,7 @@ func TestWireUpgradesV1BlockToV2(t *testing.T) {
 	}
 
 	// Second Wire must be Unchanged (round-trip stable).
-	res2, err := Wire(Target{Path: path})
+	res2, err := Wire(filepath.Dir(path), Target{Path: path})
 	if err != nil {
 		t.Fatalf("second Wire: %v", err)
 	}
@@ -303,7 +303,8 @@ func TestFindBlockOffsets(t *testing.T) {
 }
 
 func TestWireMissingFileErrors(t *testing.T) {
-	_, err := Wire(Target{Path: filepath.Join(t.TempDir(), "nope.md")})
+	dir := t.TempDir()
+	_, err := Wire(dir, Target{Path: filepath.Join(dir, "nope.md")})
 	if err == nil {
 		t.Error("expected error for missing file")
 	}

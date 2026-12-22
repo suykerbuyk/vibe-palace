@@ -23,6 +23,9 @@ const (
 	Added
 	// Updated means a block existed but had different content; it was replaced in place.
 	Updated
+	// SkippedTracked means git tracks the file, so it belongs to the team and
+	// was not read, created or modified.
+	SkippedTracked
 )
 
 // Result is what Wire reports back to the caller. PrevSha is the sha from
@@ -79,7 +82,32 @@ var shaRegexp = regexp.MustCompile(`sha=([0-9a-f]+)`)
 // mid-write cannot corrupt the host file. Content outside the delimiters is
 // preserved byte-for-byte. CRLF line endings are preserved when the existing
 // file uses them.
-func Wire(target Target) (Result, error) {
+//
+// root is the project root the target belongs to. Before anything is read or
+// written, Wire asks git whether the target is tracked: a tracked file is the
+// team's, not this host's, and is returned as SkippedTracked with nothing
+// touched. A repository that cannot answer returns an error wrapping
+// ErrOwnershipUnknown, also with nothing touched. A target outside root (as
+// named or through a symlink) is ErrOutsideRoot, nothing touched. Relative
+// paths resolve against root, never the process cwd. An empty or unusable root is
+// such an error, never "not a repository". The root is an argument, not a
+// Target field, so a caller cannot reach the writer without naming one.
+func Wire(root string, target Target) (Result, error) {
+	rt, tracked, err := guard(root, target)
+	if err != nil {
+		return Result{}, err
+	}
+	if tracked {
+		return Result{Kind: SkippedTracked}, nil
+	}
+	// rt, not target: the SAME resolved absolute path the lookup used.
+	rt.Path = resolvedLocation(rt.Path) // write the file itself, never replace a link
+	return wire(rt)
+}
+
+// wire is the unguarded writer. Unexported on purpose: every exported entry
+// point (Wire, EnsureManaged, WireAll) consults git first.
+func wire(target Target) (Result, error) {
 	data, err := os.ReadFile(target.Path)
 	if err != nil {
 		return Result{}, fmt.Errorf("read %s: %w", target.Path, err)

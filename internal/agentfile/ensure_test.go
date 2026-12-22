@@ -16,7 +16,7 @@ func TestEnsureManagedCreatesFileWithBlock(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "AGENTS.md")
 
-	res, err := EnsureManaged(path, "AGENTS.md")
+	res, err := EnsureManaged(filepath.Dir(path), path, "AGENTS.md")
 	if err != nil {
 		t.Fatalf("EnsureManaged: %v", err)
 	}
@@ -38,10 +38,10 @@ func TestEnsureManagedIdempotent(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "AGENTS.md")
 
-	if _, err := EnsureManaged(path, "AGENTS.md"); err != nil {
+	if _, err := EnsureManaged(filepath.Dir(path), path, "AGENTS.md"); err != nil {
 		t.Fatalf("EnsureManaged (first): %v", err)
 	}
-	res, err := EnsureManaged(path, "AGENTS.md")
+	res, err := EnsureManaged(filepath.Dir(path), path, "AGENTS.md")
 	if err != nil {
 		t.Fatalf("EnsureManaged (second): %v", err)
 	}

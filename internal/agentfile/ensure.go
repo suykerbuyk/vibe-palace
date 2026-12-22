@@ -4,24 +4,32 @@
 package agentfile
 
 import (
-	"os"
 	"path/filepath"
 )
 
-// EnsureManaged guarantees the agent file at path exists and carries the
-// managed vibe-palace block, creating an empty file first when missing
-// (Wire requires the file to exist). displayName is used in the wired block.
-func EnsureManaged(path, displayName string) (Result, error) {
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		if err := os.WriteFile(path, []byte{}, 0o644); err != nil {
-			return Result{}, err
-		}
-	} else if err != nil {
+// EnsureManaged guarantees the agent file at path (relative to root, or
+// absolute) exists and carries the managed vibe-palace block, creating an empty
+// file first when missing (Wire requires the file to exist). displayName is used
+// in the wired block.
+//
+// The ownership check runs BEFORE the empty-file create: a path git tracks is
+// never created or written, including a tracked path absent from the work tree
+// (sparse checkout), which is reported as SkippedTracked with no file made.
+func EnsureManaged(root, path, displayName string) (Result, error) {
+	rt, tracked, err := guard(root, Target{Path: path, DisplayName: displayName})
+	if err != nil {
+		return Result{}, err
+	}
+	if tracked {
+		return Result{Kind: SkippedTracked}, nil
+	}
+	path = rt.Path // the resolved path the lookup used
+	if _, err := createExclusive(root, path); err != nil {
 		return Result{}, err
 	}
 	canonical, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		canonical = path
 	}
-	return Wire(Target{Path: canonical, DisplayName: displayName})
+	return wire(Target{Path: canonical, DisplayName: displayName})
 }

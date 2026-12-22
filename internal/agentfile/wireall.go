@@ -76,11 +76,12 @@ func WireAll(projectRoot string, opts ...WireOption) ([]Outcome, []Skip, error) 
 		targets = cfg.override
 	} else {
 		targets, skips = Detect(projectRoot)
+		skips = mergeTrackedAbsent(projectRoot, skips)
 	}
 
 	outcomes := make([]Outcome, 0, len(targets))
 	for _, t := range targets {
-		res, err := Wire(t)
+		res, err := Wire(projectRoot, t)
 		if err != nil {
 			slog.Error("agentfile.WireAll: Wire failed",
 				"op", "agentfile.WireAll", "path", t.Path, "display", t.DisplayName, "err", err)
@@ -88,4 +89,34 @@ func WireAll(projectRoot string, opts ...WireOption) ([]Outcome, []Skip, error) 
 		outcomes = append(outcomes, Outcome{Target: t, Result: res, Err: err})
 	}
 	return outcomes, skips, nil
+}
+
+// mergeTrackedAbsent adds DetectTracked's rows to Detect's skips. A candidate
+// git tracks but the work tree lacks replaces Detect's own row for it (the
+// copilot "create .github/" hint would mislead for a file the team owns). When
+// git cannot say, one row names that and nothing is created.
+func mergeTrackedAbsent(root string, skips []Skip) []Skip {
+	tracked, err := DetectTracked(root)
+	if err != nil {
+		slog.Warn("agentfile.WireAll: could not tell which absent agent files git tracks",
+			"op", "agentfile.WireAll", "root", root, "err", err)
+		return append(skips, Skip{
+			DisplayName: "agent files",
+			Reason:      "could not tell whether absent agent files are tracked by git — none created",
+		})
+	}
+	if len(tracked) == 0 {
+		return skips
+	}
+	drop := map[string]bool{}
+	for _, tr := range tracked {
+		drop[tr.DisplayName] = true
+	}
+	out := make([]Skip, 0, len(skips)+len(tracked))
+	for _, s := range skips {
+		if !drop[s.DisplayName] {
+			out = append(out, s)
+		}
+	}
+	return append(out, tracked...)
 }

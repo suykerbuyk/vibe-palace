@@ -355,6 +355,10 @@ func printReport(w io.Writer, r *absorb.WriteReport) {
 	if len(r.SourceBackedUp) > 0 {
 		fmt.Fprintf(w, "Backups: %s\n", strings.Join(r.SourceBackedUp, ", "))
 	}
+	if len(r.TrackedSkipped) > 0 {
+		fmt.Fprintf(w, "Tracked by git (shared team file, left untouched): %s\n",
+			strings.Join(r.TrackedSkipped, ", "))
+	}
 	if len(r.UnsupportedSkipped) > 0 {
 		fmt.Fprintf(w, "Unsupported (left untouched): %s\n",
 			strings.Join(r.UnsupportedSkipped, ", "))

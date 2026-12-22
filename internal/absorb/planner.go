@@ -6,6 +6,7 @@ package absorb
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -59,13 +60,16 @@ type Plan struct {
 // rewriter can preserve it). Unsupported sources appear here with
 // Supported=false and zero Items in the plan.
 type PlannedSource struct {
-	Source        Source
-	AbsPath       string
-	DisplayPath   string
-	Original      []byte
-	HadBlock      bool
-	Supported     bool
-	UsesCRLF      bool
+	Source      Source
+	AbsPath     string
+	DisplayPath string
+	Original    []byte
+	HadBlock    bool
+	Supported   bool
+	UsesCRLF    bool
+	// Tracked is true when git tracks the file: it is the team's, so absorb
+	// neither reads its sections into the vault nor backs up or rewrites it.
+	Tracked       bool
 	ContributedAt []int // indexes into Plan.Items; empty when Supported=false
 }
 
@@ -79,6 +83,26 @@ func BuildPlan(projectRoot string) (*Plan, error) {
 	for _, t := range targets {
 		src := SourceForDisplayName(t.DisplayName)
 		if src == nil {
+			continue
+		}
+		tracked, terr := agentfile.IsTracked(projectRoot, t)
+		if errors.Is(terr, agentfile.ErrOutsideRoot) {
+			// A link out of the project: not ours to read or rewrite. Listed as
+			// unsupported (left untouched), never absorbed.
+			plan.Sources = append(plan.Sources, PlannedSource{
+				Source: src, AbsPath: t.Path, DisplayPath: t.DisplayName,
+			})
+			continue
+		}
+		if terr != nil {
+			return nil, fmt.Errorf("absorb %s: %w", t.DisplayName, terr)
+		}
+		if tracked {
+			// A shared team file: absorbing it would move shared content into a
+			// personal vault and rewrite the team's file. Reported, never read.
+			plan.Sources = append(plan.Sources, PlannedSource{
+				Source: src, AbsPath: t.Path, DisplayPath: t.DisplayName, Tracked: true,
+			})
 			continue
 		}
 		data, err := os.ReadFile(t.Path)

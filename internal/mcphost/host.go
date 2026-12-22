@@ -96,7 +96,7 @@ func Registry() []Host {
 // empty one first when missing. Targeting AGENTS.md specifically (rather than
 // agentfile.WireAll) avoids disturbing a CLAUDE.md the operator manages.
 func ensureAgentsFile(projectRoot string) (agentfile.Result, error) {
-	return agentfile.EnsureManaged(filepath.Join(projectRoot, "AGENTS.md"), "AGENTS.md")
+	return agentfile.EnsureManaged(projectRoot, filepath.Join(projectRoot, "AGENTS.md"), "AGENTS.md")
 }
 
 // backupFile copies path to path+".vp.bak" before mutation. No-op when the file

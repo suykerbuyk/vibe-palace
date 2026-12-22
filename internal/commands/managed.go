@@ -4,7 +4,8 @@
 package commands
 
 import (
-	"path/filepath"
+	"errors"
+	"fmt"
 
 	"github.com/suykerbuyk/vibe-palace/internal/agentfile"
 )
@@ -20,10 +21,25 @@ const (
 	BlockStale BlockChangeKind = "stale"
 	// BlockCurrent means the block matches the embedded sha.
 	BlockCurrent BlockChangeKind = "current"
+	// BlockTracked means git tracks the file: it is the team's, so it is never
+	// offered for a rewrite and never applied.
+	BlockTracked BlockChangeKind = "tracked"
+	// BlockOwnershipUnknown means a repository was identified but git could not
+	// say whether the file is tracked; it is treated like BlockTracked (fail
+	// closed) and reported.
+	BlockOwnershipUnknown BlockChangeKind = "ownership-unknown"
+	// BlockOutsideRoot means the file resolves outside the project root (a
+	// symlink out of the project); it is never written.
+	BlockOutsideRoot BlockChangeKind = "outside-root"
 )
 
 // BlockChange describes a single agent file's managed-block status.
 type BlockChange struct {
+	// Root is the project root the scan ran against. ApplyAgentBlocks wires
+	// against it; deriving a root from Target.Path is wrong for
+	// .github/copilot-instructions.md and for a symlinked file whose canonical
+	// path lives elsewhere.
+	Root string
 	// Target is the detected agent file (CLAUDE.md, AGENTS.md, …).
 	Target agentfile.Target
 	// Kind is the comparison result.
@@ -43,11 +59,25 @@ func ScanAgentBlocks(projectRoot string) ([]BlockChange, error) {
 
 	out := make([]BlockChange, 0, len(targets))
 	for _, t := range targets {
+		tracked, terr := agentfile.IsTracked(projectRoot, t)
+		if terr != nil {
+			kind := BlockOwnershipUnknown
+			if errors.Is(terr, agentfile.ErrOutsideRoot) {
+				kind = BlockOutsideRoot
+			}
+			out = append(out, BlockChange{Root: projectRoot, Target: t, Kind: kind, ExpectedSha: expected})
+			continue
+		}
+		if tracked {
+			out = append(out, BlockChange{Root: projectRoot, Target: t, Kind: BlockTracked, ExpectedSha: expected})
+			continue
+		}
 		sha, present, err := agentfile.ScanBlock(t.Path)
 		if err != nil {
 			return nil, err
 		}
 		bc := BlockChange{
+			Root:        projectRoot,
 			Target:      t,
 			PresentSha:  sha,
 			ExpectedSha: expected,
@@ -73,27 +103,31 @@ func ScanAgentBlocks(projectRoot string) ([]BlockChange, error) {
 // Thin wrapper over agentfile.WireAll with WithTargets — the orchestrator
 // owns the Wire loop so all three wiring call sites share one code path.
 func ApplyAgentBlocks(changes []BlockChange) error {
-	var targets []agentfile.Target
-	var projectRoot string
+	// Group by the root each change was scanned against.
+	var roots []string
+	byRoot := map[string][]agentfile.Target{}
 	for _, c := range changes {
-		if c.Kind == BlockCurrent {
+		switch c.Kind {
+		case BlockCurrent, BlockTracked, BlockOwnershipUnknown, BlockOutsideRoot:
 			continue
 		}
-		targets = append(targets, c.Target)
-		if projectRoot == "" {
-			projectRoot = filepath.Dir(c.Target.Path)
+		if c.Root == "" {
+			return fmt.Errorf("apply agent block for %s: change carries no project root", c.Target.DisplayName)
 		}
+		if _, ok := byRoot[c.Root]; !ok {
+			roots = append(roots, c.Root)
+		}
+		byRoot[c.Root] = append(byRoot[c.Root], c.Target)
 	}
-	if len(targets) == 0 {
-		return nil
-	}
-	outcomes, _, err := agentfile.WireAll(projectRoot, agentfile.WithTargets(targets...))
-	if err != nil {
-		return err
-	}
-	for _, oc := range outcomes {
-		if oc.Err != nil {
-			return oc.Err
+	for _, root := range roots {
+		outcomes, _, err := agentfile.WireAll(root, agentfile.WithTargets(byRoot[root]...))
+		if err != nil {
+			return err
+		}
+		for _, oc := range outcomes {
+			if oc.Err != nil {
+				return oc.Err
+			}
 		}
 	}
 	return nil

@@ -346,18 +346,20 @@ func stepAgentWiring(_ context.Context, req Request) []Outcome {
 	projectRoot := req.ProjectDir
 
 	// Guarantee AGENTS.md *exists* so the WireAll pass below wires it and
-	// reports it. AGENTS.md is a host-local vp-managed bootstrap shim
-	// (gitignored, like CLAUDE.md) and the cross-host behavioral baseline;
-	// WireAll only wires *pre-existing* agent files, so a fresh project would
-	// otherwise never get one. We create an EMPTY file (not the managed block
-	// itself) so WireAll remains the sole wirer and honestly reports "block
-	// added" on a fresh init rather than "unchanged". Non-fatal: a failure must
-	// not abort init — log and let WireAll proceed.
+	// reports it, WHEN it is host-local. AGENTS.md is a vp-managed bootstrap shim
+	// and the cross-host behavioral baseline; WireAll only wires *pre-existing*
+	// agent files, so a fresh project would otherwise never get one. We create an
+	// EMPTY file (not the managed block itself) so WireAll remains the sole wirer
+	// and honestly reports "block added" on a fresh init rather than "unchanged".
+	//
+	// The creation runs behind the ownership guard: a project whose team tracks
+	// AGENTS.md (even one absent from this sparse checkout) owns it, and an empty
+	// host-local file is never made in its place — WireAll/DetectTracked report
+	// the skip. Non-fatal: a failure must not abort init — log and let WireAll
+	// proceed.
 	agentsPath := filepath.Join(projectRoot, "AGENTS.md")
-	if _, err := os.Stat(agentsPath); os.IsNotExist(err) {
-		if werr := os.WriteFile(agentsPath, []byte{}, 0o644); werr != nil {
-			slog.Error("create AGENTS.md baseline", "err", werr)
-		}
+	if _, _, werr := agentfile.EnsureExists(projectRoot, agentsPath); werr != nil {
+		slog.Error("create AGENTS.md baseline", "err", werr)
 	}
 
 	// Snapshot legacy-content flags before WireAll rewrites files, so the
@@ -392,6 +394,33 @@ func stepAgentWiring(_ context.Context, req Request) []Outcome {
 		display := t.DisplayName
 		if len(t.Aliases) > 0 {
 			display += " (→ " + strings.Join(t.Aliases, ", ") + ")"
+		}
+		if errors.Is(oc.Err, agentfile.ErrOutsideRoot) {
+			rows = append(rows, Outcome{
+				Status:  Info,
+				Summary: display + " — resolves outside the project root — not modified",
+				Details: []string{oc.Err.Error()},
+			})
+			continue
+		}
+		if errors.Is(oc.Err, agentfile.ErrOwnershipUnknown) {
+			// Repository identified, tracked-status lookup failed: refuse this
+			// file, but never fail init for it (D6).
+			rows = append(rows, Outcome{
+				Status:  Info,
+				Summary: display + " — could not tell whether it is tracked by git — not modified",
+				Details: []string{oc.Err.Error()},
+			})
+			continue
+		}
+		if oc.Err == nil && oc.Result.Kind == agentfile.SkippedTracked {
+			// The team's file: no block, no legacy-content/absorb suggestion
+			// (absorbing a shared file would move team content into a personal vault).
+			rows = append(rows, Outcome{
+				Status:  Info,
+				Summary: display + " — tracked by git — not modified",
+			})
+			continue
 		}
 		if driftSet[t.DisplayName] {
 			driftFiles = append(driftFiles, t.DisplayName)

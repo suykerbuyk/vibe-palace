@@ -28,7 +28,7 @@ func TestScanAgentBlocks_Missing_Stale_Current(t *testing.T) {
 	targets, _ := agentfile.Detect(proj)
 	for _, tgt := range targets {
 		if tgt.DisplayName == "AGENTS.md" {
-			if _, err := agentfile.Wire(tgt); err != nil {
+			if _, err := agentfile.Wire(proj, tgt); err != nil {
 				t.Fatalf("wire AGENTS.md: %v", err)
 			}
 		}

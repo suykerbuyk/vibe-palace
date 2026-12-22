@@ -48,7 +48,9 @@ type WriteReport struct {
 	SourceRewritten    []string
 	SourceBackedUp     []string
 	UnsupportedSkipped []string
-	PointerLines       []string
+	// TrackedSkipped lists sources git tracks: left untouched, never absorbed.
+	TrackedSkipped []string
+	PointerLines   []string
 }
 
 // Apply executes plan against opts.Vault. It is the caller's responsibility
@@ -178,6 +180,10 @@ func Apply(plan *Plan, opts WriteOptions) (*WriteReport, error) {
 
 	// Pass 4: rewrite source files and drop backups.
 	for _, ps := range plan.Sources {
+		if ps.Tracked {
+			report.TrackedSkipped = append(report.TrackedSkipped, ps.DisplayPath)
+			continue
+		}
 		if !ps.Supported {
 			report.UnsupportedSkipped = append(report.UnsupportedSkipped, ps.DisplayPath)
 			continue
@@ -433,6 +439,18 @@ func renderResumeScratch(items []Item, pointerLines []string, date string) strin
 // writing a backup first. Returns the repo-relative backup path when one
 // was written.
 func rewriteSourceFile(ps PlannedSource, opts WriteOptions) (string, error) {
+	// Ownership guard, BEFORE the backup and the rewrite below: this function
+	// rewrites the source with atomicfile.Write itself, ahead of the Wire call that
+	// would otherwise be the first guard, so Wire's guard alone is too late. It is
+	// re-asked here (not only in the planner) so a hand-built or stale plan cannot
+	// reach a tracked file.
+	tracked, terr := agentfile.IsTracked(opts.ProjectRoot, agentfile.Target{Path: ps.AbsPath, DisplayName: ps.DisplayPath})
+	if terr != nil {
+		return "", fmt.Errorf("refusing to rewrite %s: %w", ps.DisplayPath, terr)
+	}
+	if tracked || ps.Tracked {
+		return "", fmt.Errorf("refusing to rewrite %s: tracked by git (a shared team file)", ps.DisplayPath)
+	}
 	// Backup.
 	backupDir := filepath.Join(opts.ProjectRoot, ".vibe-palace")
 	// ProjectRoot is a caller option (and --project-root on the CLI), so it can
