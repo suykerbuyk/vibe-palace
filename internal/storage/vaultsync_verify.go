@@ -686,6 +686,25 @@ func ReadCommittedBlob(vaultPath, rel string) (blob []byte, found bool, err erro
 	return blob, err == nil, err
 }
 
+// ReadBranchBlob is ReadCommittedBlob at the tip of the branch HEAD names, and
+// returns that branch's ref. A detached HEAD (a rebase is one) is an error: a
+// commit made there is on no branch, so a caller asking "does a branch hold
+// these bytes?" must get no. Memory harvest asks before it deletes a native
+// original.
+func ReadBranchBlob(vaultPath, rel string) (blob []byte, branch string, found bool, err error) {
+	branch, err = gitCmd(vaultPath, 10*time.Second, "symbolic-ref", "-q", "HEAD")
+	if err != nil {
+		// Exit 1 is -q's silent answer for a detached HEAD.
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return nil, "", false, errors.New("the vault HEAD is detached, so no commit is on a branch; check out a branch and harvest again")
+		}
+		return nil, "", false, fmt.Errorf("cannot read the vault HEAD: %w", err)
+	}
+	blob, found, err = committedBlobAt(vaultPath, branch, rel)
+	return blob, branch, found, err
+}
+
 // treeEntryOID looks rel up in the tree of rev. An empty listing means the
 // path is absent there — which `git cat-file blob <rev>:<rel>` cannot
 // distinguish from a git fault (both exit 128), and conflating the two would

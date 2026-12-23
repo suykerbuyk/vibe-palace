@@ -41,14 +41,19 @@ func cmdMemoryHarvest() *cli.Command {
 		Name:     "memory harvest",
 		Synopsis: "vp memory harvest [--dry-run] [--no-push]",
 		Description: "Drain Claude's host-local auto-memory for the current working directory " +
-			"into the synced vault at Projects/<project>/memory/, then DELETE the host-local " +
-			"originals (a one-way harvest: the vault becomes the single source of truth). " +
+			"into the synced vault at Projects/<project>/memory/, commit, then DELETE the " +
+			"host-local originals the vault's branch holds (a one-way harvest: the vault becomes " +
+			"the single source of truth). A failed commit is an error and deletes nothing. " +
+			"Originals are also kept, and listed with the reason, when the branch cannot be shown " +
+			"to hold them: a detached HEAD, an ignored path, a vault inside another repository, " +
+			"or git_enabled = false on a vault with a .git entry. " +
 			"Typed memory files are routed by metadata.type; identical content already in the " +
 			"vault is deduped; a same-name file with different content is written with a " +
-			".harvested-<ts> suffix rather than clobbered; the MEMORY.md index is dropped. " +
+			".harvested-<ts> suffix rather than clobbered; the MEMORY.md index is dropped " +
+			"unless a drained memory file is kept. " +
 			"The routed files are committed and pushed to all remotes (downgrading to a " +
 			"local-only commit when none are configured); --no-push commits locally only, " +
-			"and --dry-run classifies without mutating anything. A non-Claude host with no " +
+			"and --dry-run classifies without mutating anything (it cannot foresee a commit that fails or a detached HEAD). A non-Claude host with no " +
 			"native memory dir is a clean no-op.",
 		Flags: memoryHarvestFlags,
 		Examples: []cli.Example{
@@ -122,19 +127,21 @@ func cmdMemoryHarvest() *cli.Command {
 			fmt.Printf("project: %s\nnative dir: %s\n", slug, res.NativeDir)
 			printMemoryList("Routed", res.Routed)
 			printMemoryList("Conflicted (written with .harvested-<ts> suffix)", res.Conflicted)
-			printMemoryList("Deduped (identical, dropped)", res.DedupSkipped)
+			printMemoryList("Deduped (identical to the vault)", res.DedupSkipped)
 			printMemoryList("Index skipped", res.IndexSkipped)
 			if len(res.Unclassified) > 0 {
 				printMemoryList("Unclassified (defaulted to project)", res.Unclassified)
 			}
 
 			if fv.Bool("--dry-run") {
-				printMemoryList("Would delete host-local", res.DeletedHostLocal)
+				printMemoryList("Would delete host-local, once the branch holds them", res.DeletedHostLocal)
+				printKept("Would keep host-local", res)
 				fmt.Println("dry run: nothing was mutated")
 				return cli.ExitOK
 			}
 
 			printMemoryList("Deleted host-local", res.DeletedHostLocal)
+			printKept("Kept host-local", res)
 			switch {
 			case unreadable:
 				fmt.Fprintf(os.Stderr, "vp memory harvest: the memory files are routed; the commit was not attempted: %v\n", err)
@@ -155,4 +162,13 @@ func cmdMemoryHarvest() *cli.Command {
 			return cli.ExitOK
 		},
 	}
+}
+
+// printKept lists the originals a harvest left in place, and why.
+func printKept(header string, res *memory.Result) {
+	if len(res.KeptHostLocal) == 0 {
+		return
+	}
+	printMemoryList(header, res.KeptHostLocal)
+	fmt.Printf("kept because: %s\n", res.KeptReason)
 }

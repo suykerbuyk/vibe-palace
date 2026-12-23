@@ -3043,7 +3043,11 @@ typed files into the vault, dedup of identical content, `.harvested-<ts>`
 suffixing on same-name/different-content, `MEMORY.md` index drop, host-local
 deletion of routed/deduped/index originals, dry-run zero-mutation reporting, the
 native-missing clean no-op (Grok/Zed), and the commit-if-dirty step that catches
-direct `vp_memory_write`s.
+direct `vp_memory_write`s. `harvest_originals_test.go` pins the order copy,
+commit, confirm, delete: originals stay on a failed commit, a detached HEAD, an
+uncommitted or ignored copy, a nested, broken or unreadable-setting vault and a
+git-disabled repository; a retry reuses its conflict copy; a file edited during
+the run is kept; `MEMORY.md` stays with any kept file.
 
 ### `internal/tools` — Memory MCP Tools (`memory_tools_test.go`)
 

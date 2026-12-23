@@ -277,11 +277,16 @@ func MemoryHarvestTool(vault *storage.Vault) mcp.Tool {
 		Name:     "vp_memory_harvest",
 		Mutating: true,
 		Description: "Harvest (one-way drain) Claude's host-local native auto-memory for the " +
-			"given cwd into Projects/<project>/memory/, deleting the host-local originals and " +
-			"committing the routed files. Typed files route by metadata.type; identical content " +
-			"is deduped; same-name/different-content is written with a .harvested-<ts> suffix; " +
-			"the MEMORY.md index is dropped. dry_run classifies without mutating; push (default " +
-			"true) pushes the commit. A non-Claude host with no native dir is a clean no-op.",
+			"given cwd into Projects/<project>/memory/, committing the routed files, then deleting " +
+			"the host-local originals the vault's branch holds. A failed commit is an error and " +
+			"deletes nothing. Originals are also kept, and listed in kept_host_local with " +
+			"kept_reason, when the branch cannot be shown to hold them (detached HEAD, ignored " +
+			"path, vault inside another repository, git_enabled = false on a vault with a .git " +
+			"entry). Typed files route by metadata.type; identical " +
+			"content is deduped; same-name/different-content is written with a .harvested-<ts> " +
+			"suffix; the MEMORY.md index is dropped unless a drained file is kept. dry_run classifies " +
+			"without mutating and cannot foresee a failed commit or a detached HEAD; push (default true) pushes the commit. A non-Claude host with no " +
+			"native dir is a clean no-op.",
 		Schema: memoryHarvestSchema,
 		Handler: func(ctx context.Context, params json.RawMessage) (any, error) {
 			vault := vaultFromCtx(ctx, vault)

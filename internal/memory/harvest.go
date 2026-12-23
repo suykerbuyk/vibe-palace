@@ -5,8 +5,9 @@
 // auto-memory into the synced vault. Claude writes typed memory files (with a
 // metadata.type frontmatter) under ~/.claude/projects/<encoded-cwd>/memory/.
 // Harvest drains that directory: it routes each typed file into the vault at
-// Projects/<slug>/memory/, then DELETES the host-local original — so the vault
-// becomes the single source of truth and recall happens via bootstrap, not via
+// Projects/<slug>/memory/, commits, and DELETES the host-local original only
+// once the vault's branch holds it (see originals.go) — so the vault becomes
+// the single source of truth and recall happens via bootstrap, not via
 // host-local re-injection. Grok/Zed (which have no native memory dir) are a
 // clean skip, never an error.
 package memory
@@ -27,8 +28,8 @@ import (
 )
 
 // memoryIndexFile is Claude's native memory index. It is an index of memories,
-// not a memory itself: it is skipped from routing but still deleted host-local
-// (an orphaned index would re-inject a stale, dangling pointer set next
+// not a memory itself: it is skipped from routing and deleted host-local once
+// no drained file is kept (an orphaned index would re-inject a stale, dangling pointer set next
 // session).
 const memoryIndexFile = "MEMORY.md"
 
@@ -67,9 +68,14 @@ type Result struct {
 	Unclassified     []string `json:"unclassified"`       // missing/unknown type → default-routed (logged)
 	NameRejected     []string `json:"name_rejected"`      // unportable/colliding NAME → skipped, left host-local for human
 	DeletedHostLocal []string `json:"deleted_host_local"` // host-local originals removed (incl. MEMORY.md)
-	Committed        bool     `json:"committed"`
-	CommitSHA        string   `json:"commit_sha"`
-	PushDowngraded   bool     `json:"push_downgraded"`
+	// KeptHostLocal lists drained originals (and MEMORY.md) left in place
+	// because the vault could not be shown to hold them; KeptReason says why.
+	// A later harvest dedups them against the vault copy and tries again.
+	KeptHostLocal  []string `json:"kept_host_local,omitempty"`
+	KeptReason     string   `json:"kept_reason,omitempty"`
+	Committed      bool     `json:"committed"`
+	CommitSHA      string   `json:"commit_sha"`
+	PushDowngraded bool     `json:"push_downgraded"`
 	// RemoteResults reports the per-remote push outcome ("ok" or the error
 	// string). Empty when nothing was pushed (local-only commit, downgrade, or
 	// no commit). Surfacing it prevents a failed push from being reported as a
@@ -110,20 +116,22 @@ func NativeDirFromCwd(cwd string) (string, error) {
 	return filepath.Join(home, "projects", encoded, "memory"), nil
 }
 
-// Harvest drains the native memory dir into the vault and (non-dry) deletes the
-// host-local originals, then commits the routed memory files. See the package
-// doc and Result fields for the full contract.
+// Harvest drains the native memory dir into the vault, commits the routed
+// memory files, and (non-dry) deletes the host-local originals the vault's
+// branch holds. The order is copy, commit, confirm, delete: a commit that is
+// refused, fails or lands on a detached HEAD leaves the originals. See the
+// package doc and Result fields for the full contract.
 func Harvest(opts Options) (*Result, error) {
 	res := &Result{NativeDir: opts.NativeDir}
 
 	vault := storage.NewVault(opts.VaultRoot)
 	ts := time.Now().Unix()
 
-	// Host-local paths to delete after a successful drain (non-dry). Index files
-	// are tracked separately so they are deleted even though they were not
-	// routed.
-	var toDelete []string
-	var indexToDelete []string
+	// Drained originals, deleted only after the commit is confirmed (non-dry).
+	// Index files are tracked separately: they are not routed, and go only when
+	// no drained original stays.
+	var toDelete []original
+	var indexToDelete []original
 
 	// Stat the native dir. A missing or non-dir native dir (Grok/Zed/never-used
 	// host) is NOT an early return: drained stays false (no files to route or
@@ -152,10 +160,11 @@ func Harvest(opts Options) (*Result, error) {
 			base := filepath.Base(m)
 
 			// MEMORY.md (and any case variant) is an index, never a memory. Skip
-			// from routing but mark for host-local deletion (step 4).
+			// from routing; removeOriginals decides whether it goes.
 			if strings.EqualFold(base, memoryIndexFile) {
 				res.IndexSkipped = append(res.IndexSkipped, base)
-				indexToDelete = append(indexToDelete, m)
+				data, _ := os.ReadFile(m) // unreadable: the pre-delete compare keeps it
+				indexToDelete = append(indexToDelete, original{path: m, read: data})
 				continue
 			}
 
@@ -177,9 +186,9 @@ func Harvest(opts Options) (*Result, error) {
 
 			rel := base
 			meta.Rel = rel
-			if !validTypes[meta.Type] {
-				slog.Warn("harvest: unclassified memory, defaulted to project",
-					"file", base, "declared_type", meta.Type)
+			declaredType := meta.Type
+			unclassified := !validTypes[meta.Type]
+			if unclassified {
 				meta.Type = defaultType
 				res.Unclassified = append(res.Unclassified, rel)
 			}
@@ -213,14 +222,35 @@ func Harvest(opts Options) (*Result, error) {
 				}
 				defer release()
 
+				// take records that the vault's dest now stands for this
+				// original; a fresh write of an unclassified one is logged once.
+				take := func(dest string, wrote bool) {
+					if wrote && unclassified {
+						slog.Warn("harvest: unclassified memory, defaulted to project",
+							"file", base, "declared_type", declaredType)
+					}
+					toDelete = append(toDelete, original{path: m, dest: dest, read: data, meta: meta, body: body})
+				}
+
 				// Compare against any existing vault file at the same rel.
 				existMeta, existBody, readErr := vault.ReadMemory(opts.Project, rel)
+				// An earlier run that kept its original may already have written
+				// this content under a conflict name: reuse it, or every retry
+				// adds one more copy.
+				same := readErr == nil && memoryEqual(existMeta, existBody, meta, body)
+				if !same && !errors.Is(readErr, os.ErrNotExist) {
+					if copyRel, ok := conflictCopyHolding(vault, opts.Project, rel, meta, body); ok {
+						res.DedupSkipped = append(res.DedupSkipped, copyRel)
+						take(copyRel, false)
+						return nil
+					}
+				}
 				switch {
 				case readErr == nil:
-					if memoryEqual(existMeta, existBody, meta, body) {
+					if same {
 						// Identical content already in the vault → drop, drain host-local.
 						res.DedupSkipped = append(res.DedupSkipped, rel)
-						toDelete = append(toDelete, m)
+						take(rel, false)
 						return nil
 					}
 					// Same rel, different content → write to a suffixed name so the
@@ -238,7 +268,7 @@ func Harvest(opts Options) (*Result, error) {
 						}
 					}
 					res.Conflicted = append(res.Conflicted, conflictRel)
-					toDelete = append(toDelete, m)
+					take(conflictRel, true)
 					return nil
 				case !errors.Is(readErr, os.ErrNotExist):
 					// An existing vault file is present but unreadable/unparseable (e.g.
@@ -260,7 +290,7 @@ func Harvest(opts Options) (*Result, error) {
 						}
 					}
 					res.Conflicted = append(res.Conflicted, conflictRel)
-					toDelete = append(toDelete, m)
+					take(conflictRel, true)
 					return nil
 				}
 				// readErr is os.ErrNotExist → no existing file; route normally.
@@ -276,7 +306,7 @@ func Harvest(opts Options) (*Result, error) {
 					}
 				}
 				res.Routed = append(res.Routed, rel)
-				toDelete = append(toDelete, m)
+				take(rel, true)
 				return nil
 			}(); err != nil {
 				return nil, err
@@ -286,29 +316,38 @@ func Harvest(opts Options) (*Result, error) {
 
 	// DryRun: ZERO mutation. Report what WOULD be deleted and return.
 	if opts.DryRun {
-		for _, m := range toDelete {
-			res.DeletedHostLocal = append(res.DeletedHostLocal, filepath.Base(m))
-		}
-		for _, m := range indexToDelete {
-			res.DeletedHostLocal = append(res.DeletedHostLocal, filepath.Base(m))
+		rule := originalsRuleFor(opts.VaultRoot)
+		for _, o := range append(toDelete, indexToDelete...) {
+			if rule.keep != "" && len(toDelete) > 0 {
+				res.KeptHostLocal = append(res.KeptHostLocal, filepath.Base(o.path))
+				res.KeptReason = rule.keep
+				continue
+			}
+			res.DeletedHostLocal = append(res.DeletedHostLocal, filepath.Base(o.path))
 		}
 		return res, nil
 	}
 
-	// Step 3+4: delete host-local originals (routed/deduped/conflict-handled)
-	// and the index. Deleting the index is critical: a surviving MEMORY.md would
-	// re-inject a stale pointer set next session for files just drained. Only
-	// runs when there was a drain; native-missing has nothing to delete.
+	// Commit BEFORE any delete. A commit error returns here with every original
+	// still in place.
+	res, err := commitHarvest(opts, res)
+	if res == nil {
+		return nil, err
+	}
+	// err can be non-nil beside a Result (git_enabled unreadable): the rule
+	// below then keeps the originals.
 	if drained {
-		for _, m := range append(toDelete, indexToDelete...) {
-			if rmErr := os.Remove(m); rmErr != nil && !os.IsNotExist(rmErr) {
-				return nil, fmt.Errorf("delete host-local %s: %w", m, rmErr)
-			}
-			res.DeletedHostLocal = append(res.DeletedHostLocal, filepath.Base(m))
+		if derr := removeOriginals(opts, res, toDelete, indexToDelete); derr != nil {
+			return nil, derr
 		}
 	}
+	return res, err
+}
 
-	// Step 5: commit the memory dir (plus the .surface stamp it produces), staged
+// commitHarvest commits the memory dir and fills the Result's commit fields. It
+// returns a nil Result only with a fatal error.
+func commitHarvest(opts Options, res *Result) (*Result, error) {
+	// Commit the memory dir (plus the .surface stamp it produces), staged
 	// recursively. Nothing else commits memory (it is outside tidy's sweep
 	// rules), so harvest owns the commit — and it must catch files written
 	// directly to the vault via vp_memory_write, not just files it routed.

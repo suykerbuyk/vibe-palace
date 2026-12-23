@@ -58,9 +58,17 @@ every agent.
 wired into `vp hook` at **SessionEnd only** drain Claude's host-local native
 memory into the vault. Harvest routes each typed file into
 `Projects/<slug>/memory/`, dedupes identical content, writes same-name/
-different-content under a `.harvested-<ts>` suffix, drops the `MEMORY.md` index,
-and then **deletes the host-local originals** (including `MEMORY.md` — a
-surviving index would re-inject a stale pointer set next session). It is
+different-content under a `.harvested-<ts>` suffix, commits, and then **deletes
+the host-local originals** (including `MEMORY.md` — a surviving index would
+re-inject a stale pointer set next session). The order is copy, commit,
+confirm, delete (`internal/memory/originals.go`): an original goes only when the
+tip of the branch the vault's HEAD names holds its content, and it has not
+changed since it was read. A vault with no repository has no commit to wait for.
+Originals are kept when the commit fails, HEAD is detached, the path is ignored,
+the vault is inside another repository, git is unavailable or the repository is
+broken, `git_enabled` cannot be read, or `git_enabled = false` and the vault has
+a `.git` entry; `MEMORY.md` is then kept too (a file harvest rejects or cannot read does not keep it), and the next harvest reuses the
+copy already written. It is
 strictly one-way: the vault becomes the single source of truth. A non-Claude
 host with no native dir is a clean no-op, never an error
 (`internal/memory/harvest.go`). Stop and PreCompact hook events never harvest.
