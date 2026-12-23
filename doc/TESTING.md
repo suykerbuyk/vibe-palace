@@ -3767,6 +3767,20 @@ reads never take `.git/index.lock`: `gitenv.SafeGitEnv` sets
 `GIT_OPTIONAL_LOCKS=0` authoritatively (`TestSafeGitEnvIsLockFreeAuthoritatively`
 in `internal/gitenv/gitenv_test.go`).
 
+### A left-over `index.lock` is named and kept
+
+`internal/storage/index_lock_guidance_test.go`. A failed git command names the lock and keeps it, through
+each runner that writes the index (`_GitFailureNamesTheLockAndTheCheck`, `_StdinCommitNamesTheLock`,
+`_UpdateIndexRollbackNamesTheLock`, `_GitAddNamesTheLock`, `_LinkedWorktreeNamesItsOwnLock`); a failure
+the lock did not cause is not annotated (`_UnrelatedGitFailureIsNotAnnotated`);
+`TestIndexLockGuidance_PerOS` pins the per-OS commands. An index writer killed at its deadline names the
+lock (`_KilledIndexWriterNamesTheLock`, a stub git); a killed read or network command does not
+(`_KilledReadOrNetworkCommandIsNotAnnotated`). Copy and delete refuse before the marker
+(`*_PreexistingLockRefusesBeforeTheMarker`), name the lock on a re-run (`*_RerunOverLockNamesItAndKeepsIt`)
+and when it appears after the preflight (`*_LockAfterThePreflightIsNamed`); a redo that only publishes
+still succeeds (`TestCopy_RedoPublishSucceedsWithALockPresent`), and `TestInitVault_RerunOverALockSucceeds`
+pins that init's restart is unchanged.
+
 ### Every test package is hermetic and TMPDIR-independent
 
 Each package with tests has `func TestMain(m *testing.M) { os.Exit(testutil.RunHermetic(m)) }`

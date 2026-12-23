@@ -471,6 +471,12 @@ directory alone picks the repository, and `GIT_OPTIONAL_LOCKS=0` is set authorit
 refresh the index. That closed the capture-commit race that failed with `index.lock: File exists`;
 the repo-root commit lock above still serializes the real writers (`add`, `commit`).
 
+A lock left by a killed git is named where the failure happens (`internal/storage/index_lock.go`): one
+helper annotates a failed command whose text names `index.lock` while the file exists, in `gitCmd`,
+`gitCmdStdin`, the index rollback (`git update-index`) and `GitAdd`/`GitAddForce`. An index-writing
+command killed at its deadline is annotated whenever the file exists. vp never removes the lock of an
+existing vault; `vault init`'s restart removes the unpublished directory that run made, lock included. `vault copy` and a full `vault project delete` also refuse on it before writing their marker.
+
 The deadline-bearing git calls in `storage`, `project`, `departure` and `wrapstate` run through
 `internal/gitproc` (`Output`, `CombinedOutput`, `Run`): git gets its own process group, a deadline
 kills the whole group (so a child such as ssh on a stalled link, a clean/smudge filter or a

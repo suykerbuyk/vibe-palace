@@ -630,7 +630,7 @@ func GitAdd(dir string, paths ...string) error {
 	cmd := exec.Command("git", args...)
 	cmd.Env = SafeGitEnv()
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git add %v in %s: %s: %w", paths, dir, bytes.TrimSpace(out), err)
+		return fmt.Errorf("git add %v in %s: %s%s: %w", paths, dir, bytes.TrimSpace(out), indexLockNote(dir, string(out)), err)
 	}
 	return nil
 }
@@ -653,7 +653,7 @@ func GitAddForce(dir string, paths ...string) error {
 	cmd := exec.Command("git", args...)
 	cmd.Env = SafeGitEnv()
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git add -f %v in %s: %s: %w", paths, dir, bytes.TrimSpace(out), err)
+		return fmt.Errorf("git add -f %v in %s: %s%s: %w", paths, dir, bytes.TrimSpace(out), indexLockNote(dir, string(out)), err)
 	}
 	return nil
 }

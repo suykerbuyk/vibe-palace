@@ -320,6 +320,14 @@ func ApplyCopy(req CopyRequest) (*CopyResult, error) {
 		return nil, merr
 	}
 
+	// Before the marker: a run that cannot write the index would leave its
+	// files and marker behind, with a rollback that fails on the same lock. The
+	// redo above is not gated, since one that only publishes needs no index.
+	if lock, err := indexLockPresent(req.Vault); err != nil {
+		return nil, err
+	} else if lock != "" {
+		refusals = append(refusals, lock)
+	}
 	if err := refuseOnPendingDepartures(req.Vault); err != nil {
 		refusals = append(refusals, err.Error())
 	}

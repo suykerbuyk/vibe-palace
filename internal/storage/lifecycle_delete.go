@@ -409,7 +409,15 @@ func planDeleteLocked(held *vaultlock.Held, req DeleteRequest, dest *destination
 	switch {
 	case len(present) == len(req.Projects):
 		plan.Mode = DeleteFull
-		err = planFullDelete(held, req, dest, plan)
+		if err = planFullDelete(held, req, dest, plan); err == nil {
+			// Before the marker: a delete that cannot write the index would
+			// keep its marker over a rollback that fails on the same lock.
+			// Leftovers-only runs write no index and are not gated.
+			var lock string
+			if lock, err = indexLockPresent(root); err == nil && lock != "" {
+				err = fmt.Errorf("refusing: %s", lock)
+			}
+		}
 	case len(departed) == len(req.Projects):
 		plan.Mode = DeleteLeftovers
 		err = planLeftoversOnly(held, req, plan)

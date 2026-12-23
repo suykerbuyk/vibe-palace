@@ -655,7 +655,7 @@ func restoreIndexEntries(vaultPath string, paths []string, before map[string][]s
 		cmd.Env = SafeGitEnv()
 		cmd.Stdin = strings.NewReader(strings.Join(remove, "\x00") + "\x00")
 		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("git update-index --force-remove: %s: %w", bytes.TrimSpace(out), err)
+			return fmt.Errorf("git update-index --force-remove: %s%s: %w", bytes.TrimSpace(out), indexLockNote(vaultPath, string(out)), err)
 		}
 	}
 	if len(add) > 0 {
@@ -663,7 +663,7 @@ func restoreIndexEntries(vaultPath string, paths []string, before map[string][]s
 		cmd.Env = SafeGitEnv()
 		cmd.Stdin = strings.NewReader(strings.Join(add, "\x00") + "\x00")
 		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("git update-index --index-info: %s: %w", bytes.TrimSpace(out), err)
+			return fmt.Errorf("git update-index --index-info: %s%s: %w", bytes.TrimSpace(out), indexLockNote(vaultPath, string(out)), err)
 		}
 	}
 	return nil
@@ -1614,11 +1614,12 @@ func gitCmdStdinEnv(dir string, timeout time.Duration, stdin string, extraEnv []
 	}
 	if ctx.Err() != nil {
 		shown, _ := verdict.Apply(string(out), string(out), "", true)
-		return shown, code, &GitError{Err: fmt.Errorf("timed out after %s: %w: %w", timeout, ctx.Err(), err)}
+		return shown, code, &GitError{Detail: indexLockAfterKill(dir, args), Err: fmt.Errorf("timed out after %s: %w: %w", timeout, ctx.Err(), err)}
 	}
 	shown, _ := verdict.Apply(string(out), string(out), "", true)
 	said := strings.TrimSpace(stderr.String())
 	_, detail := verdict.Apply(said, "", gitDetailLine(said), true)
+	detail += indexLockNote(dir, said)
 	return shown, code, &GitError{Detail: detail, Err: err}
 }
 
@@ -2385,7 +2386,7 @@ func gitCmdEnv(dir string, timeout time.Duration, extraEnv []string, args ...str
 		// whole process group (a child ssh or lazy fetch included) and the call
 		// returns at the limit.
 		if ctx.Err() != nil {
-			return trimmed, &GitError{Err: fmt.Errorf("timed out after %s: %w: %w", timeout, ctx.Err(), err)}
+			return trimmed, &GitError{Detail: indexLockAfterKill(dir, args), Err: fmt.Errorf("timed out after %s: %w: %w", timeout, ctx.Err(), err)}
 		}
 		// Wrap HERE, not at the call sites. exec's *ExitError renders as exactly
 		// "exit status 128" while git's own explanation — already captured, one
@@ -2394,6 +2395,10 @@ func gitCmdEnv(dir string, timeout time.Duration, extraEnv []string, args ...str
 		// gains the diagnosis without being rewritten, and every future one is
 		// born with it. Patching the human-facing call sites individually would
 		// have left the next one to rot.
+		// rev-parse is how the lock is located, so it is never annotated.
+		if !slices.Contains(args, "rev-parse") {
+			detail += indexLockNote(dir, string(out))
+		}
 		return trimmed, &GitError{Detail: detail, Err: err}
 	}
 	return trimmed, nil

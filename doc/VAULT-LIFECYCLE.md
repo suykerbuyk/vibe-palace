@@ -130,6 +130,15 @@ Only a `git revert` of the delete commit restores a departed project. A
 - **They read other vaults only through git.** `copy` reads the source vault
   only through its **published remote URL** (`--from`), never a host path.
   `delete --moved-to` checks the destination the same way.
+- **A left-over `.git/index.lock` stops them.** `copy` and a full `delete` refuse before writing anything,
+  the dry run included. A re-run that has to roll back, or a lock that appears mid-run, fails on git's own
+  error with vp's guidance: the lock's path and age, how to check that no git process holds it, and the
+  command that removes it. Check first, remove it yourself (vp never removes the lock of an existing vault),
+  then re-run the same command. A dry run over a pending marker reports the marker only; the real re-run
+  names the lock.
+  A lock that appeared mid-run can leave the pending marker; the same re-run finishes it. `vault init`
+  needs no step: its re-run of an unpublished init removes the directory that run made, lock included,
+  and starts over.
 - **They refuse a URL that may carry a credential**, before any write: a password, http(s) userinfo or a
   query string. `copy`, `delete` and `init` record the URL in published history or a tracked file. A plain
   ssh username is fine (`john@host:path`), so a token used as the whole username is **not** detected. The

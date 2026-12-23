@@ -1403,3 +1403,22 @@ deadline does decides how long the lock is held.
    a 10 s wait budget). It is used by `vp worktree create`, `vp paths --tmp --unit`, the project
    ignore reconcile and `CLAUDE.local.md`. It guards a project clone's exclude file, not a vault path.
    This amendment makes no claim about its order relative to the vault root lock.
+
+## Amendment 2026-12-23 — a left-over `index.lock` is named, never removed
+
+**Status:** Accepted.
+
+A git killed while writing the index leaves `.git/index.lock`, and every later index write fails on it.
+
+1. **The failure says so.** A failed git command whose own text names `index.lock`, while the file
+   exists, carries its path and age, the command that checks for a holder on this OS, and the removal
+   command (`internal/storage/index_lock.go`). The same text is attached when an index-writing git
+   command is killed at its deadline and an `index.lock` is present, whether or not git's text names it.
+   The error types are unchanged, and output parsed on success is never touched.
+2. **vp never removes the lock of an existing vault** (`vault init`'s restart is item 4). Another process may own it, and git closes the lock's descriptor while
+   it still holds the lock, so no file-descriptor scan can tell.
+3. **Copy and full delete refuse before their marker**, the dry run included. Without this a run over a
+   lock left its files and marker behind, with a rollback that failed on the same lock. A redo that only
+   publishes needs no index and is not gated.
+4. **`vault init` is unchanged:** its re-run of an init no remote holds removes the directory that run
+   made, lock included, and starts over.
