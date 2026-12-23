@@ -63,6 +63,19 @@ to the default vault:
 - a binding whose target is not an existing vault
 - a malformed `[project_vaults]` table
 
+No environment variable selects a vault: `VP_VAULT_PATH` is not read.
+
+`vp index rebuild --vault-root <path>` is outside the tiers: it names the vault
+itself, so the working directory, the bindings and the default are not consulted.
+`<path>` must be the absolute path of the vault's own top-level directory, holding
+`.vibe-palace/vault.toml` at the required data format (git is not required). A
+registered mirror, a registered path that now holds another vault id and an
+invalid registry are refused; an unregistered copy is accepted. vp's own
+background rebuilds pass this flag. An error returned by the rebuild itself (other
+than a held run lock) is also logged as a warning in that vault's
+`palace/.local/vp.log`, which `vp_health` reads. A refusal to open the vault goes
+to stderr only.
+
 ## Departure records
 
 When a project leaves a vault, the vault keeps a small tracked record of

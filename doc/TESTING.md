@@ -4293,3 +4293,19 @@ Run
 `-short` and skips the derived writer gate. Live IDE discovery and trusted
 SessionStart ordering remain release smokes; a skipped or unrun smoke is not a
 passing acceptance observation.
+
+## `vp index rebuild --vault-root` opens the named vault
+
+`cmd/vp/vault_root_rebuild_test.go`. Every case has a default vault that is not
+the named one, and compares the default vault's whole tree, `vp.log` excepted
+(the CLI pre-run attaches logging to the cwd's or default vault).
+
+| Test | What it holds |
+|---|---|
+| `TestVaultRootRebuildsTheNamedVault` | a project only in the named vault, and one in both, are rebuilt there and nowhere else |
+| `TestVaultRootAcceptsOtherSpellings`, `TestVaultRootBeatsTheCheckoutItIsRunFrom` | symlink and trailing slash; a checkout bound to a third vault |
+| `TestColdSearchLauncherArgvRebuildsItsOwnVault`, `TestDrainSpawnerArgvRebuildsItsOwnVault`, `TestRefreshIndexToolArgvRebuildsItsOwnVault` | the argv each of vp's three spawn sites really emits |
+| `TestVaultRootRefusesWhatIsNotAVault`, `TestVaultRootFailsTheFormatGateOfTheNamedVault` | no manifest (also under `VP_FORMAT_GATE=warn`), nested, missing, relative, old format |
+| `TestVaultRootAppliesTheRegistryChecks` | mirror, swapped id and invalid registry refused; an unregistered copy accepted |
+| `TestAFailedRebuildIsWarnedInTheNamedVaultsLog` | a failure warns in that vault's `vp.log`; a held run lock does not |
+| `TestIndexRebuildWithoutVaultRootUsesTheCwdsVault` | without the flag the vault still comes from the cwd |

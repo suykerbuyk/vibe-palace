@@ -17,6 +17,7 @@ import (
 	"github.com/suykerbuyk/vibe-palace/internal/embedder"
 	"github.com/suykerbuyk/vibe-palace/internal/indexstore"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
+	"github.com/suykerbuyk/vibe-palace/internal/surface"
 )
 
 // drainArchiveOf writes a Claude archive of session in project p and returns
@@ -27,6 +28,10 @@ func drainArchiveOf(t *testing.T, vault, p, session string, captured time.Time) 
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(vault, "Projects", p, "resume.md"), []byte("# "+p+"\n"), 0o644)
+	// A current-format manifest: `index rebuild --vault-root` opens only a vault.
+	if err := surface.WriteFormat(vault, surface.RequiredDataFormat); err != nil {
+		t.Fatal(err)
+	}
 	body := `{"type":"user","timestamp":"2026-05-13T01:30:00Z","message":{"role":"user","content":"We designed the pending-archive ingester, its ledger and the chunk store in detail for session ` + session + `."}}` + "\n"
 	src := filepath.Join(t.TempDir(), session+".jsonl")
 	if err := os.WriteFile(src, []byte(body), 0o644); err != nil {

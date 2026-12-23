@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +18,12 @@ import (
 	"github.com/suykerbuyk/vibe-palace/internal/ingest"
 	"github.com/suykerbuyk/vibe-palace/internal/search"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
+	"github.com/suykerbuyk/vibe-palace/internal/surface"
 )
+
+// vaultRootLaunchSource is the vault_path source printed for a root that
+// --vault-root named (the form vaultFlagSource has for --vault).
+const vaultRootLaunchSource = "flag:--vault-root"
 
 var indexRebuildFlags = []cli.FlagDef{
 	{Name: "--all", Help: "Rebuild every project of the vault, in slug order, under one hold of the run lock"},
@@ -25,7 +31,7 @@ var indexRebuildFlags = []cli.FlagDef{
 	{Name: "--max-archives", Arg: "N", Help: "Stop the archive pass after N archives (the run then does not complete)"},
 	{Name: "--dry-run", Help: "Report the pending archives, the baseline set, the estimate and the reserve; write nothing and take no lock"},
 	{Name: "--no-embed", Help: "Write chunks, the local KG and the ledger but embed nothing (an operator mode; the run does not complete)"},
-	{Name: "--vault-root", Arg: "PATH", Help: "Absolute vault root (optional; resolved from the working directory otherwise). Set by the detached MCP launch."},
+	{Name: "--vault-root", Arg: "PATH", Help: "Absolute vault root: rebuild in the vault at PATH itself, whatever the working directory, bindings and default (optional; resolved from the working directory otherwise). vp's own background launches pass it."},
 	{Name: "--transcripts", Help: "Ingest and embed the transcript tier on this run, whatever the config says (the historical backlog included). This is the days-long run on a large vault."},
 	{Name: "--no-transcripts", Help: "Do not INGEST transcript archives on this run, whatever the config says. Archive chunks already in the store keep their place in the index; only unembedded ones are left out, and never embedded. The automatic launchers always pass it."},
 	{Name: "--drop-transcripts", Help: "Remove every archive-owned chunk, KG record and ledger session row from this project's store; the counts removed are printed (committed, and attempted if a step failed). The knowledge graph's archive-extracted records come from the transcript tier, so on a project whose graph was all archive-extracted this empties it (it reports tier_excluded afterwards). The purge itself keeps imported batches and the baseline set; a chunks-recipe mismatch on the same run discards the whole store first, imported batches included."},
@@ -129,11 +135,11 @@ type indexRebuildArgs struct {
 // value and a test pins it to nil.
 var ingestFreeSpace ingest.FreeSpaceReader
 
-// runIndexRebuild is the testable body of `vp index rebuild`. It resolves the
-// vault from --vault-root when given (the detached MCP launch sets it, since a
-// detached child's cwd is not the vault) and otherwise from the working
-// directory, builds an engine over a lazy embedder, and runs the driver
-// (ingest.Rebuild) or the preflight (ingest.DryRun).
+// runIndexRebuild is the testable body of `vp index rebuild`. --vault-root, when
+// given, IS the vault (storage.OpenVaultAtRoot; vp's background launches pass it,
+// since a detached child's cwd says nothing about the vault); otherwise the vault
+// is resolved from the working directory. It builds an engine over a lazy
+// embedder and runs the driver (ingest.Rebuild) or the preflight (ingest.DryRun).
 func runIndexRebuild(ctx context.Context, a indexRebuildArgs, out, errOut io.Writer) int {
 	if a.all && a.project != "" {
 		fmt.Fprintln(errOut, "vp index rebuild: a project and --all are mutually exclusive")
@@ -155,11 +161,19 @@ func runIndexRebuild(ctx context.Context, a indexRebuildArgs, out, errOut io.Wri
 			fmt.Fprintf(errOut, "vp index rebuild: --vault-root must be absolute, got %q\n", a.vaultRoot)
 			return cli.ExitUser
 		}
-		v, err = OpenProjectVaultAt(a.vaultRoot)
-	} else {
-		v, err = openProjectVault()
-	}
-	if err != nil {
+		if v, err = storage.OpenVaultAtRoot(a.vaultRoot); err != nil {
+			fmt.Fprintf(errOut, "vp index rebuild: --vault-root: %v\n", err)
+			return cli.ExitUser
+		}
+		if err := surface.EnforceFormatFailStop(v.Root, false); err != nil {
+			fmt.Fprintf(errOut, "vp index rebuild: %v\n", err)
+			return cli.ExitSystem
+		}
+		// Warn only, as for this command without the flag: it writes nothing tracked.
+		surface.EnforceWarnOnly(v.Root)
+		fmt.Fprintf(errOut, "vault_path = %s\n", v.Root)
+		fmt.Fprintf(errOut, "vault_path source = %s\n", vaultRootLaunchSource)
+	} else if v, err = openProjectVault(); err != nil {
 		fmt.Fprintf(errOut, "vp index rebuild: open vault: %v\n", err)
 		return cli.ExitSystem
 	}
@@ -229,6 +243,11 @@ func runIndexRebuild(ctx context.Context, a indexRebuildArgs, out, errOut io.Wri
 		// the operator must be told about. The code below it is unchanged.
 		printPurges(out, res.Purges)
 		fmt.Fprintf(errOut, "vp index rebuild: %v\n", err)
+		// A background launch's stderr lands in a log nobody reads; vp.log is what
+		// vp_health and the bootstrap health line read. A held run lock is normal.
+		if !errors.Is(err, ingest.ErrRunLockHeld) {
+			slog.Warn("vp index rebuild: failed", "project", a.project, "all", a.all, "error", err)
+		}
 		if errors.Is(err, ingest.ErrRunLockHeld) || errors.Is(err, ingest.ErrReserve) {
 			return cli.ExitUser
 		}

@@ -5,6 +5,7 @@ package storage
 
 import (
 	"fmt"
+	"path/filepath"
 
 	"github.com/suykerbuyk/vibe-palace/internal/surface"
 )
@@ -148,6 +149,37 @@ func verifyAgainstRegistry(st hostState, root string) error {
 			e.Label, e.ID, root, m.ID, e.Label, e.Label)
 	}
 	return nil
+}
+
+// OpenVaultAtRoot opens the vault whose top-level directory is root, the one a
+// caller NAMED. It never walks up, and it consults neither the working directory,
+// a project binding nor the default vault, so it cannot open a different vault.
+//
+// root must hold its own .vibe-palace/vault.toml with a data format; git is not
+// required. The registry checks every other opener applies are applied to it: a
+// registered mirror, a registered path now holding another vault id, and an
+// invalid registry are refused. A path no entry names, such as a rehearsal copy,
+// is not checked. The data-format gate is the caller's.
+func OpenVaultAtRoot(root string) (*Vault, error) {
+	root = filepath.Clean(root)
+	format, err := surface.ReadFormat(root)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not a vault: %w", root, err)
+	}
+	if format == 0 {
+		return nil, fmt.Errorf("%s is not a vault: it has no .vibe-palace/vault.toml naming a data format (name the vault's own top-level directory)", root)
+	}
+	st, err := registryOnlyState()
+	if err != nil {
+		return nil, err
+	}
+	if err := checkRegistryInvariant(st); err != nil {
+		return nil, err
+	}
+	if err := verifyAgainstRegistry(st, root); err != nil {
+		return nil, err
+	}
+	return NewVault(root), nil
 }
 
 // OpenVaultGlobalVerified opens the host's default vault (the global config only)
