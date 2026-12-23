@@ -660,20 +660,25 @@ func splitDepartedSweep(vaultPath string, swept []string) (kept, left []string) 
 	return kept, left
 }
 
-// TidyPreview is a DRY RUN's verdict: TidyScan plus the one check a real tidy
-// makes before it commits that classification cannot — the U1 commit guard —
-// under the real run's own condition (previewCommitGuard). The real path does
-// not come through here: it meets the same guard function inside the committer,
-// under the vault commit lock (commitAndPushPathsCore), which a preview must
-// not take.
+// TidyPreview is a DRY RUN's verdict: TidyScan plus the checks a real tidy
+// makes that classification cannot — the unfinished-operation gate, then the U1
+// commit guard under the real run's own condition (previewCommitGuard). The
+// real path does not come through here: it meets the same departure guard
+// inside the committer, under the vault commit lock (commitAndPushPathsCore),
+// which a preview of a healthy vault does not take.
 //
 // A scan failure returns a nil result. A refusal returns the full result AND
-// the guard's error (errors.Is ErrPendingDeparture), so a dry run can still
-// print what it would have swept before saying why a real run would not.
+// the error (errors.Is ErrVaultUnfinished or ErrPendingDeparture), so a dry run
+// can still print what it would have swept before saying why a real run would
+// not.
 func TidyPreview(vaultPath string) (*TidyResult, error) {
 	result, err := TidyScan(vaultPath)
 	if err != nil {
 		return nil, err
+	}
+	// What tidyVaultCore refuses first, an empty sweep included.
+	if err := RefuseWriteToUnfinishedVault(vaultPath, "tidy", outcomeNotCommitted); err != nil {
+		return result, err
 	}
 	return result, previewCommitGuard(vaultPath, result)
 }
@@ -755,6 +760,10 @@ func sweepLocksAfterTidy(vaultPath string) {
 // tidyVaultCore is TidyVault after its git_enabled gate, for storage-internal
 // composition (SyncVault).
 func tidyVaultCore(vaultPath string, push bool) (*TidyResult, error) {
+	// Before the scan, so an empty sweep refuses too.
+	if err := RefuseWriteToUnfinishedVault(vaultPath, "tidy", outcomeNotCommitted); err != nil {
+		return nil, err
+	}
 	result, err := TidyScan(vaultPath)
 	if err != nil {
 		return nil, err

@@ -401,6 +401,14 @@ func commitHarvest(opts Options, res *Result) (*Result, error) {
 		// between the preflight above and the commit.
 		return harvestGitRefusal(res, cerr)
 	}
+	if errors.Is(cerr, storage.ErrVaultUnfinished) {
+		// The operation started after the gate passed. The originals stay.
+		res.CommitState = "deferred"
+		res.CommitDetail = storage.RewordUnfinished(cerr, "commit harvested memory",
+			"the copies are written but not committed and the native files are kept").Error()
+		slog.Warn("memory harvest deferred", "why", res.CommitDetail)
+		return res, nil
+	}
 	if cerr != nil {
 		return nil, fmt.Errorf("commit harvested memory: %w", cerr)
 	}

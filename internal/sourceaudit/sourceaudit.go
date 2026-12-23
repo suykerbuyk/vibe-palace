@@ -166,6 +166,11 @@ const (
 	// commit.
 	KindUnguardedVaultCommit = "unguarded-vault-commit"
 
+	// KindVaultCommitPastOperation: a non-test function that commits to the
+	// vault without first calling the unfinished-operation guard. See
+	// vaultCommitPastOperation. Its expected baseline is EMPTY.
+	KindVaultCommitPastOperation = "vault-commit-past-unfinished-operation"
+
 	// KindVaultDirCreation: a raw directory creator (os.Mkdir/MkdirAll/MkdirTemp)
 	// in a package that can write into a vault root, not bound to
 	// surface.GuardTestPathWrite on the same expression and not in the closed
@@ -368,6 +373,7 @@ func Run(roots ...string) ([]Finding, error) {
 	findings = append(findings, gitExecEnvFunnel(files)...)
 	findings = append(findings, gitProcFunnel(files, tree)...)
 	findings = append(findings, unguardedVaultCommit(files)...)
+	findings = append(findings, vaultCommitPastOperation(files)...)
 	findings = append(findings, vaultDirCreation(files, tree)...)
 	findings = append(findings, envIsolationBypass(files)...)
 	findings = append(findings, plannerNoWrite(files)...)

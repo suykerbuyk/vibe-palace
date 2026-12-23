@@ -712,7 +712,7 @@ func TestPruneMirrorsVerified_MergeInProgressRemovesNothing(t *testing.T) {
 	staged := gitRun(t, dir, "diff", "--cached", "--name-status")
 
 	res, out, err := pruneMirrors(dir, []string{"T/wrap.md"}, true, true, acceptOnly(nil, "mirror\n"))
-	if err == nil || !strings.Contains(err.Error(), "a merge (MERGE_HEAD) is in progress") {
+	if err == nil || !strings.Contains(err.Error(), "refusing to prune template mirrors: a merge is unfinished") {
 		t.Errorf("the prune must refuse naming the merge in progress, got %v", err)
 	}
 	if res != nil && res.CommitSHA != "" {

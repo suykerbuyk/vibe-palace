@@ -221,12 +221,8 @@ func CheckProjectConfigRetirement(root string, floor int) error {
 	if err := CheckCommitIdentity(root); err != nil {
 		return err
 	}
-	op, err := operationInProgress(root)
-	if err != nil {
+	if err := RefuseWriteToUnfinishedVault(root, "retire the per-project vault configs", outcomeUnchanged); err != nil {
 		return err
-	}
-	if op != "" {
-		return fmt.Errorf("%s is in progress in %s; finish or abort it first", op, root)
 	}
 	dirt, err := gitCmd(root, 10*time.Second, "status", "--porcelain", "--untracked-files=all", "--", "Projects")
 	if err != nil {

@@ -169,6 +169,11 @@ func commitTaskWrite(vault *storage.Vault, project, taskSlug, action string) map
 		// between the preflight above and the commit.
 		return skipped
 	}
+	if errors.Is(err, storage.ErrVaultUnfinished) {
+		// The operation started after the pre-write gate passed.
+		return taskCommitResult(taskCommitFailed, "", storage.RewordUnfinished(err,
+			"commit the task", "the task file is written but not committed").Error())
+	}
 	if err != nil {
 		return taskCommitResult(taskCommitFailed, "", fmt.Sprintf(
 			"%v — THE TASK FILE IS WRITTEN AND IS SAFE ON DISK; only the commit failed. "+

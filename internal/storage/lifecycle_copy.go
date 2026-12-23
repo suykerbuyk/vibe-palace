@@ -320,6 +320,11 @@ func ApplyCopy(req CopyRequest) (*CopyResult, error) {
 		return nil, merr
 	}
 
+	// After the redo, which an unfinished run needs to roll back or publish.
+	if err := refuseUnfinishedCommit(req.Vault, "copy", outcomeUnchanged); err != nil {
+		return res, err
+	}
+
 	// Before the marker: a run that cannot write the index would leave its
 	// files and marker behind, with a rollback that fails on the same lock. The
 	// redo above is not gated, since one that only publishes needs no index.

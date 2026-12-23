@@ -232,11 +232,6 @@ func SplitPurgePreflight(vaultPath string, slugs []string, collected map[string]
 	if err := CheckCommitIdentity(vaultPath); err != nil {
 		return "", err
 	}
-	if op, err := operationInProgress(vaultPath); err != nil {
-		return "", err
-	} else if op != "" {
-		return "", fmt.Errorf("refusing to purge: a git %s is in progress in the vault; finish or abort it first", op)
-	}
 	// An uncommitted record is an unfinished purge. A COMMITTED one is a slug
 	// that was re-created and is departing again; RecordDeparture overwrites it
 	// and this purge commits the new one.
@@ -362,6 +357,12 @@ func CommitSplitPurgeLocked(held *vaultlock.Held, c SplitPurgeCommit) (*SplitPur
 	}
 	if head != c.ExpectHead {
 		return nil, &SplitPurgeHeadMovedError{From: c.ExpectHead, To: head}
+	}
+
+	// Only the unfinished-operation guard: the departure guard must not refuse
+	// the commit that finishes the departure.
+	if err := refuseUnfinishedCommit(vaultPath, "commit the departure", outcomeUnchanged); err != nil {
+		return nil, err
 	}
 
 	// Only trees with index entries: git rm, add and a commit pathspec all

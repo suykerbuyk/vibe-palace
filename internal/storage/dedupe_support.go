@@ -42,8 +42,9 @@ type DedupePreflightInput struct {
 // own gates as a backstop, but they run after the run's side effects and it has
 // no nested-repo or merge check, so a run must not rely on them.
 //
-// A merge, cherry-pick, revert or rebase in progress refuses here: git rejects a
-// path-scoped commit during a merge, which would strand a half-applied cleanup.
+// An unfinished git operation or unmerged entries refuse here: git rejects a
+// path-scoped commit during a merge, which would strand a half-applied cleanup,
+// and takes one in the other states, where an --abort orphans it.
 func PreflightDedupe(root string, in DedupePreflightInput) error {
 	const verb = "deduplicate transcript archives"
 	if err := RefuseIfGitDisabled(root, verb); err != nil {
@@ -55,19 +56,13 @@ func PreflightDedupe(root string, in DedupePreflightInput) error {
 	if err := CheckCommitIdentity(root); err != nil {
 		return err
 	}
+	// Under the lock: this run does not hold it, and a running vp merge is
+	// waited for.
+	if err := RefuseWriteToUnfinishedVault(root, verb, outcomeUnchanged); err != nil {
+		return err
+	}
 	if err := refuseOnPendingDepartures(root); err != nil {
 		return err
-	}
-	op, err := operationInProgress(root)
-	if err != nil {
-		return err
-	}
-	if op != "" {
-		friendly := map[string]string{"MERGE_HEAD": "a merge", "CHERRY_PICK_HEAD": "a cherry-pick", "REVERT_HEAD": "a revert"}
-		if f, ok := friendly[op]; ok {
-			op = f
-		}
-		return fmt.Errorf("%s is in progress in %s; finish or abort it first, then re-run", op, root)
 	}
 	unmerged, err := gitCmd(root, 10*time.Second, "diff", "--name-only", "--diff-filter=U")
 	if err != nil {

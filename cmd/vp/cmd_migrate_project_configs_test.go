@@ -262,16 +262,16 @@ func TestProjectConfigRetirementE6InProgressAndDirtRefuse(t *testing.T) {
 		name, want string
 		arrange    func(t *testing.T, root string)
 	}{
-		{"merge", "MERGE_HEAD is in progress", func(t *testing.T, root string) {
+		{"merge", "a merge is unfinished", func(t *testing.T, root string) {
 			mkfile(t, root, ".git/MERGE_HEAD", gitHead(t, root)+"\n")
 		}},
-		{"cherry-pick", "CHERRY_PICK_HEAD is in progress", func(t *testing.T, root string) {
+		{"cherry-pick", "a cherry-pick is unfinished", func(t *testing.T, root string) {
 			mkfile(t, root, ".git/CHERRY_PICK_HEAD", gitHead(t, root)+"\n")
 		}},
-		{"revert", "REVERT_HEAD is in progress", func(t *testing.T, root string) {
+		{"revert", "a revert is unfinished", func(t *testing.T, root string) {
 			mkfile(t, root, ".git/REVERT_HEAD", gitHead(t, root)+"\n")
 		}},
-		{"rebase", "a rebase is in progress", func(t *testing.T, root string) {
+		{"rebase", "a rebase is unfinished", func(t *testing.T, root string) {
 			if err := os.MkdirAll(filepath.Join(root, ".git", "rebase-merge"), 0o755); err != nil {
 				t.Fatal(err)
 			}

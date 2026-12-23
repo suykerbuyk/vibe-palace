@@ -1470,5 +1470,29 @@ While a vault is mid-merge, mid-cherry-pick, mid-revert, mid-rebase, mid-sequenc
    when there is something to commit, as it did before these gates; the 2026-12-17 amendment's rule, that a
    hook leaves capture commits to the detached child, is unchanged.
 4. **The window.** An operation started after the probe is not seen.
-5. **Committers are not yet guarded.** `vp vault commit`, tidy, sync and capture commits behave as the
-   amendment above describes.
+5. **Committers are guarded** by the amendment below.
+
+## Amendment 2026-12-23 — vp makes no commit over an unfinished git operation
+
+**Status:** Accepted.
+
+git takes a path-scoped commit mid-rebase, mid-revert, mid-sequence and over unmerged entries. Such a commit
+is orphaned by `--abort`, carries conflict markers, or makes git forget the revert. vp now makes none, in any
+of the six states, and writes the same one line the two gates above write.
+
+1. **Where.** Each committer runs the guard before it stages anything: the path committers, the removal and
+   prune commits, rename and project delete, the vault id back-fill and the authored-only migration. Commands
+   that write before they commit (copy, delete, rename, template reset, dedupe, the config retirement, tidy,
+   sync) run it before their first write. The sourceaudit rule `vault-commit-past-unfinished-operation` keeps
+   the set closed.
+2. **The lock.** `refuseUnfinishedCommit` takes no lock and is for a caller that holds the vault root lock.
+   A caller that does not uses `RefuseWriteToUnfinishedVault`, which takes it only when the first probe is not
+   clean. Either way a running vp merge is waited for, not refused. The backstop inside `commitOnlyPathsFor`
+   does not probe.
+3. **Exempt.** The derived-heal and untrack commits finish vp's own merge, so they run unguarded. A lifecycle
+   command's redo, which publishes or rolls back an interrupted run, happens before its guard.
+4. **A refusal that comes late** (the operation started after a gate passed) reports the files as written but
+   not committed: a task write (`commit: "failed"`), a harvest (deferred, native files kept), a scaffold or
+   init (skipped).
+5. **Not covered.** An operation started between a probe and its commit is not seen, and a commit on a
+   detached HEAD with no operation is still made.

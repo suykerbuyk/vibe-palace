@@ -14,25 +14,57 @@ import (
 // ErrVaultUnfinished is matched by every UnfinishedOperationError.
 var ErrVaultUnfinished = errors.New("the vault has an unfinished git operation, or it cannot be told")
 
+// What a refusal says was (not) done.
+const (
+	outcomeNotCommitted = "nothing was committed or pushed"
+	outcomeUnchanged    = "nothing was changed"
+)
+
 // UnfinishedOperationError refuses work in a vault whose git state does not
 // allow it. Its message is one line: the action, the state, what was (not)
 // done and what to do next.
 type UnfinishedOperationError struct {
-	line  string
-	cause error // why the state cannot be told; nil when it is known
+	verb, vault, state, outcome, fix string
+	cause                            error // why the state cannot be told; nil when it is known
 }
 
-func (e *UnfinishedOperationError) Error() string        { return e.line }
+func (e *UnfinishedOperationError) Error() string {
+	return fmt.Sprintf("refusing to %s: %s in %s; %s; %s (vp check --check vault-git-state)",
+		e.verb, e.state, e.vault, e.outcome, e.fix)
+}
 func (e *UnfinishedOperationError) Unwrap() error        { return e.cause }
 func (e *UnfinishedOperationError) Is(target error) bool { return target == ErrVaultUnfinished }
 
 // unfinishedLine words one refusal. fix ends with the warning its state needs.
 func unfinishedLine(vaultPath, verb, outcome, state, fix string, cause error) error {
 	return apperr.Caller(&UnfinishedOperationError{
-		line: fmt.Sprintf("refusing to %s: %s in %s; %s; %s (vp check --check vault-git-state)",
-			verb, state, vaultPath, outcome, fix),
-		cause: cause,
+		verb: verb, vault: vaultPath, state: state, outcome: outcome, fix: fix, cause: cause,
 	})
+}
+
+// RewordUnfinished returns the refusal in err with the caller's own action and
+// outcome: a committer cannot know that its caller had already written the
+// files it was asked to commit. Any other error, nil included, is returned as
+// it is.
+func RewordUnfinished(err error, verb, outcome string) error {
+	var e *UnfinishedOperationError
+	if !errors.As(err, &e) {
+		return err
+	}
+	return unfinishedLine(e.vault, verb, outcome, e.state, e.fix, e.cause)
+}
+
+// refuseUnfinishedCommit is the committer's guard. It runs before anything is
+// staged, probes once and takes NO lock: the caller holds the vault root commit
+// lock (vaultlock.Acquire is not reentrant), and a caller that does not uses
+// RefuseWriteToUnfinishedVault. vp's own merges hold that lock, so a holder
+// never sees one of them. A vault with no repository, or nested in another one,
+// passes: its committer has its own answer. The caller has gated git_enabled.
+func refuseUnfinishedCommit(vaultPath, verb, outcome string) error {
+	if state, _ := InspectVaultGit(vaultPath); state == VaultNotGit || state == VaultGitNested {
+		return nil
+	}
+	return probeUnfinished(vaultPath, verb, outcome)
 }
 
 // cannotTell words a refusal whose state could not be read; it advises no abort.
@@ -73,7 +105,8 @@ func unfinishedState(op string) string {
 }
 
 // RefuseWriteToUnfinishedVault is the gate a writer that commits its own write
-// runs BEFORE it writes. It refuses while the vault has an unfinished merge,
+// runs BEFORE it writes, and the form of the committer guard for a caller that
+// does not hold the vault root lock. It refuses while the vault has an unfinished merge,
 // cherry-pick, revert, rebase, sequencer or unmerged entries, because a commit
 // cannot then be trusted and an --abort can discard the write. It fails closed:
 // an unreadable git_enabled, git not available and a broken repository refuse

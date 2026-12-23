@@ -282,6 +282,10 @@ func ApplyRename(req RenameRequest) (*RenameResult, error) {
 		return nil, merr
 	}
 
+	// After the redo, which an unfinished run needs to roll back or publish.
+	if err := refuseUnfinishedCommit(req.Vault, "rename", outcomeUnchanged); err != nil {
+		return res, err
+	}
 	if err := refuseOnPendingDepartures(req.Vault); err != nil {
 		refusals = append(refusals, err.Error())
 	}

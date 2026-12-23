@@ -218,9 +218,17 @@ func pruneMirrors(vaultPath string, paths []string, push, commit bool, v PruneVe
 	// commits nothing, and in a nested vault a purge's records stay
 	// uncommitted by design (vp never commits into an enclosing repository),
 	// so guarding it would refuse that prune forever.
-	if err := refuseOnPendingDepartures(vaultPath); commit && err != nil {
+	var refusal error
+	why := "prune deferred: the vault has an unfinished git operation"
+	if commit {
+		if refusal = refuseUnfinishedCommit(vaultPath, "prune template mirrors", outcomeNotCommitted); refusal == nil {
+			why = "prune deferred: a split purge is unfinished"
+			refusal = refuseOnPendingDepartures(vaultPath)
+		}
+	}
+	if err := refusal; err != nil {
 		for _, rel := range paths {
-			out.keep(rel, "prune deferred: a split purge is unfinished")
+			out.keep(rel, why)
 		}
 		out.Errors = append(out.Errors, err)
 		// The refusal itself, not the outcome's count: it carries the

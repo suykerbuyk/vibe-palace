@@ -7,6 +7,7 @@ package storage
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -590,7 +591,7 @@ func TestAuthoredOnlyOpeningChecksRefuse(t *testing.T) {
 		head := gitRun(t, root, "rev-parse", "HEAD")
 		writeFile(t, root, ".git/MERGE_HEAD", head+"\n")
 		_, err := ReadAuthoredOnlyGitState(root)
-		if err == nil || !strings.Contains(err.Error(), "in progress") {
+		if err == nil || !errors.Is(err, ErrVaultUnfinished) {
 			t.Errorf("MERGE_HEAD not refused naming an operation in progress; got %v", err)
 		}
 	})
@@ -600,7 +601,7 @@ func TestAuthoredOnlyOpeningChecksRefuse(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err := ReadAuthoredOnlyGitState(root)
-		if err == nil || !strings.Contains(err.Error(), "in progress") {
+		if err == nil || !errors.Is(err, ErrVaultUnfinished) {
 			t.Errorf("rebase-in-progress not refused naming it; got %v", err)
 		}
 	})

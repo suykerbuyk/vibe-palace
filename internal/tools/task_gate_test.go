@@ -310,3 +310,73 @@ func TestManageTaskGate_HealthyVaultNeverWaits(t *testing.T) {
 		t.Fatal("the gate waited for the vault lock on a healthy vault")
 	}
 }
+
+// An operation that starts after the gate passed: the write is on disk and the
+// commit guard refuses it, move's two halves included. The held lock stops the
+// commit until the operation is there.
+func TestManageTask_LateRefusalSaysWrittenNotCommitted(t *testing.T) {
+	for _, tc := range []struct {
+		action, wrote string
+		state, line   string // move leaves a tracked deletion, which stops a rebase starting
+		keys          []string
+	}{
+		{"create", "test-proj/tasks/t-new.md", "rebase", "a rebase", []string{"commit_error"}},
+		{"move", "other-proj/tasks/t-move.md", "cherry-pick", "a cherry-pick", []string{"destination_commit_error", "commit_error"}},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			vault := gateVault(t)
+			var params manageTaskParams
+			for _, p := range everyTaskAction(t, vault) {
+				if p.Action == tc.action {
+					params = p
+				}
+			}
+			release, err := vaultlock.Acquire(vault.Root, vault.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			type out struct {
+				res map[string]any
+				err error
+			}
+			done := make(chan out, 1)
+			go func() {
+				res, err := callManageTask(t, vault, params)
+				m, _ := res.(map[string]any)
+				done <- out{m, err}
+			}()
+			wrote := filepath.Join(vault.Root, "Projects", filepath.FromSlash(tc.wrote))
+			for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+				if _, err := os.Stat(wrote); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the task was never written")
+				}
+			}
+			gitstate.Enter(t, vault.Root, tc.state)
+			if err := release(); err != nil {
+				t.Fatal(err)
+			}
+			var got out
+			select {
+			case got = <-done:
+			case <-time.After(time.Minute):
+				t.Fatal("hung")
+			}
+			if got.err != nil {
+				t.Fatal(got.err)
+			}
+			for _, key := range tc.keys {
+				line, _ := got.res[key].(string)
+				if !strings.Contains(line, "refusing to commit the task: "+tc.line+" is unfinished") ||
+					!strings.Contains(line, "the task file is written but not committed") {
+					t.Errorf("%s = %q", key, line)
+				}
+			}
+			if got.res["commit"] != "failed" {
+				t.Errorf("commit = %v", got.res["commit"])
+			}
+		})
+	}
+}

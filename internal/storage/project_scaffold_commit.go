@@ -194,6 +194,9 @@ func CommitProjectScaffold(vaultRoot, project string, opts ScaffoldCommitOptions
 	}
 
 	res, err := CommitAndPushPaths(vaultRoot, fmt.Sprintf("Scaffold Projects/%s/{commands,skills}", project), paths, false)
+	if errors.Is(err, ErrVaultUnfinished) {
+		return ScaffoldCommit{Paths: paths, Kept: kept, Skipped: scaffoldDeferred(err)}, nil
+	}
 	if err != nil {
 		return ScaffoldCommit{Paths: paths, Kept: kept}, err
 	}
@@ -202,6 +205,12 @@ func CommitProjectScaffold(vaultRoot, project string, opts ScaffoldCommitOptions
 		sha = res.CommitSHA
 	}
 	return ScaffoldCommit{Committed: sha != "", SHA: sha, Paths: paths, Kept: kept}, nil
+}
+
+// scaffoldDeferred words the commit guard's refusal for files that are already
+// written: a Skipped row, not a failure, since a later run commits them.
+func scaffoldDeferred(err error) string {
+	return RewordUnfinished(err, "commit", "the files are written but not committed").Error()
 }
 
 // Vault-relative paths of the vault-level files init's vault step writes.
@@ -342,6 +351,9 @@ func commitVaultInitWith(vaultRoot string, opts VaultInitCommitOptions, commit f
 	}
 
 	sha, err := commit(vaultInitCommitMessage(vaultRoot, eligible), eligible)
+	if errors.Is(err, ErrVaultUnfinished) {
+		return ScaffoldCommit{Paths: eligible, Kept: kept, Skipped: scaffoldDeferred(err)}, nil
+	}
 	if err != nil {
 		return ScaffoldCommit{Paths: eligible, Kept: kept}, err
 	}

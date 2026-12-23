@@ -150,6 +150,11 @@ func planVaultIdentityLocked(held *vaultlock.Held, req VaultIdentityRequest, che
 		plan.Digest = identityDigest(plan, nil, nil, nil, req.Rehearsal)
 		return plan, nil
 	}
+	// Returned alone, not listed among the refusals: the others are read from a
+	// state that is not settled.
+	if err := refuseUnfinishedCommit(root, "back-fill the vault identity", outcomeUnchanged); err != nil {
+		return nil, err
+	}
 	if checkPending {
 		if err := refuseOnLifecyclePendingStrict(root); err != nil {
 			refuse("%v", err)
@@ -476,6 +481,10 @@ func BackfillVaultIdentity(vaultRoot string, req VaultIdentityRequest) (*VaultId
 	}
 	if head, herr := gitCmd(root, 10*time.Second, "rev-parse", "--verify", "HEAD^{commit}"); herr != nil || head != plan.Head {
 		return res, abandon(fmt.Errorf("HEAD moved from %s while the backfill was prepared", shortSHA(plan.Head)))
+	}
+	// Again, immediately before the index is touched.
+	if err := refuseUnfinishedCommit(root, "back-fill the vault identity", outcomeUnchanged); err != nil {
+		return res, abandon(err)
 	}
 	// The stamp is a NEW file on a vault that had none, and a pathspec commit
 	// only takes paths git knows: stage exactly the two paths, by name.

@@ -153,19 +153,15 @@ func (s VaultGitState) Title() string {
 }
 
 // Blocks says what the state does to vp's writes. Git does not refuse a commit
-// in every state, and a commit that goes through there is the hazard.
+// in every state, so vp's commit guard refuses them all.
 func (s VaultGitState) Blocks() string {
 	switch s.Kind {
-	case GitStateMerge, GitStateCherryPick:
-		return "git refuses vp's commits, and vp pull and sync refuse"
+	case GitStateMerge, GitStateCherryPick, GitStateSequencer, GitStateUnmerged:
+		return "vp makes no commit, and vp pull and sync refuse"
 	case GitStateRevert:
-		return "vp pull and sync refuse; a vp commit can still succeed, and git then forgets the revert"
+		return "vp makes no commit, and vp pull and sync refuse; a commit there would make git forget the revert"
 	case GitStateRebase:
-		return "vp pull and sync refuse; vp commits can still succeed on the detached HEAD, where --abort orphans them"
-	case GitStateSequencer:
-		return "vp pull and sync refuse; vp commits can still succeed on top of the half-done sequence"
-	case GitStateUnmerged:
-		return "vp pull and sync refuse; vp commits of other files can still succeed"
+		return "vp makes no commit, and vp pull and sync refuse; a commit on the detached HEAD would be orphaned by --abort"
 	}
 	return ""
 }

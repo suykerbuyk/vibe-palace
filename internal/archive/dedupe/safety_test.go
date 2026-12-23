@@ -194,7 +194,7 @@ func TestMergeInProgressRefusesWritingNothing(t *testing.T) {
 	}
 	for _, apply := range []bool{false, true} {
 		r := e.run(e.opts(apply))
-		if r.Status != StatusRefused || !strings.Contains(r.Refusal, "a merge is in progress") {
+		if r.Status != StatusRefused || !strings.Contains(r.Refusal, "a merge is unfinished") {
 			t.Fatalf("apply=%v: status %s refusal %q", apply, r.Status, r.Refusal)
 		}
 		e.mustEqual(before, e.snapshot())

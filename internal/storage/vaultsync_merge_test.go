@@ -510,8 +510,12 @@ func TestCommitAndPushPaths_LeavesAMergeItDidNotStartAlone(t *testing.T) {
 
 	writeFile(t, dir, "new.txt", "new\n")
 	_, err := CommitAndPushPaths(dir, "new work", []string{"new.txt"}, true)
-	if err == nil || !strings.Contains(err.Error(), "a merge (MERGE_HEAD) is in progress") {
+	if err == nil || !strings.Contains(err.Error(), "refusing to commit: a merge is unfinished") {
 		t.Errorf("the call must refuse naming the merge in progress, got %v", err)
+	}
+	// The reconcile's own refusal stands behind the committer's guard.
+	if _, merr := mergeFetchedTip(dir, "origin", "main", nil); merr == nil || !strings.Contains(merr.Error(), "a merge (MERGE_HEAD) is in progress") {
+		t.Errorf("the reconcile merge must refuse too, got %v", merr)
 	}
 	if got := readFile(t, dir, "shared.txt"); got != resolved {
 		t.Errorf("the hand resolution was destroyed: shared.txt = %q", got)

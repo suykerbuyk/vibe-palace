@@ -369,8 +369,11 @@ func commitAndPushPathsCore(vaultPath, message string, paths []string, push bool
 	}
 	defer releaseCommitLock()
 
-	// The commit guard, before anything is staged (commitOnlyPaths is the
-	// backstop): nothing commits while a split purge is unfinished.
+	// The commit guards, before anything is staged: nothing commits over an
+	// unfinished git operation, or while a split purge is unfinished.
+	if err := refuseUnfinishedCommit(vaultPath, "commit", outcomeNotCommitted); err != nil {
+		return nil, err
+	}
 	if err := refuseOnPendingDepartures(vaultPath); err != nil {
 		return nil, err
 	}
@@ -454,6 +457,9 @@ func commitPathsHeldLocal(held *vaultlock.Held, message string, paths []string) 
 	surface.GuardTestVaultCommit(vaultPath, "commitPathsHeldLocal")
 	_, keep, err := prepareCommitPaths(vaultPath, paths)
 	if err != nil || len(keep) == 0 {
+		return "", err
+	}
+	if err := refuseUnfinishedCommit(vaultPath, "commit", outcomeNotCommitted); err != nil {
 		return "", err
 	}
 	if err := refuseOnPendingDepartures(vaultPath); err != nil {
@@ -688,6 +694,9 @@ func commitPathsLocked(held *vaultlock.Held, limits commitLimits, message, trail
 	if err != nil || len(keep) == 0 {
 		return result, err
 	}
+	if err := refuseUnfinishedCommit(vaultPath, "commit", outcomeNotCommitted); err != nil {
+		return nil, err
+	}
 	if err := refuseOnPendingDeparturesFor(vaultPath, held); err != nil {
 		return nil, err
 	}
@@ -879,8 +888,10 @@ func commitRemovalsWithEdits(vaultPath, message string, rels, edits []string, ex
 	}
 	defer unlock()
 
-	// The commit guard, before anything is staged (commitOnlyPaths is the
-	// backstop).
+	// The commit guards, before anything is staged.
+	if err := refuseUnfinishedCommit(vaultPath, "commit the removal", outcomeNotCommitted); err != nil {
+		return nil, err
+	}
 	if err := refuseOnPendingDepartures(vaultPath); err != nil {
 		return nil, err
 	}
@@ -1746,7 +1757,9 @@ func commitOnlyPaths(vaultPath, message string, paths []string) error {
 // commitOnlyPathsFor is commitOnlyPaths for a committer holding the root lock
 // as caller (see refuseOnPendingDeparturesFor).
 func commitOnlyPathsFor(vaultPath string, caller *vaultlock.Held, limit time.Duration, message string, paths []string) error {
-	// The commit guard's backstop: every caller also runs it before staging.
+	// The departure guard's backstop: every caller also runs it before staging.
+	// The unfinished-operation guard is not repeated here; it runs once, in the
+	// caller, before anything is staged.
 	if err := refuseOnPendingDeparturesFor(vaultPath, caller); err != nil {
 		return err
 	}

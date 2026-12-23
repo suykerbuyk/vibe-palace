@@ -66,10 +66,8 @@ func ReadAuthoredOnlyGitState(root string) (*AuthoredOnlyGitState, error) {
 	if err := CheckCommitIdentity(root); err != nil {
 		return nil, err
 	}
-	if op, err := operationInProgress(root); err != nil {
+	if err := RefuseWriteToUnfinishedVault(root, "migrate the vault to the authored-only layout", outcomeUnchanged); err != nil {
 		return nil, err
-	} else if op != "" {
-		return nil, fmt.Errorf("%s is in progress in %s; finish or abort it first", op, root)
 	}
 	branch, err := currentBranch(root)
 	if err != nil {
@@ -614,6 +612,11 @@ func (v *Vault) ApplyAuthoredOnlyMigration(plan *AuthoredOnlyPlan, opts Authored
 		return nil, rerr
 	}
 	root := v.Root
+	// Before the first write: the commit at the end must not meet an unfinished
+	// operation, and everything below changes tracked files.
+	if err := RefuseWriteToUnfinishedVault(root, "migrate the vault to the authored-only layout", outcomeUnchanged); err != nil {
+		return nil, err
+	}
 	res := &AuthoredOnlyApplyResult{}
 	var add []string // paths to `git add` explicitly (never -A)
 

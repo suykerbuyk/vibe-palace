@@ -409,6 +409,11 @@ func planDeleteLocked(held *vaultlock.Held, req DeleteRequest, dest *destination
 	switch {
 	case len(present) == len(req.Projects):
 		plan.Mode = DeleteFull
+		// First, so that no other check words an unfinished vault. A
+		// leftovers-only run commits nothing and is not guarded.
+		if err := refuseUnfinishedCommit(root, "delete", outcomeUnchanged); err != nil {
+			return nil, err
+		}
 		if err = planFullDelete(held, req, dest, plan); err == nil {
 			// Before the marker: a delete that cannot write the index would
 			// keep its marker over a rollback that fails on the same lock.

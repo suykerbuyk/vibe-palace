@@ -17,6 +17,7 @@ import (
 	vpctx "github.com/suykerbuyk/vibe-palace/internal/context"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
 	"github.com/suykerbuyk/vibe-palace/internal/templates"
+	"github.com/suykerbuyk/vibe-palace/internal/testutil/gitstate"
 )
 
 // The reset verbs are new behaviour: at 1f3bb62 `vp commands reset` is an
@@ -1035,5 +1036,29 @@ func TestCommandsResetUnreadableVaultCopy(t *testing.T) {
 	_, errOut, code := runReset(t, vault, "command", false, "wrap")
 	if code != cli.ExitSystem || strings.Contains(errOut, "no built-in") || !strings.Contains(errOut, "Nothing was changed") {
 		t.Errorf("exit %d\n%s", code, errOut)
+	}
+}
+
+// A reset in a vault with an unfinished operation refuses before it removes or
+// backs up anything, dry run included, and does not advise committing a
+// conflicted file.
+func TestCommandsResetRefusesInAnUnfinishedVault(t *testing.T) {
+	for _, state := range []string{"sequencer", "unmerged"} {
+		vaultPath, _, _ := gitResetVault(t)
+		gitstate.Enter(t, vaultPath, state)
+		target := filepath.Join(vaultPath, "Templates", "commands", "wrap.md")
+		before := gitInVault(t, vaultPath, "status", "--porcelain", "-uall")
+		for _, dry := range []bool{false, true} {
+			_, errOut, code := runReset(t, vaultPath, "command", dry, "wrap")
+			if code != cli.ExitSystem || !strings.Contains(errOut, "refusing to reset the template: ") || !strings.Contains(errOut, "nothing was changed") {
+				t.Errorf("%s dry=%v: exit %d, stderr:\n%s", state, dry, code, errOut)
+			}
+		}
+		if got, err := os.ReadFile(target); err != nil || string(got) != myWrap {
+			t.Errorf("%s: the override changed: %v", state, err)
+		}
+		if after := gitInVault(t, vaultPath, "status", "--porcelain", "-uall"); after != before {
+			t.Errorf("%s: the vault changed:\n%s", state, after)
+		}
 	}
 }

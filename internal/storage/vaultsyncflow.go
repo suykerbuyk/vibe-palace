@@ -120,6 +120,9 @@ func SyncPreview(vaultPath string) (scan *TidyResult, refused bool, err error) {
 	if err != nil {
 		return nil, false, err
 	}
+	if err := RefuseWriteToUnfinishedVault(vaultPath, "sync", outcomeNotCommitted); err != nil {
+		return scan, false, err
+	}
 	if err := refuseSyncOnDirt(vaultPath, scan); err != nil {
 		return scan, true, err
 	}
@@ -166,6 +169,12 @@ func SyncVault(vaultPath string, remotes []string) (*SyncResult, error) {
 		return result, err
 	}
 	if err := RefuseIfNestedVaultGit(vaultPath, "sync"); err != nil {
+		return result, err
+	}
+
+	// Before anything is classified: a conflicted file is dirt, and the dirt
+	// refusal would advise committing it.
+	if err := RefuseWriteToUnfinishedVault(vaultPath, "sync", outcomeNotCommitted); err != nil {
 		return result, err
 	}
 

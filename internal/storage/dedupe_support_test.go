@@ -142,7 +142,7 @@ func TestPreflightDedupeRefusesWritingNothing(t *testing.T) {
 		want   string
 		break_ func(t *testing.T, root string, in *DedupePreflightInput)
 	}{
-		{"merge in progress", "a merge is in progress", func(t *testing.T, root string, in *DedupePreflightInput) {
+		{"merge in progress", "a merge is unfinished", func(t *testing.T, root string, in *DedupePreflightInput) {
 			gitRun(t, root, "checkout", "-q", "-b", "side")
 			writeFile(t, root, "README.md", "side\n")
 			commitAll(t, root, "side")

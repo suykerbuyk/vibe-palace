@@ -155,6 +155,11 @@ Only a `git revert` of the delete commit restores a departed project. A
 - **To see a vault's git state**, run `vp check --check vault-git-state`. It fails on an unfinished merge,
   cherry-pick, revert, rebase or sequence and on unmerged files, and prints the steps by hand, saving
   uncommitted work first. An old `index.lock`, or a merge young enough to be a running `vp` pull, is `info`. It changes nothing.
+- **While it is unfinished, `vp` makes no commit there.** `vault commit`, `tidy`, `sync`, `copy`, `delete`,
+  `rename`, `vault id --backfill`, template reset, the mirror prune of `config sync` and the migrations refuse
+  in one line that names the state, before they change anything. A step that had already written its files
+  (`init`, a scaffold, a task write, a memory harvest) says they are written but not committed. `--abort`
+  discards changes to tracked files: copy them out first.
 - **They refuse a URL that may carry a credential**, before any write: a password, http(s) userinfo or a
   query string. `copy`, `delete` and `init` record the URL in published history or a tracked file. A plain
   ssh username is fine (`john@host:path`), so a token used as the whole username is **not** detected. The

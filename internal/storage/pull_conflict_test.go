@@ -422,15 +422,13 @@ func TestSyncVault_PullRefusalIsNotDropped(t *testing.T) {
 	dir, bare := syncSeedRemote(t)
 	commitLocal(t, dir, "ahead.md", "unpushed\n")
 	remoteBefore := gitRun(t, bare, "rev-parse", "main")
-	// A rebase stopped by someone else, with a clean tree: nothing for the
-	// refuse-on-dirt step to see, so only pullCore's own refusal stands
-	// between this sync and the push. git reads the state directory alone.
-	if err := os.Mkdir(filepath.Join(dir, ".git", "rebase-merge"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	// An unfinished lifecycle run, with a clean tree: nothing for the gate or
+	// the refuse-on-dirt step to see, so only pullCore's own refusal stands
+	// between this sync and the push.
+	writeFile(t, dir, ".git/"+lifecycleMarkerName, "not a marker\n")
 
 	res, err := SyncVault(dir, []string{"origin"})
-	if err == nil || !strings.Contains(err.Error(), "refusing to pull: a rebase is in progress") {
+	if !errors.Is(err, ErrLifecyclePending) {
 		t.Fatalf("SyncVault = %v, want pullCore's refusal", err)
 	}
 	if res.Push != nil {

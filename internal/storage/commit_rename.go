@@ -86,6 +86,10 @@ func commitRenameLocked(held *vaultlock.Held, c RenameCommit) (*RenameCommitResu
 		return nil, &RenameHeadMovedError{From: c.ExpectHead, To: head}
 	}
 
+	if err := refuseUnfinishedCommit(vaultPath, "commit the rename", outcomeNotCommitted); err != nil {
+		return nil, err
+	}
+
 	// SF3: only old trees with index entries, only new trees present on disk.
 	var pathspecs []string
 	for _, tree := range ProjectTrees(c.From) {

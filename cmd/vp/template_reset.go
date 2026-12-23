@@ -315,6 +315,13 @@ func preflightTemplateReset(vaultRoot, verb string, plan *resetPlan, errw io.Wri
 	if gitState != storage.VaultGitOK {
 		return cli.ExitOK
 	}
+	// Before the index is read: mid-operation, the staged-change refusal below
+	// would advise committing a conflicted file. An unreadable git_enabled is
+	// left to the check below, which only a reset that commits reaches.
+	if err := storage.RefuseWriteToUnfinishedVault(vaultRoot, "reset the template", "nothing was changed"); err != nil && !errors.Is(err, storage.ErrGitConfigUnreadable) {
+		fmt.Fprintf(errw, "%s: %v\n", verb, err)
+		return cli.ExitSystem
+	}
 	needIdentity := false
 	for _, c := range plan.present {
 		rel := vaultRel(vaultRoot, c.VaultPath)

@@ -175,7 +175,7 @@ func CommitOwnedCaptureArtifacts(vaultPath string, owned []string) (*OwnedCommit
 		res.Skipped = "commit_capture_artifacts is off"
 		return res, nil
 	}
-	if err := refuseOperationInProgress(vaultPath, "commit capture artifacts"); err != nil {
+	if err := probeUnfinished(vaultPath, "commit capture artifacts", outcomeNotCommitted); err != nil {
 		res.Skipped = err.Error()
 		slog.Warn("capture commit: skipped, a git operation is in progress or cannot be ruled out", "err", err)
 		return res, nil
@@ -221,6 +221,12 @@ func CommitOwnedCaptureArtifacts(vaultPath string, owned []string) (*OwnedCommit
 
 	msg := fmt.Sprintf("capture: %d artifact%s", len(take), plural(len(take)))
 	pr, err := CommitAndPushPaths(vaultPath, msg, take, false)
+	if errors.Is(err, ErrVaultUnfinished) {
+		// Started since the probe above: the same skip.
+		res.Skipped = err.Error()
+		slog.Warn("capture commit: skipped, a git operation is in progress or cannot be ruled out", "err", err)
+		return res, nil
+	}
 	if err != nil {
 		return res, err
 	}

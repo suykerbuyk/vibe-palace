@@ -410,7 +410,7 @@ func TestAOEmptyVaultPreconditionMatrix(t *testing.T) {
 		head := gitRun(t, root, "rev-parse", "HEAD")
 		mkfile(t, root, ".git/MERGE_HEAD", head+"\n")
 		code, _, errb := runAO(t, root, true, writeAttest(t))
-		if code != cli.ExitUser || !strings.Contains(errb, "in progress") {
+		if code != cli.ExitUser || !strings.Contains(errb, "a merge is unfinished") {
 			t.Errorf("a MERGE_HEAD empty vault should refuse; exit %d, stderr:\n%s", code, errb)
 		}
 	})

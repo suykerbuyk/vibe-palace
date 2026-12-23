@@ -411,3 +411,49 @@ func TestHarvest_DryRunReportsWhatWouldBeKept(t *testing.T) {
 		t.Errorf("would delete %v, keep %v", res.DeletedHostLocal, res.KeptHostLocal)
 	}
 }
+
+// An operation that starts after the gate passed: the commit guard defers the
+// harvest and the native files stay. The held lock stops the commit until the
+// operation is there.
+func TestHarvest_LateRefusalIsDeferral(t *testing.T) {
+	vault, _ := seededGitVault(t)
+	native := nativeWith(t, "alpha")
+	release, err := vaultlock.Acquire(vault, vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type out struct {
+		res *Result
+		err error
+	}
+	done := make(chan out, 1)
+	go func() {
+		res, err := run(t, vault, native)
+		done <- out{res, err}
+	}()
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(vault, relMem, "alpha.md")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("nothing was copied")
+		}
+	}
+	gitstate.Enter(t, vault, "rebase")
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	var got out
+	select {
+	case got = <-done:
+	case <-time.After(time.Minute):
+		t.Fatal("hung")
+	}
+	if got.err != nil || got.res.CommitState != "deferred" {
+		t.Fatalf("result = %+v, err = %v; want deferred", got.res, got.err)
+	}
+	if !strings.Contains(got.res.CommitDetail, "the copies are written but not committed and the native files are kept") {
+		t.Errorf("CommitDetail = %q", got.res.CommitDetail)
+	}
+	wantFiles(t, "native", native, "MEMORY.md", "alpha.md")
+}

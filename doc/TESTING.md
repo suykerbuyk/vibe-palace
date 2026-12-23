@@ -3047,6 +3047,12 @@ direct `vp_memory_write`s. A harvest into an unfinished vault defers without
 reading, copying, deleting or taking the vault lock; `task_gate_test.go`
 (`internal/tools`) pins the same pre-write gate for all nine `vp_manage_task`
 actions (`testutil/gitstate` builds the six states).
+`vault_commit_guard_test.go` (`internal/storage`) pins the committer guard: every committer refuses in every
+state with HEAD, the index and the files unchanged and without re-taking a held lock; no conflict markers are
+committed; a running vp merge is waited for; lifecycle commands refuse before writing; late refusals in the
+capture, scaffold and init commits are skips. The late task and harvest cases hold the vault lock to start an
+operation between the gate and the commit. The sourceaudit rule `vault-commit-past-unfinished-operation` has
+its own dropped-guard fixture.
 `harvest_originals_test.go` pins the order copy,
 commit, confirm, delete: originals stay on a failed commit, a detached HEAD, an
 uncommitted or ignored copy, a nested, broken or unreadable-setting vault and a
@@ -3732,6 +3738,7 @@ unless a path says otherwise.
 | `decision-tracked-reach` | A note-time, ingest or import entry point whose call graph reaches a tracked-tree writer (`storage.AppendDrawers` and siblings): those records belong in the host-local store | `decision_tracked_reach_test.go` |
 | `oneshot-search-engine-close` | The one-shot `vp search` path defers a `Close` that joins the detached embedder construct, so it would print its bounded refusal and then sit through the cold model load | `oneshot_search_no_engine_close_test.go` |
 | `unguarded-vault-commit` | A non-test function that runs `git commit` without the ambient-commit guard, so a commit in the operator's configured vault root could land under test. Expected baseline is EMPTY | `unguarded_vault_commit_test.go` |
+| `vault-commit-past-unfinished-operation` | A non-test function that commits to the vault (a commit primitive or a raw `git commit`) with no earlier call to the unfinished-operation guard. Expected baseline is EMPTY | `vault_commit_past_operation_test.go` |
 | `vault-dir-creation` | A raw directory creator (`os.Mkdir`/`MkdirAll`/`MkdirTemp`) in a package that can write into a vault root, not bound to `surface.GuardTestPathWrite` and not in the closed allowlist. Expected baseline is EMPTY | `vault_dir_creation_test.go` |
 | `git-exec-no-process-group` | A deadline-bearing `exec.CommandContext` in a scoped package (`storage`, `project`, `departure`, `wrapstate`: `gitProcScopedPackages`) whose command is not run through `gitproc.Output`/`CombinedOutput`/`Run`. Without it a deadline kills only git, and a child (ssh, a filter) keeps the pipe. Syntactic; `exec.Command` without a context is not seen | `git_proc_funnel_test.go` (`TestGitProcFunnelFlagsBypasses`, `...DoesNotFlagCleanCode`, `...IgnoresUnscopedPackages`, `...ReportsVacuity`) |
 | `hermetic-test-main` | A test package with no `TestMain` that calls `testutil.RunHermetic`, whose tests would run on the host's git config and identity. No baseline: a new test package adds `func TestMain(m *testing.M) { os.Exit(testutil.RunHermetic(m)) }` | `hermetic_test_main_test.go` (`TestHermeticTestMainReportsEachUnhermeticPackage`) |

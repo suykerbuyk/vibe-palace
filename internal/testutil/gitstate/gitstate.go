@@ -71,6 +71,10 @@ func Enter(t testing.TB, root, state string) (end func()) {
 	if err := git(args...); err == nil {
 		t.Fatalf("fixture: git %v did not stop on a conflict", args)
 	}
+	// git also fails when it refuses to start, over a dirty tracked file say.
+	if git("diff", "--cached", "--quiet", "--diff-filter=U") == nil {
+		t.Fatalf("fixture: git %v left no conflict", args)
+	}
 	if state == "sequencer" {
 		// Conclude the stopped pick by hand: no *_HEAD stays, the sequence does.
 		if err := os.WriteFile(filepath.Join(root, "conflicted"), []byte("resolved\n"), 0o644); err != nil {
