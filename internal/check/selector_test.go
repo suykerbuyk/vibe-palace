@@ -196,7 +196,7 @@ func TestProducersSkipContractNamesAreStable(t *testing.T) {
 	// Host surfaces may be Skip or present depending on $HOME; always one row.
 	want := []string{"Codex host", "Codex orphans", "Host surfaces", "Iteration headings", "Palace local-only", "Release version", "Resume caps",
 		"Resume refs", "Stale MCP", "Stray scaffolds", "Surface", "Surface merge driver", "Template drift",
-		"Vault abs paths", "Vault filesystem", "Vault project config", "Vault registry", "Writer identity"}
+		"Vault abs paths", "Vault filesystem", "Vault git state", "Vault project config", "Vault registry", "Writer identity"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("check row names = %v, want %v", got, want)
 	}

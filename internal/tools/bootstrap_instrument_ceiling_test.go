@@ -242,6 +242,10 @@ func worstCaseStopClass() BootstrapResult {
 		Message:     vaultDirtMessage(9),
 	}
 
+	// The git state at its widest word. It fires together with the dirt field
+	// (a mid-operation tree is dirty) and takes the dirt line's place.
+	result.VaultGitState = storage.GitStateCherryPick
+
 	result.PostBootstrapInstructions = worstCaseDirective(worstCaseStopAlerts())
 	return result
 }
@@ -517,8 +521,17 @@ func worstCaseStopAlerts() []string {
 	return []string{
 		departedMessage(worstCaseDeparture()),
 		worstCaseSurfaceMismatch().Message,
-		vaultDirtMessage(9),
+		worstCaseGitStateAlert(),
 	}
+}
+
+// worstCaseGitStateAlert is the producer's widest line: the longest operation
+// with an old lock beside it.
+func worstCaseGitStateAlert() string {
+	_, alert := vaultGitStateAlert(storage.VaultGitState{
+		Kind: storage.GitStateRebase, LockPath: "index.lock", LockAge: 1000 * time.Hour,
+	})
+	return alert
 }
 
 // worstCaseAdvisoryAlerts is every alert BELOW the gate firing at once, IN THE

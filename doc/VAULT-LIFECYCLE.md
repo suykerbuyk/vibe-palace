@@ -139,6 +139,9 @@ Only a `git revert` of the delete commit restores a departed project. A
   A lock that appeared mid-run can leave the pending marker; the same re-run finishes it. `vault init`
   needs no step: its re-run of an unpublished init removes the directory that run made, lock included,
   and starts over.
+- **To see a vault's git state**, run `vp check --check vault-git-state`. It fails on an unfinished merge,
+  cherry-pick, revert, rebase or sequence and on unmerged files, and prints the steps by hand, saving
+  uncommitted work first. An old `index.lock`, or a merge young enough to be a running `vp` pull, is `info`. It changes nothing.
 - **They refuse a URL that may carry a credential**, before any write: a password, http(s) userinfo or a
   query string. `copy`, `delete` and `init` record the URL in published history or a tracked file. A plain
   ssh username is fine (`john@host:path`), so a token used as the whole username is **not** detected. The

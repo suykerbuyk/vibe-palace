@@ -187,10 +187,15 @@ vault-tooling epic. Do not stop at "merged":**
    its old, now-deleted image, so a reinstall alone is a stale *process* (`readlink /proc/<pid>/exe`
    for every `pgrep -f 'vp mcp'`; `(deleted)` = that host is lying). The new tool/surface appearing
    is the positive signal it took.
-2. `vp config sync` — prune any vault `Templates/` mirror the new binary's embedded corpus
+2. **First, the vault git state.** The next command can commit vault files, so call `vp_check` with
+   `{"checks": ["vault-git-state"]}`. **Only `"pass"` or `"skip"` lets vault writes go on.** On any other
+   verdict (`"fail"` or `"info"`), a call error, or an unknown selector: stop this host's rollout, relay the
+   row's `summary` and `details` lines to the human verbatim, and make no vault write. If the row says a
+   merge may be running, wait and check again first.
+   Then run `vp config sync` — prune any vault `Templates/` mirror the new binary's embedded corpus
    supersedes (the healthy state is no mirror at all; the embedded floor serves every template), then
    confirm no mirror is left pending a prune by calling `vp_check` (the MCP tool) with
-   `{"checks": ["vault-filesystem", "stray-scaffolds", "surface-merge-driver", "resume-caps", "resume-refs", "vault-abs-paths", "template-drift", "writer-identity", "stale-mcp", "release-version"]}` — the host-agnostic
+   `{"checks": ["vault-filesystem", "vault-git-state", "stray-scaffolds", "surface-merge-driver", "resume-caps", "resume-refs", "vault-abs-paths", "template-drift", "writer-identity", "stale-mcp", "release-version"]}` — the host-agnostic
    half, and the first proof the rolled tooling reaches an agent at all rather than merely existing.
    `template-drift` is the row that verifies the sync took: no `mirror(s) pending a prune` may remain,
    while an operator's override of a built-in is reported `info` as kept on purpose and is expected. It

@@ -1520,6 +1520,7 @@ dispatches the same map. Registered names:
 |------|-----|-------|
 | `surface` | `Surface` | Whole vault — binary MCP surface vs. max `.surface` stamp |
 | `vault-filesystem` | `Vault filesystem` | Whole vault — does the filesystem accept `:` in filenames (NTFS/exFAT) |
+| `vault-git-state` | `Vault git state` | Whole vault — an unfinished merge, cherry-pick, revert, rebase or sequence, or unmerged files (`Fail`); an old `index.lock` or a merge that may be running (`Info`). Read-only; also the bootstrap's `vault_git_state` |
 | `stray-scaffolds` | `Stray scaffolds` | Whole vault — scaffold-only orphan projects under `Projects/` |
 | `palace-local-only` | `Palace local-only` | Whole vault, this host only — `palace/<slug>/` directories holding no file outside machine-local `.local/` |
 | `vault-project-config` | `Vault project config` | Whole vault — retired `Projects/<slug>/config.toml` files still on disk |

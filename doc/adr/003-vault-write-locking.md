@@ -1422,3 +1422,30 @@ A git killed while writing the index leaves `.git/index.lock`, and every later i
    publishes needs no index and is not gated.
 4. **`vault init` is unchanged:** its re-run of an init no remote holds removes the directory that run
    made, lock included, and starts over.
+
+## Amendment 2026-12-23 — an unfinished git operation is reported, never repaired
+
+**Status:** Accepted.
+
+A vault left mid-merge, mid-cherry-pick, mid-revert, mid-rebase, mid-sequence, or with unmerged files was
+named only when a pull or sync refused over it.
+
+1. **One probe.** `unfinishedOperation` (`internal/storage/vaultsync.go`) serves the guard and the report,
+   so they cannot disagree. The guard's probe order and messages are unchanged.
+2. **Two readers.** `vp check --check vault-git-state` fails on an unfinished state and gives the steps by
+   hand, work saved first. The bootstrap carries `vault_git_state` and one alert line, which takes the
+   `vault_dirt` line's place. Both only read.
+3. **An old lock is unverified, never a failure.** Past 5 minutes (35 while a lifecycle marker is pending)
+   the row is `info` and the bootstrap says vp cannot tell whether a process still holds it.
+4. **The delivery templates write only on `pass` or `skip`.** `restart`, `wrap` and the epic rollout run
+   this one row before their first write; any other verdict, or a call that cannot run, skips or stops the
+   writes.
+5. **What a state does not block.** git refuses vp's commits only mid-merge and mid-cherry-pick. Mid-revert,
+   mid-rebase, mid-sequence and with unmerged files a vp commit of other files can succeed: a revert's
+   marker is then removed by git, and commits made during a rebase are orphaned by `--abort`. This
+   amendment reports those states; it does not stop such a commit. The rebase case is task
+   `vp-commits-during-a-rebase-are-lost-on-abort`.
+6. **A young merge may be vp's own.** A `MERGE_HEAD` younger than 5 minutes (the lock's limit), with
+   nothing else found, is `info` with no recovery steps, and the bootstrap is silent. The
+   uncommitted-changes alert is held back too, because the dirt may be that merge's.
+7. **A probe that fails is said.** The bootstrap carries `vault_git_state: unknown` and stops advisories.

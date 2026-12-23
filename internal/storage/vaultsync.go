@@ -1975,30 +1975,41 @@ func refuseOperationInProgress(vaultPath, what string) error {
 	cannotTell := func(err error) error {
 		return &vaultTreeUnsafeError{fmt.Errorf("refusing to %s: cannot tell whether a git operation is in progress, so nothing was touched: %w", what, err)}
 	}
-	op, err := operationInProgress(vaultPath)
+	op, entries, err := unfinishedOperation(vaultPath)
 	if err != nil {
 		return cannotTell(err)
-	}
-	if op == "" {
-		seq, err := sequencerInProgress(vaultPath)
-		if err != nil {
-			return cannotTell(err)
-		}
-		if seq {
-			op = "a multi-commit cherry-pick or revert (sequencer)"
-		}
 	}
 	if op != "" {
 		return &vaultTreeUnsafeError{fmt.Errorf("refusing to %s: %s is in progress in the vault and vp did not start it; nothing was touched — conclude or abort it by hand first", what, describeOperation(op))}
-	}
-	entries, err := unmergedPathsZ(vaultPath)
-	if err != nil {
-		return cannotTell(err)
 	}
 	if len(entries) > 0 {
 		return &vaultTreeUnsafeError{fmt.Errorf("refusing to %s: the index holds conflicted entries vp did not create (%s), left by an operation with no marker file such as `cherry-pick -n`, `stash pop`, `checkout -m` or `apply -3`; nothing was touched — resolve or reset them by hand first", what, namePaths(entryPaths(entries)))}
 	}
 	return nil
+}
+
+// unfinishedOperation is the three probes, in order: an operation with a marker
+// file, the sequencer, and unmerged entries with no marker (read only when
+// neither of the first two found anything).
+func unfinishedOperation(vaultPath string) (op string, unmerged []unmergedEntry, err error) {
+	op, err = operationInProgress(vaultPath)
+	if err != nil {
+		return "", nil, err
+	}
+	if op == "" {
+		seq, err := sequencerInProgress(vaultPath)
+		if err != nil {
+			return "", nil, err
+		}
+		if seq {
+			op = opSequencer
+		}
+	}
+	if op != "" {
+		return op, nil, nil
+	}
+	unmerged, err = unmergedPathsZ(vaultPath)
+	return "", unmerged, err
 }
 
 // sequencerInProgress reports whether git's sequencer state directory exists:

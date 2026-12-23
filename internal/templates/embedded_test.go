@@ -284,7 +284,7 @@ func TestEmbeddedCommands_CheckSuiteDelivery(t *testing.T) {
 	// contract with three delivery sites, and one literal is what lets a
 	// single constant here pin all of them — three near-identical spellings
 	// would need three pins and would drift apart at the first edit.
-	const selectors = `{"checks": ["vault-filesystem", "stray-scaffolds", "surface-merge-driver", "resume-caps", "resume-refs", "vault-abs-paths", "template-drift", "writer-identity", "stale-mcp", "release-version"]}`
+	const selectors = `{"checks": ["vault-filesystem", "vault-git-state", "stray-scaffolds", "surface-merge-driver", "resume-caps", "resume-refs", "vault-abs-paths", "template-drift", "writer-identity", "stale-mcp", "release-version"]}`
 
 	for _, rel := range []string{"commands/restart.md", "commands/wrap.md"} {
 		content, ok := body[rel]
@@ -979,6 +979,64 @@ func TestEmbeddedCommands_GitDisabledRefusalIsExpected(t *testing.T) {
 	} {
 		if got := section(t, step.rel, step.heading); !strings.Contains(got, want) {
 			t.Errorf("%s %q lacks the git-disabled line", step.rel, step.heading)
+		}
+	}
+}
+
+// TestEmbeddedCommands_VaultGitStatePreflight pins the one-row preflight that
+// stops vault writes over an unfinished git operation. It is a different call
+// from the advisory suite above, which reports and continues: this one must run
+// before the first command that writes the vault, and only "pass" or "skip"
+// lets those writes go on.
+func TestEmbeddedCommands_VaultGitStatePreflight(t *testing.T) {
+	resources, err := WalkEmbedded()
+	if err != nil {
+		t.Fatalf("WalkEmbedded returned error: %v", err)
+	}
+	body := make(map[string]string)
+	for _, r := range resources {
+		body[r.RelPath] = string(r.Bytes)
+	}
+	const preflight = `{"checks": ["vault-git-state"]}`
+
+	for _, tc := range []struct {
+		rel    string
+		before []string // each marks a vault write the preflight must precede
+		says   []string // the block after the call must carry these
+	}{
+		{"commands/restart.md",
+			[]string{`action: "pull"`, "Call `vp_vault_tidy`"},
+			[]string{"Only `\"pass\"` or `\"skip\"` lets vault writes go on", "On any other verdict (`\"fail\"` or `\"info\"`), a call error, or an unknown selector", "verbatim", "a merge may be running, wait and check again first", "make no vault write", "Skip the vault sync and the tidy", "continue with the reading steps"}},
+		{"commands/wrap.md",
+			[]string{"## Step 2"},
+			[]string{"Only `\"pass\"` or `\"skip\"` lets vault writes go on", "On any other verdict (`\"fail\"` or `\"info\"`), a call error, or an unknown selector", "verbatim", "a merge may be running, wait and check again first", "halt the wrap before its first write", "make no vault write", "Reading context continues"}},
+		{"skills/epic-orchestrator/SKILL.md",
+			[]string{"`vp config sync`"},
+			[]string{"Only `\"pass\"` or `\"skip\"` lets vault writes go on", "On any other verdict (`\"fail\"` or `\"info\"`), a call error, or an unknown selector", "verbatim", "a merge may be running, wait and check again first", "stop this host's rollout", "make no vault write"}},
+	} {
+		content := body[tc.rel]
+		at := strings.Index(content, preflight)
+		if at < 0 {
+			t.Errorf("%s: no one-row vault-git-state preflight %s", tc.rel, preflight)
+			continue
+		}
+		for _, write := range tc.before {
+			if w := strings.Index(content, write); w < 0 || w < at {
+				t.Errorf("%s: the preflight (at %d) must come before %q (at %d)", tc.rel, at, write, w)
+			}
+		}
+		block := content[at:]
+		end := len(block)
+		for _, stop := range []string{"\n#", "Then run `vp config sync`"} {
+			if i := strings.Index(block, stop); i >= 0 && i < end {
+				end = i
+			}
+		}
+		flat := strings.Join(strings.Fields(block[:end]), " ")
+		for _, want := range tc.says {
+			if !strings.Contains(flat, want) {
+				t.Errorf("%s: the preflight block must say %q:\n%s", tc.rel, want, block[:end])
+			}
 		}
 	}
 }

@@ -114,6 +114,12 @@ func UntrackedAmong(root string, rels []string) ([]string, error) {
 	return out, nil
 }
 
+// The operation names that are not a state file's.
+const (
+	opRebase    = "a rebase"
+	opSequencer = "a multi-commit cherry-pick or revert (sequencer)"
+)
+
 // operationInProgress names a merge, cherry-pick, revert or rebase that is
 // mid-flight in root's repository, or returns "". The three *_HEAD states are
 // probed the way rebaseInProgress probes its state directories: through
@@ -132,7 +138,7 @@ func operationInProgress(root string) (string, error) {
 		}
 	}
 	if rebaseInProgress(root) {
-		return "a rebase", nil
+		return opRebase, nil
 	}
 	return "", nil
 }

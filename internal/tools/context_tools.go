@@ -119,10 +119,10 @@ type BootstrapResult struct {
 	// for why that exception is earned.
 	Ranking *RankingReport `json:"ranking,omitempty"`
 
-	// ── STOP-CLASS INSTRUMENTS. Departed, SurfaceMismatch and VaultDirt are the
-	// three conditions that stop a session from doing its work rather than
-	// advising it, and they are the three that SUPPRESS the advisory block
-	// below. All are computed unconditionally and can hold at once.
+	// ── STOP-CLASS INSTRUMENTS. Departed, SurfaceMismatch, VaultGitState and
+	// VaultDirt are the four conditions that stop a session from doing its work
+	// rather than advising it, and they are the four that SUPPRESS the advisory
+	// block below. All are computed unconditionally and can hold at once.
 
 	// Departed reports that the PROJECT THIS CALL NAMES LEFT THE VAULT — renamed
 	// to another slug, or moved to another vault (project.Departed) — NIL WHEN
@@ -177,6 +177,16 @@ type BootstrapResult struct {
 	// vp_vault_tidy, which the message names. See the Health field's note on RecentWarns for what
 	// happens when a record list is carried in an alert's slot.
 	VaultDirt *VaultDirt `json:"vault_dirt,omitempty"`
+
+	// VaultGitState is the third stop: the vault is mid-operation or has
+	// unmerged files ("merge", "cherry-pick", "revert", "rebase",
+	// "sequencer", "unmerged"), or holds an index.lock older than vp's own
+	// commits make ("index-lock", unverified), or could not be read
+	// ("unknown"). NIL ("") WHEN HEALTHY, and while a merge may be a vp pull's
+	// own, still running. It is one
+	// short word because the bounded prefix has no room for more; the sentence
+	// is the alert, and `vp check --check vault-git-state` the reader.
+	VaultGitState string `json:"vault_git_state,omitempty"`
 
 	// ── ADVISORY INSTRUMENTS BEGIN. Everything from here to ADVISORY INSTRUMENTS
 	// END is ADVISORY: it reports something an operator may want to act on, in a
@@ -969,10 +979,21 @@ func assembleBootstrap(resolver *vpctx.Resolver, vault *storage.Vault, project s
 	// (task `task-writes-leave-the-vault-dirty-with-no-sweeper`, Operator
 	// decision 2026-09-06). It is bounded by vaultDirtScanBudget and degrades to
 	// silence rather than to a slow handshake.
+	// The git state takes the dirt ALERT's place while it fires: mid-merge the
+	// tree is dirty, and advice to tidy or commit it would be wrong. During a
+	// young merge it is held back too, because the dirt MAY be that merge's.
+	// The structured vault_dirt field stays.
+	gitState, gitAlert, mergeRunning := computeVaultGitState(vault.Root)
+	if gitState != "" {
+		result.VaultGitState = gitState
+		alerts = append(alerts, gitAlert)
+	}
 	vd, orphans := computeVaultDirt(vault.Root)
 	if vd != nil {
 		result.VaultDirt = vd
-		alerts = append(alerts, vd.Message)
+		if gitState == "" && !mergeRunning {
+			alerts = append(alerts, vd.Message)
+		}
 	}
 	// Orphaned transcript archives: a repair notice from the same scan, one line,
 	// silent when there are none, and never a stop (it does not set VaultDirt, so
@@ -1037,12 +1058,12 @@ func assembleBootstrap(resolver *vpctx.Resolver, vault *storage.Vault, project s
 	// active_task_count) are NOT advisory and stay on every payload: they are how
 	// a reader reaches the bulk at all.
 	//
-	// Both stop-class fields are still computed above, unconditionally — they can
-	// fire together, and a reader stranded on a dirty vault needs both. The
+	// The stop-class fields are still computed above, unconditionally — they can
+	// fire together, and a reader stranded on a dirty vault needs them all. The
 	// advisories below are SKIPPED, not computed-then-dropped, which also takes
 	// vplog.Summarize, VaultFetchAge and the audit staleness glob off the
 	// handshake on exactly the sessions that are already in trouble.
-	if result.Departed != nil || result.SurfaceMismatch != nil || result.VaultDirt != nil {
+	if result.Departed != nil || result.SurfaceMismatch != nil || result.VaultGitState != "" || result.VaultDirt != nil {
 		// FrictionTrend is the one advisory computed earlier, as a byproduct of
 		// the session listing this payload already needed. Clearing it here is
 		// what keeps the gate ONE decision in ONE place: the alternative is a

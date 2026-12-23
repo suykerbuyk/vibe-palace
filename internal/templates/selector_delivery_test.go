@@ -58,12 +58,16 @@ func TestSelectorLiteralNamesLiveProducers(t *testing.T) {
 		if body == "" {
 			t.Fatalf("embedded resource %q missing or empty", rel)
 		}
-		m := selectorCall.FindStringSubmatch(body)
-		if m == nil {
+		calls := selectorCall.FindAllStringSubmatch(body, -1)
+		if calls == nil {
 			t.Errorf("%s: no vp_check selector call found", rel)
 			continue
 		}
-		names := strings.Split(m[1], ",")
+		// Every call: the one-row preflight and the full advisory suite.
+		var names []string
+		for _, m := range calls {
+			names = append(names, strings.Split(m[1], ",")...)
+		}
 		if len(names) == 0 {
 			t.Errorf("%s: vp_check called with an empty selector list — that "+
 				"selects the WHOLE registry, which is the default this call "+

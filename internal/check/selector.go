@@ -45,6 +45,9 @@ var Producers = map[string]func(vaultRoot string) []Result{
 	// so no wrapper guard is needed here, and the degradation contract still
 	// holds.
 	"vault-filesystem": func(vaultRoot string) []Result { return []Result{CheckVaultFilesystem(vaultRoot)} },
+	// vault-git-state takes the root directly and guards the empty one itself.
+	// The delivery templates halt vault writes on its Fail.
+	"vault-git-state": func(vaultRoot string) []Result { return []Result{CheckVaultGitState(vaultRoot)} },
 	"stray-scaffolds": func(vaultRoot string) []Result {
 		if vaultRoot == "" {
 			return []Result{{Name: "Stray scaffolds", Status: Skip, Summary: "no vault configured"}}
@@ -168,6 +171,7 @@ var Producers = map[string]func(vaultRoot string) []Result{
 var ProducerOrder = []string{
 	"surface",
 	"vault-filesystem",
+	"vault-git-state",
 	"stray-scaffolds",
 	"palace-local-only",
 	"vault-project-config",

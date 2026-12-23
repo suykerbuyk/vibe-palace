@@ -254,6 +254,10 @@ func gatherCheckResults() []check.Result {
 				// than surfacing as a cryptic write failure later.
 				results = append(results, check.CheckVaultFilesystem(vaultPath))
 
+				// Vault-wide: fail a vault left mid-merge, mid-rebase or with
+				// unmerged files; report an old index.lock. Never repairs.
+				results = append(results, check.CheckVaultGitState(vaultPath))
+
 				// Vault-wide: report the writer fingerprint this host writes
 				// under, so which-notes-are-mine is COMPUTED rather than
 				// inferred. Quiet (Pass) unless this host has written nothing

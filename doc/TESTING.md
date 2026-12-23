@@ -3781,6 +3781,15 @@ and when it appears after the preflight (`*_LockAfterThePreflightIsNamed`); a re
 still succeeds (`TestCopy_RedoPublishSucceedsWithALockPresent`), and `TestInitVault_RerunOverALockSucceeds`
 pins that init's restart is unchanged.
 
+### The vault's git state is reported
+
+`internal/storage/vault_git_state_test.go` drives a real repository into each state
+(`TestVaultGitState_EachState`), and pins the lock and running-merge thresholds, a linked worktree, that the probe writes
+nothing, the order of the recovery steps, and the merge guard's refusals word for word
+(`TestRefuseOperationInProgress_*`, the cannot-tell errors included). The row's verdicts are
+`internal/check/vault_git_state_test.go`; the bootstrap field and alert, `internal/tools/vault_git_state_test.go`;
+the templates' preflight, `TestEmbeddedCommands_VaultGitStatePreflight`.
+
 ### Every test package is hermetic and TMPDIR-independent
 
 Each package with tests has `func TestMain(m *testing.M) { os.Exit(testutil.RunHermetic(m)) }`

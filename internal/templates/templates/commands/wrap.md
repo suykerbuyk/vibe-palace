@@ -47,8 +47,25 @@ even on a cold cache.
   the version mismatch and carry the remediation (the `git pull && make
   install` upgrade, plus the at-risk override); relay them as-is rather
   than paraphrasing.
-- If `status` is `"pass"` or `"info"`, proceed to the hygiene checks
+- If `status` is `"pass"` or `"info"`, proceed to the vault git state check
   below.
+
+### Vault git state (before the first write)
+
+Call `vp_check` with exactly this one selector:
+
+```json
+{"checks": ["vault-git-state"]}
+```
+
+**Only `"pass"` or `"skip"` lets vault writes go on.** Then proceed to the
+hygiene checks below.
+
+On any other verdict (`"fail"` or `"info"`), a call error, or an unknown
+selector: **halt the wrap before its first write**, relay the row's `summary`
+and `details` lines to the human verbatim (or the error in one line), and make
+no vault write (tidy, sync, capture, resume, task). Reading context continues.
+If the row says a merge may be running, wait and check again first.
 
 ### Vault hygiene checks (advisory — reported, never a gate)
 
@@ -58,7 +75,7 @@ capturing anything, and carry its findings into Step 3. Call `vp_check`
 (the MCP tool) with an **explicit** selector list:
 
 ```json
-{"checks": ["vault-filesystem", "stray-scaffolds", "surface-merge-driver", "resume-caps", "resume-refs", "vault-abs-paths", "template-drift", "writer-identity", "stale-mcp", "release-version"]}
+{"checks": ["vault-filesystem", "vault-git-state", "stray-scaffolds", "surface-merge-driver", "resume-caps", "resume-refs", "vault-abs-paths", "template-drift", "writer-identity", "stale-mcp", "release-version"]}
 ```
 
 Name that list deliberately. Do **not** omit the argument, and do
@@ -83,6 +100,8 @@ vault; key nothing off it.
   it and **continue to Step 2 regardless**. Vaults carry standing
   `resume-caps` findings today; a wrap that refused
   to proceed on those would strand every host.
+- **`vault-git-state` is the one row that stops writes.** Anything but `"pass"`
+  or `"skip"` there is handled as in the check above.
 - **Report, do not auto-fix.** The one exception is the `resume-refs`
   row: you are about to edit `resume.md` in Step 3 anyway, so a
   host-local path it names is fixed there under the guardrail bullet —

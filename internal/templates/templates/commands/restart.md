@@ -34,7 +34,25 @@ embedder model, so it stays near-instant even on a cold cache.
   the version mismatch and carry the remediation (the `git pull && make
   install` upgrade, plus the at-risk override); relay them as-is rather
   than paraphrasing.
-- If `status` is `"pass"` or `"info"`, proceed to the vault sync below.
+- If `status` is `"pass"` or `"info"`, proceed to the vault git state check below.
+
+### Vault git state (before anything writes)
+
+The vault sync and the tidy below write to the vault. First call `vp_check`
+with exactly this one selector:
+
+```json
+{"checks": ["vault-git-state"]}
+```
+
+**Only `"pass"` or `"skip"` lets vault writes go on.** Then proceed to the
+vault sync.
+
+On any other verdict (`"fail"` or `"info"`), a call error, or an unknown
+selector: relay the row's `summary` and `details` lines to the human verbatim
+(or the error in one line) and **make no vault write** (tidy, sync, capture,
+resume, task). Skip the vault sync and the tidy, and continue with the reading
+steps. If the row says a merge may be running, wait and check again first.
 
 ### Vault sync (pull)
 
@@ -109,7 +127,7 @@ diagnostic suite on the state you are about to load context from. Call
 `vp_check` (the MCP tool) with an **explicit** selector list:
 
 ```json
-{"checks": ["vault-filesystem", "stray-scaffolds", "surface-merge-driver", "resume-caps", "resume-refs", "vault-abs-paths", "template-drift", "writer-identity", "stale-mcp", "release-version"]}
+{"checks": ["vault-filesystem", "vault-git-state", "stray-scaffolds", "surface-merge-driver", "resume-caps", "resume-refs", "vault-abs-paths", "template-drift", "writer-identity", "stale-mcp", "release-version"]}
 ```
 
 Name that list deliberately. Do **not** omit the argument, and do
@@ -142,6 +160,9 @@ vault; key nothing off it.
   report it and **continue to Step 2 regardless**. Vaults carry standing
   `resume-caps` findings today; a restart that
   refused to proceed on those would strand every host.
+- **`vault-git-state` is the one row that stops writes.** Anything but `"pass"`
+  or `"skip"` there is handled as in the check before the sync. Reading context
+  continues.
 - **Report, do not auto-fix.** Do not rewrite `resume.md`, retune caps,
   or add pins to close a finding as part of the restart. Surface it; the
   human decides whether it becomes work.
