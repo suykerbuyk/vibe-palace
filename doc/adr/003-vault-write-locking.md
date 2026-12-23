@@ -1449,3 +1449,26 @@ named only when a pull or sync refused over it.
    nothing else found, is `info` with no recovery steps, and the bootstrap is silent. The
    uncommitted-changes alert is held back too, because the dirt may be that merge's.
 7. **A probe that fails is said.** The bootstrap carries `vault_git_state: unknown` and stops advisories.
+
+## Amendment 2026-12-23 — a writer probes before it writes into a vault
+
+**Status:** Accepted.
+
+While a vault is mid-merge, mid-cherry-pick, mid-revert, mid-rebase, mid-sequence or holds unmerged entries,
+`vp_manage_task` and the memory harvest write nothing into it (`internal/storage/unfinished_vault.go`,
+`unfinishedOperation`). An `--abort` can discard a tracked write, so it is refused before it is made.
+
+1. **The task gate** (`RefuseWriteToUnfinishedVault`) covers every `vp_manage_task` action. It probes with no
+   lock. Only when that probe is not clean does it take the vault root lock and probe again, so a running vp
+   merge is waited for and a healthy vault never waits. The lock is released before any per-path lock, so
+   nothing new nests. It fails closed: an unreadable `git_enabled`, git not available, a broken repository and
+   a failed probe refuse. Git disabled by the operator, no repository and a nested vault pass.
+2. **The harvest gate** (`DeferForUnfinishedVault`) is one probe and never the root lock. Unfinished, or a
+   failed probe, defers the whole harvest: nothing is read, copied or deleted. A dry run is not gated; it writes nothing. Where git cannot be inspected it
+   passes, and the harvest keeps the originals as before.
+3. **Hooks.** Neither gate makes a hook wait on the root lock. The harvest's own commit still takes that lock
+   when there is something to commit, as it did before these gates; the 2026-12-17 amendment's rule, that a
+   hook leaves capture commits to the detached child, is unchanged.
+4. **The window.** An operation started after the probe is not seen.
+5. **Committers are not yet guarded.** `vp vault commit`, tidy, sync and capture commits behave as the
+   amendment above describes.

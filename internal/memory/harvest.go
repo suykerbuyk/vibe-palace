@@ -81,11 +81,12 @@ type Result struct {
 	// no commit). Surfacing it prevents a failed push from being reported as a
 	// silent success.
 	RemoteResults map[string]string `json:"remote_results,omitempty"`
-	// CommitState is set when the commit was not attempted because of the host
-	// config's git_enabled: "skipped" (git_enabled = false, an operator setting;
-	// the memory files are routed and nothing is committed or pushed) or
-	// "config_unreadable" (git_enabled could not be read; fail closed).
-	// CommitDetail carries the reason, naming the config path.
+	// CommitState is set when the commit was not attempted: "skipped"
+	// (git_enabled = false, an operator setting; the memory files are routed
+	// and nothing is committed or pushed), "config_unreadable" (git_enabled
+	// could not be read; fail closed) or "deferred" (an unfinished git
+	// operation; nothing read, copied or deleted). CommitDetail carries the
+	// reason.
 	CommitState  string `json:"commit_state,omitempty"`
 	CommitDetail string `json:"commit_detail,omitempty"`
 }
@@ -126,6 +127,17 @@ func Harvest(opts Options) (*Result, error) {
 
 	vault := storage.NewVault(opts.VaultRoot)
 	ts := time.Now().Unix()
+
+	// Nothing is read, copied or deleted while the vault has an unfinished git
+	// operation; the next harvest does the work.
+	if !opts.DryRun {
+		if err := storage.DeferForUnfinishedVault(opts.VaultRoot, "harvest memory",
+			"no native memory file was read, copied or deleted"); err != nil && somethingToHarvest(opts) {
+			res.CommitState, res.CommitDetail = "deferred", err.Error()
+			slog.Warn("memory harvest deferred", "why", res.CommitDetail)
+			return res, nil
+		}
+	}
 
 	// Drained originals, deleted only after the commit is confirmed (non-dry).
 	// Index files are tracked separately: they are not routed, and go only when
@@ -408,6 +420,16 @@ func commitHarvest(opts Options, res *Result) (*Result, error) {
 		}
 	}
 	return res, nil
+}
+
+// somethingToHarvest reports whether a run could copy, delete or commit
+// anything: a native *.md file, or a memory dir that is not clean.
+func somethingToHarvest(opts Options) bool {
+	if m, _ := filepath.Glob(filepath.Join(opts.NativeDir, "*.md")); len(m) > 0 {
+		return true
+	}
+	dirty, err := storage.HasUncommittedChanges(opts.VaultRoot, path.Join("Projects", opts.Project, "memory"))
+	return err != nil || dirty
 }
 
 // harvestGitRefusal records a git_enabled refusal on the Result, which is

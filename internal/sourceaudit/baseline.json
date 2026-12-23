@@ -225,6 +225,10 @@
       "reason": "TEST SUPPORT: internal/gitproc/gitproctest is imported only from _test files (the per-site tests in internal/storage, project, departure and wrapstate), so non-test code never calls it. Added by task lifecycle-git-deadlines-kill-only-git-a-stalled-child-outlives."
     },
     {
+      "id": "uninvoked gitstate.Enter",
+      "reason": "TEST-ONLY BY DESIGN, cross-package so it cannot live in a _test.go — same shape as testutil.ProjectCacheDir. Leaves a fixture repository mid-merge, mid-cherry-pick, mid-revert, mid-rebase, mid-sequence or with unmerged entries, for the pre-write gate tests of task vp-commits-during-a-rebase-are-lost-on-abort in internal/tools, internal/memory and internal/hook. Takes testing.TB, so its only callers are test files. Accepted."
+    },
+    {
       "id": "uninvoked indexstore.DeleteLegacyLedgerIfUntracked",
       "reason": "ORPHANED BY DESIGN, awaiting deletion by capture-and-backfill-write-host-local-index-only (child 4). explicit-resumable-index-rebuild-with-disk-watchdog deleted vp_refresh_index's in-process backfillFromArchives (Scope 11), which was this function's one caller (the top of the backfill, before it read the legacy ledger). The ingester no longer reads the legacy ledger at all. Child 4 depends on this child and deletes DeleteLegacyLedgerIfUntracked with the legacy reader and writer (IngestedArchives, RecordIngestedArchive); this entry goes stale and the gate demands its removal the moment that child lands."
     },

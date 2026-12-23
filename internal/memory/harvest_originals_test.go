@@ -7,14 +7,16 @@ import (
 	"bytes"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/suykerbuyk/vibe-palace/internal/testutil"
+	"github.com/suykerbuyk/vibe-palace/internal/testutil/gitstate"
+	"github.com/suykerbuyk/vibe-palace/internal/vaultlock"
 )
 
 const relMem = "Projects/" + testProject + "/memory"
@@ -136,36 +138,87 @@ func TestHarvest_FailedCommitKeepsNativeThenConverges(t *testing.T) {
 	}
 }
 
-func TestHarvest_DetachedMidRebaseKeepsNative_AbortRecovers(t *testing.T) {
+// A commit on a detached HEAD is on no branch, so the originals stay.
+func TestHarvest_DetachedHeadKeepsNative(t *testing.T) {
 	vault, _ := seededGitVault(t)
-	f := filepath.Join(vault, "f")
-	commit := func(body string) {
-		writeFile(t, f, body)
-		gitRun(t, vault, "add", "f")
-		gitRun(t, vault, "commit", "-m", body)
-	}
-	commit("base")
-	gitRun(t, vault, "checkout", "-b", "other")
-	commit("theirs")
-	gitRun(t, vault, "checkout", "main")
-	commit("ours")
-	if err := gitTry(vault, "rebase", "other"); err == nil {
-		t.Fatal("fixture: the rebase did not stop on a conflict")
-	}
+	gitRun(t, vault, "checkout", "-q", "--detach")
 	native := nativeWith(t, "alpha")
 
 	res := mustRun(t, vault, native)
-	wantFiles(t, "native mid-rebase", native, "MEMORY.md", "alpha.md")
+	wantFiles(t, "native on a detached HEAD", native, "MEMORY.md", "alpha.md")
 	if !strings.Contains(res.KeptReason, "detached") {
 		t.Errorf("KeptReason = %q, want the detached HEAD", res.KeptReason)
 	}
 
-	gitRun(t, vault, "rebase", "--abort")
-	wantFiles(t, "vault copies after abort", filepath.Join(vault, relMem))
+	gitRun(t, vault, "checkout", "-q", "main")
 	mustRun(t, vault, native)
-	wantFiles(t, "native after abort and harvest", native)
+	wantFiles(t, "native back on main", native)
 	if got := onBranch(t, vault); !slices.Equal(got, []string{"alpha.md"}) {
 		t.Errorf("on main = %v", got)
+	}
+}
+
+// Mid-operation nothing is read, copied, committed or deleted, and the gate
+// takes no lock: it returns while a vp merge would be holding it.
+func TestHarvest_UnfinishedTouchesNothing(t *testing.T) {
+	for _, state := range gitstate.States {
+		t.Run(state, func(t *testing.T) {
+			vault, _ := seededGitVault(t)
+			end := gitstate.Enter(t, vault, state)
+			head := revParseHEAD(t, vault)
+			native := nativeWith(t, "alpha")
+			release, err := vaultlock.Acquire(vault, vault)
+			if err != nil {
+				t.Fatal(err)
+			}
+			type out struct {
+				res *Result
+				err error
+			}
+			done := make(chan out, 1)
+			go func() {
+				res, err := run(t, vault, native)
+				done <- out{res, err}
+			}()
+			var got out
+			select {
+			case got = <-done:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the harvest waited for the vault lock")
+			}
+			if got.err != nil || got.res.CommitState != "deferred" {
+				t.Fatalf("result = %+v, err = %v; want deferred", got.res, got.err)
+			}
+			if !strings.Contains(got.res.CommitDetail, "no native memory file was read, copied or deleted") {
+				t.Errorf("CommitDetail = %q", got.res.CommitDetail)
+			}
+			wantFiles(t, "native", native, "MEMORY.md", "alpha.md")
+			wantFiles(t, "vault memory", filepath.Join(vault, relMem))
+			if revParseHEAD(t, vault) != head {
+				t.Error("HEAD moved")
+			}
+			if err := release(); err != nil {
+				t.Fatal(err)
+			}
+			end()
+			mustRun(t, vault, native)
+			wantFiles(t, "native after the operation ended", native)
+		})
+	}
+}
+
+// With no native file and a clean memory dir there is nothing to defer.
+func TestHarvest_NothingToDoIsNotDeferred(t *testing.T) {
+	vault, _ := seededGitVault(t)
+	gitstate.Enter(t, vault, "rebase")
+	res := mustRun(t, vault, filepath.Join(t.TempDir(), "memory"))
+	if res.CommitState != "" {
+		t.Errorf("CommitState = %q (%s), want none", res.CommitState, res.CommitDetail)
+	}
+	writeFile(t, filepath.Join(vault, relMem, "w.md"), nativeBytes("w", "project", "written by vp_memory_write"))
+	res = mustRun(t, vault, filepath.Join(t.TempDir(), "memory"))
+	if res.CommitState != "deferred" {
+		t.Errorf("CommitState = %q with an uncommitted memory, want deferred", res.CommitState)
 	}
 }
 
@@ -357,9 +410,4 @@ func TestHarvest_DryRunReportsWhatWouldBeKept(t *testing.T) {
 	if len(res.DeletedHostLocal) != 0 || !slices.Equal(res.KeptHostLocal, []string{"alpha.md", "MEMORY.md"}) {
 		t.Errorf("would delete %v, keep %v", res.DeletedHostLocal, res.KeptHostLocal)
 	}
-}
-
-func gitTry(dir string, args ...string) error {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	return cmd.Run()
 }

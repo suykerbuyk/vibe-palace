@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/suykerbuyk/vibe-palace/internal/storage"
 )
 
 // hostGitConfig points XDG_CONFIG_HOME at a fresh directory holding body as
@@ -94,29 +96,29 @@ func TestTaskCommitStateFollowsTheSettingNotTheTree(t *testing.T) {
 	}
 }
 
-// TestTaskWriteReportsAnUnreadableGitSetting: the write lands, nothing is
-// committed, and the receipt names the config path without blaming a git
-// identity or pointing at vp_vault_sync, which refuses too.
+// TestTaskWriteReportsAnUnreadableGitSetting: the pre-write gate fails closed,
+// so nothing is written or committed, and the refusal names the config path
+// without blaming a git identity or pointing at vp_vault_sync.
 func TestTaskWriteReportsAnUnreadableGitSetting(t *testing.T) {
 	vault := newGitBackedTestVault(t)
 	head := gitVaultRun(t, vault.Root, "rev-parse", "HEAD")
 	cfgPath := hostGitConfig(t, "git_enabled = \"no\"\n")
 
-	m := manageTask(t, vault, manageTaskParams{
+	_, err := callManageTask(t, vault, manageTaskParams{
 		Project: "test-proj", Action: "create", Task: "filed-task",
 		Title: "Filed", Content: unitTaskBody(), Priority: "high",
 	})
-	if m["commit"] != taskCommitConfigUnreadable {
-		t.Fatalf("commit = %v, want %q (result %#v)", m["commit"], taskCommitConfigUnreadable, m)
+	if !errors.Is(err, storage.ErrGitConfigUnreadable) || !errors.Is(err, storage.ErrVaultUnfinished) {
+		t.Fatalf("err = %v, want the unreadable setting as a refusal", err)
 	}
-	detail, _ := m["commit_error"].(string)
-	if !strings.Contains(detail, cfgPath) || !strings.Contains(detail, "WRITTEN AND IS SAFE") {
-		t.Errorf("commit_error %q does not name the config path and the safe write", detail)
+	want := "refusing to write the task: cannot tell whether a git operation is unfinished (git_enabled cannot be read from " +
+		cfgPath + ") in " + vault.Root + "; nothing was written; keep the content and retry; repair that host config file " +
+		"(vp check --check vault-git-state)"
+	if err.Error() != want {
+		t.Errorf("\n got %s\nwant %s", err, want)
 	}
-	for _, wrong := range []string{"identity", "vp_vault_sync"} {
-		if strings.Contains(detail, wrong) {
-			t.Errorf("commit_error %q points at %q, which is not the remedy", detail, wrong)
-		}
+	if _, serr := os.Stat(filepath.Join(vault.Root, "Projects", "test-proj", "tasks", "filed-task.md")); serr == nil {
+		t.Error("the task was written")
 	}
 	if got := gitVaultRun(t, vault.Root, "rev-parse", "HEAD"); got != head {
 		t.Errorf("HEAD moved under an unreadable setting")

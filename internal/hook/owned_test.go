@@ -16,6 +16,7 @@ import (
 	"github.com/suykerbuyk/vibe-palace/internal/archive"
 	"github.com/suykerbuyk/vibe-palace/internal/gitenv"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
+	"github.com/suykerbuyk/vibe-palace/internal/testutil/gitstate"
 	"github.com/suykerbuyk/vibe-palace/internal/vaultlock"
 )
 
@@ -261,6 +262,52 @@ func TestRun_SessionEndDoesNotCommitOrTakeTheRootLock(t *testing.T) {
 	}
 	if len(*calls) != 1 || len(ownedArgs((*calls)[0].args)) == 0 {
 		t.Fatalf("launches = %+v, want one carrying --owned", *calls)
+	}
+}
+
+// With something to harvest and the vault unfinished, the harvest defers at
+// its gate, which takes no lock: the run still returns (ADR-003).
+func TestRun_SessionEndDoesNotWaitOnTheRootLockWithMemoryInAnUnfinishedVault(t *testing.T) {
+	vaultRoot, cwd, transcriptPath, claimDir := hookSpawnFixture(t)
+	gitVaultAt(t, vaultRoot)
+	gitstate.Enter(t, vaultRoot, "merge")
+	native := filepath.Join(filepath.Dir(transcriptPath), "memory", "a.md")
+	if err := os.MkdirAll(filepath.Dir(native), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(native, []byte("---\nname: a\ndescription: d\nmetadata:\n  type: project\n---\n\nx\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	release, err := vaultlock.Acquire(vaultRoot, vaultRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	launch, _ := newLaunchRecorder()
+	type out struct {
+		res *Result
+		err error
+	}
+	done := make(chan out, 1)
+	go func() {
+		res, err := Run(context.Background(), Payload{
+			SessionID: "test-session", TranscriptPath: transcriptPath, CWD: cwd, HookEventName: "SessionEnd",
+		}, RunOptions{VaultRoot: vaultRoot, ProjectSlug: "test-project", VPVersion: "t", ClaimDir: claimDir, Launch: launch})
+		done <- out{res, err}
+	}()
+	select {
+	case got := <-done:
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		if got.res.MemoryHarvest == nil || got.res.MemoryHarvest.CommitState != "deferred" {
+			t.Errorf("harvest = %+v, want deferred", got.res.MemoryHarvest)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the hook blocked on the vault root lock")
+	}
+	if _, err := os.Stat(native); err != nil {
+		t.Errorf("the native file is gone: %v", err)
 	}
 }
 

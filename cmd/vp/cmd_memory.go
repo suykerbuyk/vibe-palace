@@ -54,7 +54,8 @@ func cmdMemoryHarvest() *cli.Command {
 			"The routed files are committed and pushed to all remotes (downgrading to a " +
 			"local-only commit when none are configured); --no-push commits locally only, " +
 			"and --dry-run classifies without mutating anything (it cannot foresee a commit that fails or a detached HEAD). A non-Claude host with no " +
-			"native memory dir is a clean no-op.",
+			"native memory dir is a clean no-op. While the vault has an unfinished git operation, " +
+			"a harvest is deferred: nothing is copied or deleted (a dry run still classifies).",
 		Flags: memoryHarvestFlags,
 		Examples: []cli.Example{
 			{Cmd: "vp memory harvest --dry-run", Comment: "Preview the route/skip split without mutating"},
@@ -117,6 +118,11 @@ func cmdMemoryHarvest() *cli.Command {
 			if err != nil && !unreadable {
 				fmt.Fprintf(os.Stderr, "vp memory harvest: %v\n", err)
 				return cli.ExitSystem
+			}
+
+			if res.CommitState == "deferred" {
+				fmt.Println(res.CommitDetail)
+				return cli.ExitOK
 			}
 
 			if res.NativeDirMissing {

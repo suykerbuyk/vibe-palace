@@ -15,6 +15,7 @@ import (
 	"github.com/suykerbuyk/vibe-palace/internal/memorytestutil"
 	"github.com/suykerbuyk/vibe-palace/internal/storage"
 	"github.com/suykerbuyk/vibe-palace/internal/testutil"
+	"github.com/suykerbuyk/vibe-palace/internal/testutil/gitstate"
 )
 
 // harvestCLIFixture binds a vault that is its own repository with one commit,
@@ -103,6 +104,26 @@ func TestMemoryHarvestCLIReportsAnUnreadableSetting(t *testing.T) {
 	}
 	if got := strings.TrimSpace(gitInVault(t, vault, "rev-parse", "HEAD")); got != head {
 		t.Errorf("HEAD moved under an unreadable setting")
+	}
+}
+
+// Into an unfinished vault the CLI prints why it deferred and exits 0: nothing
+// failed, and the next harvest does the work.
+func TestMemoryHarvestCLIDefersInAnUnfinishedVault(t *testing.T) {
+	vault, _ := harvestCLIFixture(t, "git_enabled = true")
+	gitstate.Enter(t, vault, "rebase")
+
+	stdout, stderr, code := runVaultCmdCapturingBoth(t, cmdMemoryHarvest(), "--no-push")
+	if code != cli.ExitOK {
+		t.Errorf("exit %d, want %d (stderr %s)", code, cli.ExitOK, stderr)
+	}
+	for _, want := range []string{"a rebase is unfinished", "no native memory file was read, copied or deleted"} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout does not say %q:\n%s", want, stdout)
+		}
+	}
+	if strings.Contains(stdout, "nothing to harvest") {
+		t.Errorf("stdout says there was nothing to harvest:\n%s", stdout)
 	}
 }
 

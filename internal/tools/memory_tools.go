@@ -286,7 +286,8 @@ func MemoryHarvestTool(vault *storage.Vault) mcp.Tool {
 			"content is deduped; same-name/different-content is written with a .harvested-<ts> " +
 			"suffix; the MEMORY.md index is dropped unless a drained file is kept. dry_run classifies " +
 			"without mutating and cannot foresee a failed commit or a detached HEAD; push (default true) pushes the commit. A non-Claude host with no " +
-			"native dir is a clean no-op.",
+			"native dir is a clean no-op. While the vault has an unfinished git operation, a harvest is " +
+			"deferred (commit_state \"deferred\"): nothing is copied or deleted; dry_run still classifies.",
 		Schema: memoryHarvestSchema,
 		Handler: func(ctx context.Context, params json.RawMessage) (any, error) {
 			vault := vaultFromCtx(ctx, vault)

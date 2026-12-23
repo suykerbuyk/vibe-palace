@@ -625,6 +625,14 @@ func manageTaskHandler(vault *storage.Vault) mcp.HandlerFunc {
 				"vp_manage_task: 'task' is required — pass the task slug to create or act on (from vp_list_tasks)"))
 		}
 
+		// 🔴 EVERY ACTION WRITES, SO THE GATE IS HERE, ABOVE THE SWITCH: nothing
+		// is written while the vault has an unfinished git operation. One probe
+		// covers move too — both projects are under this one vault.
+		if err := storage.RefuseWriteToUnfinishedVault(vault.Root, "write the task",
+			"nothing was written; keep the content and retry"); err != nil {
+			return nil, err
+		}
+
 		switch p.Action {
 		case "create":
 			// 🔴 ONE OF THE TWO ACTIONS THAT CAN SCAFFOLD A PROJECT, so one of
