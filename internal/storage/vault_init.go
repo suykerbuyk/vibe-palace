@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/suykerbuyk/vibe-palace/internal/atomicfile"
+	"github.com/suykerbuyk/vibe-palace/internal/gitcred"
 	"github.com/suykerbuyk/vibe-palace/internal/surface"
 	"github.com/suykerbuyk/vibe-palace/internal/vaultlock"
 )
@@ -119,7 +120,7 @@ func InitVault(ctx context.Context, req InitVaultRequest) (*InitVaultReport, err
 	if err != nil {
 		return nil, err
 	}
-	if err := initCheckRemotes(req.Remotes); err != nil {
+	if err := initCheckRemotes(req.Remotes, refuseCredentialInitRemote); err != nil {
 		return nil, err
 	}
 	if req.Name != "" {
@@ -216,7 +217,7 @@ func initFresh(ctx context.Context, path string, req InitVaultRequest) (*InitVau
 	for _, r := range req.Remotes {
 		if _, err := gitCmd(path, 10*time.Second, "remote", "add", r.Name, r.URL); err != nil {
 			removeNew()
-			return nil, fmt.Errorf("vault init: add remote %s: %s", r.Name, redactURLs(err.Error(), req.Remotes))
+			return nil, fmt.Errorf("vault init: add remote %s: %s", r.Name, err.Error())
 		}
 	}
 	names := make([]string, len(req.Remotes))
@@ -308,7 +309,7 @@ func initResume(ctx context.Context, path string, req InitVaultRequest) (*InitVa
 	for _, r := range order {
 		tip, err := liveTip(path, r, initBranch)
 		if err != nil {
-			return nil, fmt.Errorf("vault init: %s", redactURLs(err.Error(), req.Remotes))
+			return nil, fmt.Errorf("vault init: %s", err.Error())
 		}
 		ok, err := tipContains(path, m.Commit, tip)
 		if err != nil {
@@ -340,7 +341,7 @@ func initPublish(held *vaultlock.Held, rep *InitVaultReport, m lifecycleMarker, 
 		// holds the commit, nothing was published and the new vault goes; if
 		// one does, the vault stays and the same command finishes it.
 		rep.PublishedTo = initPublishedTo(path, order, m.Commit)
-		msg := redactURLs(perr.Error(), remotes)
+		msg := perr.Error()
 		if len(rep.PublishedTo) == 0 {
 			_ = held.Release()
 			_ = os.RemoveAll(path)
@@ -354,7 +355,7 @@ func initPublish(held *vaultlock.Held, rep *InitVaultReport, m lifecycleMarker, 
 	// exists, then track the first.
 	for _, r := range order {
 		if _, err := lifecycleGit(path, lifecycleNetTimeout, "fetch", "--quiet", "--no-tags", r); err != nil {
-			return rep, fmt.Errorf("vault init: published, but fetching %s for its tracking ref failed: %s", r, redactURLs(err.Error(), remotes))
+			return rep, fmt.Errorf("vault init: published, but fetching %s for its tracking ref failed: %s", r, err.Error())
 		}
 	}
 	rep.Upstream = order[0]
@@ -365,7 +366,7 @@ func initPublish(held *vaultlock.Held, rep *InitVaultReport, m lifecycleMarker, 
 	// that happen on the git host, not in a shell, are comments.
 	rep.Undo = []string{"rm -rf " + shellQuote(path)}
 	for _, r := range remotes {
-		rep.Undo = append(rep.Undo, fmt.Sprintf("# then delete branch %s on %s (%s), on the git host", initBranch, r.Name, RedactRemoteURL(r.URL)))
+		rep.Undo = append(rep.Undo, fmt.Sprintf("# then delete branch %s on %s (%s), on the git host", initBranch, r.Name, gitcred.Display(r.URL)))
 	}
 	return rep, nil
 }
@@ -455,7 +456,7 @@ func initRerun(path string, rs []RecordedRemote) string {
 	// space).
 	parts := []string{"vp", "vault", "init", shellQuote(path)}
 	for _, r := range rs {
-		parts = append(parts, "--remote", shellQuote(r.Name+"="+redactURL(r.URL)))
+		parts = append(parts, "--remote", shellQuote(r.Name+"="+gitcred.Display(r.URL)))
 	}
 	return strings.Join(parts, " ")
 }
@@ -467,7 +468,7 @@ func initCheckRemotesEmpty(rs []RecordedRemote) error {
 	for _, r := range rs {
 		out, err := lifecycleGit(os.TempDir(), lifecycleNetTimeout, "ls-remote", r.URL)
 		if err != nil {
-			return fmt.Errorf("%w: %s (%s): %s", ErrInitRemoteUnreached, r.Name, RedactRemoteURL(r.URL), redactURLs(err.Error(), rs))
+			return fmt.Errorf("%w: %s (%s): %s", ErrInitRemoteUnreached, r.Name, RedactRemoteURL(r.URL), err.Error())
 		}
 		if strings.TrimSpace(out) != "" {
 			return fmt.Errorf("%w: %s (%s) already has refs; vp vault init publishes a new vault's first commit and never writes over a remote with history",
@@ -531,14 +532,20 @@ func initCheckParent(path string) error {
 }
 
 // initCheckRemotes refuses no remote, a bad or repeated name, a URL with a
-// control character or credentials, and two URLs naming one repository.
-func initCheckRemotes(rs []RecordedRemote) error {
+// control character or a credential, and two URLs naming one repository.
+// refuseCredential is the caller's credential rule: init's or clone's.
+func initCheckRemotes(rs []RecordedRemote, refuseCredential func(RecordedRemote) error) error {
 	if len(rs) == 0 {
 		return ErrInitNoRemote
 	}
 	names := map[string]bool{}
 	urls := map[string]string{}
 	for _, r := range rs {
+		// A URL given without its name splits at its query's '=' and lands in
+		// the name, which the next refusal would print.
+		if gitcred.MayCarry(r.Name) {
+			return fmt.Errorf("%w: a remote name %s", ErrInitRemoteBad, credentialURLReason)
+		}
 		if !remoteNameRE.MatchString(r.Name) {
 			return fmt.Errorf("%w: remote name %q (want letters, digits, '.', '_' or '-')", ErrInitRemoteBad, r.Name)
 		}
@@ -546,7 +553,7 @@ func initCheckRemotes(rs []RecordedRemote) error {
 			return fmt.Errorf("%w: remote name %q is given twice", ErrInitRemoteBad, r.Name)
 		}
 		names[r.Name] = true
-		if err := checkRemoteURL(r); err != nil {
+		if err := checkRemoteURL(r, refuseCredential); err != nil {
 			return err
 		}
 		key := r.URL
@@ -563,10 +570,10 @@ func initCheckRemotes(rs []RecordedRemote) error {
 
 // checkRemoteURL refuses an empty URL, any control character (TOML and git
 // config both choke on them, and %q would render some as \x escapes TOML
-// rejects), and credentials: a URL is tracked in remotes.toml and published to
-// every clone, so it must never carry a password or token. The only userinfo
-// allowed is the plain user "git" (scp-style git@host:path, or ssh://git@).
-func checkRemoteURL(r RecordedRemote) error {
+// rejects), and what refuseCredential refuses: a URL is tracked in
+// remotes.toml and published to every clone, so it must never carry a password
+// or token. An ssh username (john@host:path) is allowed.
+func checkRemoteURL(r RecordedRemote, refuseCredential func(RecordedRemote) error) error {
 	u := r.URL
 	if strings.TrimSpace(u) == "" {
 		return fmt.Errorf("%w: remote %s has an empty URL", ErrInitRemoteBad, r.Name)
@@ -579,69 +586,15 @@ func checkRemoteURL(r RecordedRemote) error {
 	if u != strings.TrimSpace(u) {
 		return fmt.Errorf("%w: remote %s's URL has surrounding whitespace", ErrInitRemoteBad, r.Name)
 	}
-	refuse := func() error {
-		return fmt.Errorf("%w: remote %s's URL %s carries credentials; a vault's remotes are tracked and published, so use an ssh key or a credential helper instead",
-			ErrInitRemoteBad, r.Name, RedactRemoteURL(u))
+	if err := refuseCredential(r); err != nil {
+		return err
 	}
 	if strings.Contains(u, "://") {
-		p, err := url.Parse(u)
-		if err != nil {
+		if _, err := url.Parse(u); err != nil {
 			return fmt.Errorf("%w: remote %s's URL does not parse", ErrInitRemoteBad, r.Name)
-		}
-		if p.User != nil {
-			if _, hasPass := p.User.Password(); hasPass || p.User.Username() != "git" {
-				return refuse()
-			}
-		}
-		return nil
-	}
-	// scp-like user@host:path. Only "git@" is allowed.
-	if at := strings.Index(u, "@"); at >= 0 {
-		colon := strings.Index(u, ":")
-		if colon < 0 || at < colon {
-			if u[:at] != "git" {
-				return refuse()
-			}
 		}
 	}
 	return nil
-}
-
-// redactURL replaces any userinfo other than the plain user "git" with "***".
-func redactURL(u string) string {
-	if i := strings.Index(u, "://"); i >= 0 {
-		rest := u[i+3:]
-		host := rest
-		if j := strings.IndexAny(rest, "/?#"); j >= 0 {
-			host = rest[:j]
-		}
-		if at := strings.LastIndex(host, "@"); at >= 0 {
-			if host[:at] == "git" {
-				return u
-			}
-			return u[:i+3] + "***@" + rest[at+1:]
-		}
-		return u
-	}
-	if at := strings.Index(u, "@"); at >= 0 {
-		if colon := strings.Index(u, ":"); colon < 0 || at < colon {
-			if u[:at] == "git" {
-				return u
-			}
-			return "***@" + u[at+1:]
-		}
-	}
-	return u
-}
-
-// redactURLs redacts every request URL that appears in s.
-func redactURLs(s string, rs []RecordedRemote) string {
-	for _, r := range rs {
-		if red := redactURL(r.URL); red != r.URL {
-			s = strings.ReplaceAll(s, r.URL, red)
-		}
-	}
-	return s
 }
 
 // renderRemotesFile is the tracked record the vault keeps of its own remotes,

@@ -19,7 +19,7 @@ import (
 )
 
 var vaultInitFlags = []cli.FlagDef{
-	{Name: "--remote", Arg: "NAME=URL", Help: "A remote of the new vault, in publish order; repeat it. The first is the upstream. Each must exist and be empty"},
+	{Name: "--remote", Arg: "NAME=URL", Help: "A remote of the new vault, in publish order; repeat it. The first is the upstream. Each must exist and be empty; no password, http(s) userinfo or query string"},
 	{Name: "--vault-name", Arg: "NAME", Help: "The new vault's shared name (a slug: lowercase letters, digits and hyphens). Default: the directory's basename"},
 	{Name: "--dry-run", Help: "Check the path and every remote, and print what would be created and published, writing nothing"},
 	{Name: "--json", Help: "Output the report as JSON"},
@@ -62,10 +62,10 @@ func cmdVaultInit() *cli.Command {
 				return cli.ExitUser
 			}
 			var remotes []storage.RecordedRemote
-			for _, spec := range fv.GetAll("--remote") {
+			for i, spec := range fv.GetAll("--remote") {
 				name, url, ok := strings.Cut(spec, "=")
 				if !ok {
-					fmt.Fprintf(os.Stderr, "vp vault init: --remote %q: want NAME=URL\n", spec)
+					fmt.Fprintf(os.Stderr, "vp vault init: --remote number %d has no '=': want NAME=URL\n", i+1)
 					return cli.ExitUser
 				}
 				remotes = append(remotes, storage.RecordedRemote{Name: strings.TrimSpace(name), URL: strings.TrimSpace(url)})

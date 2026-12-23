@@ -17,7 +17,7 @@ import (
 )
 
 var vaultCopyFlags = []cli.FlagDef{
-	{Name: "--from", Arg: "URL", Help: "The source vault's PUBLISHED git remote URL (never a host path)"},
+	{Name: "--from", Arg: "URL", Help: "The source vault's PUBLISHED git remote URL (never a host path, no password, http(s) userinfo or query string)"},
 	{Name: "--at", Arg: "SHA", Help: "The source commit the dry run planned against (the dry run prints it)"},
 	vaultRootFlag,
 	{Name: "--dry-run", Help: "Plan only: print the file list, every refusal, the push targets, the digest and the real-run command line"},

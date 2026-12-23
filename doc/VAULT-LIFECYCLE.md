@@ -130,6 +130,17 @@ Only a `git revert` of the delete commit restores a departed project. A
 - **They read other vaults only through git.** `copy` reads the source vault
   only through its **published remote URL** (`--from`), never a host path.
   `delete --moved-to` checks the destination the same way.
+- **They refuse a URL that may carry a credential**, before any write: a password, http(s) userinfo or a
+  query string. `copy`, `delete` and `init` record the URL in published history or a tracked file. A plain
+  ssh username is fine (`john@host:path`), so a token used as the whole username is **not** detected. The
+  check over-flags `https://git@host/r`, an `@` in a URL's path or in an scp path with no username
+  (`host:dir@x`; write `git@host:dir@x`), a Windows drive path holding `@` (write `file:///C:/...`),
+  `file://` with `?`, and ssh usernames with characters outside `A-Za-z0-9._~-`. `clone`, which publishes
+  nothing, accepts a query string only after the repository path and with no `@` after the `?`, and prints
+  it, query included, in its report.
+- **An interrupted run from an older vp may hold a URL that is now refused. Do not re-run it**: a re-run
+  can publish the recorded commit with the URL in it. Revoke the credential, then inspect the marker
+  (`git rev-parse --git-path vp-lifecycle-pending`) and its commit by hand before removing anything.
 - **They act on this host's default vault unless you pass `--vault`.** The
   working directory does not matter. Without `--vault <path>`, `copy`,
   `delete`, `vault pull`, `vault sync` and `vault status` act on the global

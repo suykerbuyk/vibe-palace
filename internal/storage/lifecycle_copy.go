@@ -501,6 +501,9 @@ func validateCopyRequest(req *CopyRequest) ([]string, error) {
 	if strings.TrimSpace(req.From) == "" {
 		return nil, copyRefuse("--from names no source remote")
 	}
+	if err := RefuseCredentialCopySource(req.From); err != nil {
+		return nil, err
+	}
 	if _, ok := normaliseRemoteURL(req.From); !ok {
 		return nil, copyRefuse("--from %q is not a remote URL (a host path is never a source: copy reads only a published remote)", req.From)
 	}

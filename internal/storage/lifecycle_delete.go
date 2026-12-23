@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/suykerbuyk/vibe-palace/internal/departure"
+	"github.com/suykerbuyk/vibe-palace/internal/gitcred"
 	"github.com/suykerbuyk/vibe-palace/internal/slug"
 	"github.com/suykerbuyk/vibe-palace/internal/vaultfs"
 	"github.com/suykerbuyk/vibe-palace/internal/vaultlock"
@@ -184,6 +185,10 @@ func (r DeleteRequest) validate() error {
 		return fmt.Errorf("pass --moved-to <url> (the destination's published remote) or --discard: " +
 			"a delete with neither would destroy the only copy")
 	case r.MovedTo != "":
+		// Before the two refusals below, which print the value.
+		if gitcred.MayCarry(r.MovedTo) {
+			return fmt.Errorf("--moved-to %s", credentialURLReason)
+		}
 		if err := departure.ValidateLabel(r.MovedTo); err != nil {
 			return err
 		}

@@ -16,7 +16,7 @@ import (
 )
 
 var vaultProjectDeleteFlags = []cli.FlagDef{
-	{Name: "--moved-to", Arg: "URL", Help: "The destination vault's published remote; the delete refuses unless it holds a verified copy"},
+	{Name: "--moved-to", Arg: "URL", Help: "The destination vault's published remote; no password, http(s) userinfo or query string; the delete refuses unless it holds a verified copy"},
 	{Name: "--discard", Help: "Delete with no destination: the project is discarded"},
 	vaultRootFlag,
 	{Name: "--dry-run", Help: "Run every check and print the plan, the leftovers git revert cannot restore, and the digest; write nothing"},

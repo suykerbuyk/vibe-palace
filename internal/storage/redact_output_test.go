@@ -234,7 +234,7 @@ func TestCloneErrorsNameARedactedURL(t *testing.T) {
 	clean(t, "mirror", fmt.Sprint(err), "origin (https://127.0.0.1:1/r.git)")
 
 	_, err = readRecordedRemotesFrom(t, "https://FAKEUSER@h.invalid/r?token=FAKEREC")
-	clean(t, "recorded remote", fmt.Sprint(err), "h.invalid/r")
+	clean(t, "recorded remote", fmt.Sprint(err), `remote origin's URL`)
 }
 
 func readRecordedRemotesFrom(t *testing.T, url string) ([]RecordedRemote, error) {
@@ -406,7 +406,7 @@ exec REALGIT "$@"`)
 		f := newCloneFixtureAt(t, tokenBare)
 		req := f.req("qa")
 		req.URL = "https://u:FAKEPW@h.invalid/r?token=FAKE"
-		want(t, "credentials", run(f, req), "h.invalid/r")
+		want(t, "credentials", run(f, req), "<url> may carry a credential")
 	})
 	t.Run("nothing recorded", func(t *testing.T) {
 		got, _, err := wireCloneRemotes("", tokenURL, "main", "", nil)
@@ -464,14 +464,10 @@ func TestInitOutputIsRedacted(t *testing.T) {
 			t.Errorf("want %q and no secret in: %s", has, got)
 		}
 	}
-	t.Run("undo lines", func(t *testing.T) {
-		origin, github := tokenBare(t), tokenBare(t)
-		rep, err := InitVault(context.Background(), initReq(filepath.Join(t.TempDir(), "v"), origin, github))
-		if err != nil {
-			t.Fatal(err)
-		}
-		// Undo[0] is the path; the rest name each remote.
-		want(t, strings.Join(rep.Undo[1:], "\n"), "file://")
+	// init refuses such a URL on input, so these read the steps below that
+	// refusal.
+	t.Run("rerun line", func(t *testing.T) {
+		want(t, initRerun("/v", []RecordedRemote{{Name: "origin", URL: tokenURL}}), "origin=https://127.0.0.1:1/r.git")
 	})
 	t.Run("not empty", func(t *testing.T) {
 		origin, github := tokenBare(t), tokenBare(t)
@@ -480,7 +476,7 @@ func TestInitOutputIsRedacted(t *testing.T) {
 		gitRun(t, src, "add", "a")
 		gitRun(t, src, "commit", "-qm", "history")
 		gitRun(t, src, "push", "-q", fileURL(origin), "HEAD:refs/heads/main")
-		_, err := InitVault(context.Background(), initReq(filepath.Join(t.TempDir(), "v"), origin, github))
+		err := initCheckRemotesEmpty(initReq("", origin, github).Remotes)
 		want(t, fmt.Sprint(err), "already has refs")
 	})
 	t.Run("unreachable", func(t *testing.T) {
@@ -489,8 +485,8 @@ func TestInitOutputIsRedacted(t *testing.T) {
 		want(t, fmt.Sprint(err), "(https://127.0.0.1:1/r.git)")
 	})
 	t.Run("credentials", func(t *testing.T) {
-		err := checkRemoteURL(RecordedRemote{Name: "origin", URL: "https://u:FAKEPW@h.invalid/r?token=FAKE"})
-		want(t, fmt.Sprint(err), "h.invalid/r")
+		err := checkRemoteURL(RecordedRemote{Name: "origin", URL: "https://u:FAKEPW@h.invalid/r?token=FAKE"}, refuseCredentialInitRemote)
+		want(t, fmt.Sprint(err), "remote origin's URL")
 	})
 }
 

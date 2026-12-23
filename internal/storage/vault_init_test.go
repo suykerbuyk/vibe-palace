@@ -458,26 +458,26 @@ func TestInitVault_RemoteURLChecks(t *testing.T) {
 	two := func(a, b string) []RecordedRemote {
 		return []RecordedRemote{{Name: "origin", URL: a}, {Name: "github", URL: b}}
 	}
-	if err := initCheckRemotes(two("ssh://git@example.com/q/v.git", "git@example.com:q/v.git")); !errors.Is(err, ErrInitRemoteBad) {
+	if err := initCheckRemotes(two("ssh://git@example.com/q/v.git", "git@example.com:q/v.git"), refuseCredentialInitRemote); !errors.Is(err, ErrInitRemoteBad) {
 		t.Fatalf("normalised duplicate accepted: %v", err)
 	}
 	for _, bad := range []string{
 		"https://alice:secrettoken@example.com/q/v.git",
 		"https://secrettoken@example.com/q/v.git",
-		"ssh://alice@example.com/q/v.git",
+		"https://git@example.com/q/v.git",
 		"ssh://git:secrettoken@example.com/q/v.git",
-		"alice@example.com:q/v.git",
+		"alice:secrettoken@example.com:q/v.git",
 	} {
-		err := initCheckRemotes([]RecordedRemote{{Name: "origin", URL: bad}})
+		err := initCheckRemotes([]RecordedRemote{{Name: "origin", URL: bad}}, refuseCredentialInitRemote)
 		if !errors.Is(err, ErrInitRemoteBad) {
-			t.Fatalf("%s accepted: %v", redactURL(bad), err)
+			t.Fatalf("%s accepted: %v", RedactRemoteURL(bad), err)
 		}
 		if strings.Contains(err.Error(), "secrettoken") || strings.Contains(err.Error(), "alice") {
 			t.Fatalf("the refusal leaks the credential: %v", err)
 		}
 	}
-	for _, ok := range []string{"git@example.com:q/v.git", "ssh://git@example.com/q/v.git", "https://example.com/q/v.git", "file:///srv/v.git"} {
-		if err := initCheckRemotes([]RecordedRemote{{Name: "origin", URL: ok}}); err != nil {
+	for _, ok := range []string{"git@example.com:q/v.git", "ssh://git@example.com/q/v.git", "alice@example.com:q/v.git", "ssh://alice@example.com/q/v.git", "https://example.com/q/v.git", "file:///srv/v.git"} {
+		if err := initCheckRemotes([]RecordedRemote{{Name: "origin", URL: ok}}, refuseCredentialInitRemote); err != nil {
 			t.Fatalf("%s refused: %v", ok, err)
 		}
 	}
@@ -486,16 +486,16 @@ func TestInitVault_RemoteURLChecks(t *testing.T) {
 	// some on its own).
 	for c := rune(0); c < 0x20; c++ {
 		for _, u := range []string{"file:///srv/v" + string(c) + ".git", "git@example.com:q/v" + string(c) + ".git", "/srv/v" + string(c) + ".git"} {
-			if err := initCheckRemotes([]RecordedRemote{{Name: "origin", URL: u}}); !errors.Is(err, ErrInitRemoteBad) {
+			if err := initCheckRemotes([]RecordedRemote{{Name: "origin", URL: u}}, refuseCredentialInitRemote); !errors.Is(err, ErrInitRemoteBad) {
 				t.Fatalf("control character %#x accepted in %q", c, u)
 			}
 		}
 	}
-	if err := initCheckRemotes([]RecordedRemote{{Name: "origin", URL: `file:///srv/v\x7f.git`}}); err != nil {
+	if err := initCheckRemotes([]RecordedRemote{{Name: "origin", URL: `file:///srv/v\x7f.git`}}, refuseCredentialInitRemote); err != nil {
 		t.Fatalf("a backslash sequence is not a control character: %v", err)
 	}
 	for _, u := range []string{"file:///srv/v" + string(rune(0x7f)) + ".git", "git@example.com:q/v" + string(rune(0x7f)) + ".git", "/srv/v" + string(rune(0x7f)) + ".git"} {
-		if err := initCheckRemotes([]RecordedRemote{{Name: "origin", URL: u}}); !errors.Is(err, ErrInitRemoteBad) {
+		if err := initCheckRemotes([]RecordedRemote{{Name: "origin", URL: u}}, refuseCredentialInitRemote); !errors.Is(err, ErrInitRemoteBad) {
 			t.Fatalf("DEL accepted in %q", u)
 		}
 	}

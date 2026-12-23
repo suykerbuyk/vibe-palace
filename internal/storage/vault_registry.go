@@ -886,8 +886,4 @@ func registryIsAncestor(repo, anc, desc string) (isAnc, ok bool) {
 // RedactRemoteURL returns a form of a git remote URL that is safe to print. See
 // giterr.RedactRemoteURL, where it lives so that git's own text can be redacted
 // by the same rule.
-//
-// It is separate from redactURL on purpose: `vp vault clone` reads
-// redactURL(u) != u as "this URL carries credentials", which a query string
-// must not trip.
 func RedactRemoteURL(u string) string { return giterr.RedactRemoteURL(u) }

@@ -339,7 +339,7 @@
     {
       "name": "vp_vault_copy",
       "mutating": true,
-      "schema_sha256": "54661f64ac85c0e0412252b696a193af28601a7b1c20882fc092081f8298c993"
+      "schema_sha256": "f95adeff8469488260f73a54d2b793d48cf53b08a08058fabfa7a53da4839f12"
     },
     {
       "name": "vp_vault_delete",
@@ -369,7 +369,7 @@
     {
       "name": "vp_vault_project_delete",
       "mutating": true,
-      "schema_sha256": "62f1f69aa450259be4e81453aa5bc10d999c0f1b58a0bf899ae2f89c72fe4826"
+      "schema_sha256": "8c7c8d70231e7d6a930b7ea19def3f366b5c2b8ef7d9baf26996b6166ce7745c"
     },
     {
       "name": "vp_vault_read",

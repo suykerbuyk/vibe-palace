@@ -23,7 +23,7 @@ var vaultProjectDeleteSchema = json.RawMessage(`{
 	"properties": {
 		"action":   {"type": "string", "enum": ["plan", "apply"], "description": "plan: the dry run — every check, the file lists, the leftovers that git revert cannot restore, the push targets and the digest; writes nothing. apply: delete, commit and publish, then remove the leftovers."},
 		"slugs":    {"type": "array", "items": {"type": "string"}, "description": "The project slugs to delete from this server's vault."},
-		"moved_to": {"type": "string", "description": "The destination vault's published remote URL. The delete refuses unless that remote holds a verified copy of every project. Exactly one of moved_to and discard."},
+		"moved_to": {"type": "string", "description": "The destination vault's published remote URL. The delete refuses unless that remote holds a verified copy of every project. Exactly one of moved_to and discard. A URL that may carry a credential (a password, http(s) userinfo or a query string) is refused, since the departure record publishes it."},
 		"discard":  {"type": "boolean", "description": "Delete with no destination: the project is discarded (departure kind deleted)."},
 		"expect":   {"type": "string", "description": "apply: the digest plan returned; apply refuses on any mismatch."}
 	},

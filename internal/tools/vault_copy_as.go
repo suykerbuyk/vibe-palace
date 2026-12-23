@@ -78,6 +78,11 @@ func CopyProjectAs(ctx context.Context, vault *storage.Vault, req storage.CopyRe
 	if newName == project {
 		return nil, fmt.Errorf("--as %q is the same as the project being copied; leave it off to copy under the same name", newName)
 	}
+	// Here as well as in ApplyCopy: the resume path below renames and publishes
+	// without calling it.
+	if err := storage.RefuseCredentialCopySource(req.From); err != nil {
+		return nil, err
+	}
 	req.Vault = vault.Root
 	res := &CopyAsResult{Project: project, NewName: newName}
 

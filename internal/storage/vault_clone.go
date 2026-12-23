@@ -135,9 +135,8 @@ func CloneVault(ctx context.Context, req CloneRequest) (*CloneReport, error) {
 	if strings.TrimSpace(req.URL) == "" {
 		return nil, fmt.Errorf("vp vault clone needs a remote URL")
 	}
-	if redactURL(req.URL) != req.URL {
-		return nil, fmt.Errorf("refusing to clone: %w: %s; use an ssh key or a credential helper instead",
-			ErrCloneCredentials, RedactRemoteURL(req.URL))
+	if cloneURLMayCarry(req.URL) {
+		return nil, fmt.Errorf("refusing to clone: %w: <url> %s", ErrCloneCredentials, credentialURLReason)
 	}
 	for i, s := range req.Bind {
 		if slices.Contains(req.Bind[:i], s) {
@@ -707,16 +706,12 @@ func readRecordedRemotes(root string) ([]RecordedRemote, error) {
 	}
 	var out []RecordedRemote
 	for _, r := range rec.Remote {
-		// Untrusted input: the file came from the remote. A credential here
-		// would land in this host's .git/config.
-		if redactURL(r.URL) != r.URL {
-			return nil, fmt.Errorf("refusing to clone: %w: %s records remote %q as %s; use an ssh key or a credential helper instead",
-				ErrCloneCredentials, remotesFile, r.Name, RedactRemoteURL(r.URL))
-		}
 		out = append(out, RecordedRemote{Name: r.Name, URL: r.URL})
 	}
 	if len(out) > 0 {
-		if err := initCheckRemotes(out); err != nil {
+		// Untrusted input: the file came from the remote. A credential here
+		// would land in this host's .git/config.
+		if err := initCheckRemotes(out, refuseCredentialRecordedRemote); err != nil {
 			return nil, fmt.Errorf("refusing to clone: %s: %w", remotesFile, err)
 		}
 	}
