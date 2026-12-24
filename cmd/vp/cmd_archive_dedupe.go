@@ -26,14 +26,14 @@ var archiveDedupeFlags = []cli.FlagDef{
 	{Name: "--adapter", Arg: "NAME[,NAME]", Help: "Only these adapters; default and the only supported set: " + strings.Join(dedupe.SupportedAdapters(), ", ")},
 	{Name: "--apply", Help: "REMOVE the redundant archives and commit the removals (one commit per project, never pushed). Without this the command only reports."},
 	{Name: "--allow-local-history", Help: "Also remove archives whose committed bytes exist only in this clone's git history (no remote holds them)"},
-	{Name: "--vault", Arg: "PATH", Help: "Vault root to clean (default: the configured vault_path)"},
+	{Name: "--vault", Arg: "PATH|LABEL", Help: "Vault root (path or registered label) to clean (default: the configured vault_path)"},
 	{Name: "--json", Help: "Machine-readable report"},
 }
 
 func cmdArchiveDedupe() *cli.Command {
 	return &cli.Command{
 		Name:     "archive dedupe",
-		Synopsis: "vp archive dedupe (--project P | --all-projects) [--adapter NAME] [--apply] [--allow-local-history] [--vault PATH] [--json]",
+		Synopsis: "vp archive dedupe (--project P | --all-projects) [--adapter NAME] [--apply] [--allow-local-history] [--vault PATH|LABEL] [--json]",
 		Description: "Remove the older archives of a session that its newest archive provably covers.\n\n" +
 			"A session that was archived more than once (a Codex daemon restart; a Claude Code session across days) keeps " +
 			"every earlier archive beside the newest. An earlier archive is REDUNDANT when its source bytes are the " +

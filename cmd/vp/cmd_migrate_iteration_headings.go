@@ -39,7 +39,7 @@ import (
 // skimmed after the fact instead of read before it.
 
 var migrateIterationHeadingsFlags = []cli.FlagDef{
-	{Name: "--vault", Arg: "PATH", Help: "Vault root to scan and repair (default: the configured vault_path)"},
+	{Name: "--vault", Arg: "PATH|LABEL", Help: "Vault root (path or registered label) to scan and repair (default: the configured vault_path)"},
 	{Name: "--apply", Help: "WRITE the repairs. Without this the command only reports."},
 }
 
@@ -48,7 +48,7 @@ var migrateIterationHeadingsFlags = []cli.FlagDef{
 func cmdMigrateIterationHeadings() *cli.Command {
 	return &cli.Command{
 		Name:     "migrate iteration-headings",
-		Synopsis: "vp migrate iteration-headings [--vault PATH] [--apply]",
+		Synopsis: "vp migrate iteration-headings [--vault PATH|LABEL] [--apply]",
 		Description: "Repair the iteration-narrative headings in every project's iterations.md so each " +
 			"one is the header the writer would have emitted (\"## Iteration N — Title\").\n\n" +
 			"PLAN-FIRST: the bare command REPORTS and writes nothing; pass --apply to write.\n\n" +

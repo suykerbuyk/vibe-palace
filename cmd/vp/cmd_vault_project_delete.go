@@ -31,7 +31,7 @@ func cmdVaultProject() *cli.Command {
 	var c *cli.Command
 	c = &cli.Command{
 		Name:     "vault project",
-		Synopsis: "vp vault project delete <project>... (--moved-to <url> | --discard) [--vault <path>] [--dry-run] [--expect <digest>] [--json]",
+		Synopsis: "vp vault project delete <project>... (--moved-to <url> | --discard) [--vault <path|label>] [--dry-run] [--expect <digest>] [--json]",
 		Description: "Delete projects from the vault in one published commit that carries their departure records. " +
 			"Run it on the vault the projects leave. With --moved-to, the destination's published remote must hold a " +
 			"verified copy of every project (the footprint equal at the copy commit, in its trailer, at this vault's " +

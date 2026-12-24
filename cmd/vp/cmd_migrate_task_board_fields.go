@@ -82,7 +82,7 @@ import (
 // "unknown date" case. So `surface.WriteFormat` runs, once, at the very end,
 // only when BOTH phases report zero Failed AND zero Dirty.
 var migrateTaskBoardFieldsFlags = []cli.FlagDef{
-	{Name: "--vault", Arg: "PATH", Help: "Vault root to scan and migrate (default: the configured vault_path)"},
+	{Name: "--vault", Arg: "PATH|LABEL", Help: "Vault root (path or registered label) to scan and migrate (default: the configured vault_path)"},
 	{Name: "--project", Short: "-p", Arg: "PROJECT", Help: "Limit to one project (default: every project in the vault)"},
 	{Name: "--apply", Help: "WRITE the migration. Without this the command only reports."},
 }
@@ -90,7 +90,7 @@ var migrateTaskBoardFieldsFlags = []cli.FlagDef{
 func cmdMigrateTaskBoardFields() *cli.Command {
 	return &cli.Command{
 		Name:     "migrate task-board-fields",
-		Synopsis: "vp migrate task-board-fields [--vault PATH] [--project P] [--apply]",
+		Synopsis: "vp migrate task-board-fields [--vault PATH|LABEL] [--project P] [--apply]",
 		Description: "The one-time, vault-wide migration to the board-reporting task-header schema: " +
 			"renames the legacy \"pending\" status to \"planning\" on active tasks, makes an ARCHIVED " +
 			"task's status agree with its directory, backfills CreateTime/ModTime from git history " +

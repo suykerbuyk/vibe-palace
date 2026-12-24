@@ -60,7 +60,7 @@ import (
 // a silent default to permissive.
 
 var migrateTaskHeaderShapeFlags = []cli.FlagDef{
-	{Name: "--vault", Arg: "PATH", Help: "Vault root to scan and repair (default: the configured vault_path)"},
+	{Name: "--vault", Arg: "PATH|LABEL", Help: "Vault root (path or registered label) to scan and repair (default: the configured vault_path)"},
 	{Name: "--project", Short: "-p", Arg: "PROJECT", Help: "Limit to one project (default: every project in the vault)"},
 	{Name: "--apply", Help: "WRITE the repairs. Without this the command only reports."},
 }
@@ -189,7 +189,7 @@ type taskHeaderShapeSummary struct {
 func cmdMigrateTaskHeaderShape() *cli.Command {
 	return &cli.Command{
 		Name:     "migrate task-header-shape",
-		Synopsis: "vp migrate task-header-shape [--vault PATH] [--project P] [--apply]",
+		Synopsis: "vp migrate task-header-shape [--vault PATH|LABEL] [--project P] [--apply]",
 		Description: "Repair the ARCHIVED task files whose first whole-file-validator failure is a " +
 			"HEADER-SHAPE defect, so storage.ValidateWholeTaskFile accepts them and the status and " +
 			"board-fields migrations can reach them.\n\n" +

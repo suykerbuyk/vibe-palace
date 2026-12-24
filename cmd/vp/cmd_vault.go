@@ -45,7 +45,7 @@ func cmdVaultPull() *cli.Command {
 	var c *cli.Command
 	c = &cli.Command{
 		Name:        "vault pull",
-		Synopsis:    "vp vault pull [--dry-run] [--vault PATH]",
+		Synopsis:    "vp vault pull [--dry-run] [--vault PATH|LABEL]",
 		Description: "Pull from all configured vault remotes.",
 		Flags:       vaultDryRunFlag,
 		Examples: []cli.Example{
@@ -85,7 +85,7 @@ func cmdVaultPush() *cli.Command {
 	var c *cli.Command
 	c = &cli.Command{
 		Name:        "vault push",
-		Synopsis:    "vp vault push [--dry-run] [--vault PATH]",
+		Synopsis:    "vp vault push [--dry-run] [--vault PATH|LABEL]",
 		Description: "Push to all configured vault remotes. Requires clean vault state.",
 		Flags:       vaultDryRunFlag,
 		Examples: []cli.Example{
@@ -125,7 +125,7 @@ func cmdVaultSync() *cli.Command {
 	var c *cli.Command
 	c = &cli.Command{
 		Name:     "vault sync",
-		Synopsis: "vp vault sync [--dry-run] [--no-tidy] [--vault PATH]",
+		Synopsis: "vp vault sync [--dry-run] [--no-tidy] [--vault PATH|LABEL]",
 		Description: "Tidy capture artifacts, then pull and push all configured vault " +
 			"remotes. By default sync classifies the working tree, commits ONLY " +
 			"capture artifacts (never git add -A), then pulls and pushes — refusing " +
@@ -261,7 +261,7 @@ func cmdVaultCommit() *cli.Command {
 	var c *cli.Command
 	c = &cli.Command{
 		Name:        "vault commit",
-		Synopsis:    "vp vault commit --paths <p1,p2,...> --message <msg> [--push] [--vault PATH]",
+		Synopsis:    "vp vault commit --paths <p1,p2,...> --message <msg> [--push] [--vault PATH|LABEL]",
 		Description: "Stage and commit ONLY the named vault-relative paths (never git add -A), with a hostname-stamped message. Other dirty files are left untouched. Pass --push to also push to all configured remotes.",
 		Flags:       vaultCommitFlags,
 		Examples: []cli.Example{
@@ -408,7 +408,7 @@ func cmdVaultTidy() *cli.Command {
 	var c *cli.Command
 	c = &cli.Command{
 		Name:     "vault tidy",
-		Synopsis: "vp vault tidy [--dry-run] [--no-push] [--vault PATH]",
+		Synopsis: "vp vault tidy [--dry-run] [--no-push] [--vault PATH|LABEL]",
 		Description: "Scan the whole vault and commit ONLY classified capture artifacts " +
 			"(session summaries, transcript archives, knowledge-graph entities/triples, " +
 			"and tracked .surface stamps; on a vault without the migration marker also " +
@@ -424,6 +424,7 @@ func cmdVaultTidy() *cli.Command {
 			{Cmd: "vp vault tidy --no-push", Comment: "Commit swept artifacts locally only"},
 			{Cmd: "vp vault tidy", Comment: "Commit swept artifacts and push to all remotes"},
 			{Cmd: "vp vault tidy --no-push --vault ~/scratch/vault-copy", Comment: "Rehearse against a throwaway copy without redirecting config"},
+			{Cmd: "vp vault tidy --dry-run --vault team", Comment: "Act on the vault registered as team (a directory here is ./team)"},
 		},
 		Run: func(args []string) int {
 			fv, err := cli.ParseFlags(vaultTidyFlags, args)
@@ -595,7 +596,7 @@ func cmdVaultStatus() *cli.Command {
 	var c *cli.Command
 	c = &cli.Command{
 		Name:     "vault status",
-		Synopsis: "vp vault status [--json] [--no-fetch] [--vault PATH]",
+		Synopsis: "vp vault status [--json] [--no-fetch] [--vault PATH|LABEL]",
 		Description: "Report the vault's sync state against every configured remote " +
 			"(ahead/unpushed, behind, diverged, reachable, or empty and awaiting its first publish) plus working-tree dirt " +
 			"(the tidy sweep/report split). Read-only: never commits, pushes, or " +

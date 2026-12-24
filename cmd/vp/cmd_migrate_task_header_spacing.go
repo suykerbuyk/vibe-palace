@@ -61,7 +61,7 @@ import (
 // consumes a separately-printed --report list — so there is no persisted
 // list for the corpus to drift out from under between review and write.
 var migrateTaskHeaderSpacingFlags = []cli.FlagDef{
-	{Name: "--vault", Arg: "PATH", Help: "Vault root to scan and repair (default: the configured vault_path)"},
+	{Name: "--vault", Arg: "PATH|LABEL", Help: "Vault root (path or registered label) to scan and repair (default: the configured vault_path)"},
 	{Name: "--project", Short: "-p", Arg: "PROJECT", Help: "Limit to one project (default: every project in the vault)"},
 	{Name: "--apply", Help: "WRITE the repair. Without this the command only reports."},
 }
@@ -69,7 +69,7 @@ var migrateTaskHeaderSpacingFlags = []cli.FlagDef{
 func cmdMigrateTaskHeaderSpacing() *cli.Command {
 	return &cli.Command{
 		Name:     "migrate task-header-spacing",
-		Synopsis: "vp migrate task-header-spacing [--vault PATH] [--project P] [--apply]",
+		Synopsis: "vp migrate task-header-spacing [--vault PATH|LABEL] [--project P] [--apply]",
 		Description: "Insert a blank line before any task-header line that the open header schema " +
 			"would otherwise silently absorb as an unrecognized field: a bold-field-shaped line " +
 			"sitting directly under Status/Priority/Parent/Depends with no blank-line separator.\n\n" +

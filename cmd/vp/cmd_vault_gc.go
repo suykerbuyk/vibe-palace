@@ -43,7 +43,7 @@ type vaultGCEntryJSON struct {
 func cmdVaultGC() *cli.Command {
 	return &cli.Command{
 		Name:     "vault gc",
-		Synopsis: "vp vault gc [--apply] [--json] [--vault PATH]",
+		Synopsis: "vp vault gc [--apply] [--json] [--vault PATH|LABEL]",
 		Description: "Garbage-collect stale .vp-locks sidecar litter: the empty 0-byte advisory-lock " +
 			"marker files that accumulate one per distinct vault path ever written. It removes ONLY " +
 			"sidecars whose advisory lock no process holds, and only at a quiescent instant — it takes " +
@@ -67,13 +67,14 @@ func cmdVaultGC() *cli.Command {
 			// must name the top level of its own repo, so a subfolder cannot redirect
 			// the sweep). No git_enabled gate: gc runs no git.
 			root, source, rerr := resolveVaultRootFlag(fv, false, vaultBindingRootWithSource)
-			if rerr == nil && source == vaultFlagSource {
+			if rerr == nil && fromVaultFlag(source) {
 				rerr = refuseUnlessOwnGitRepo(root)
 			}
 			if rerr != nil {
 				fmt.Fprintf(os.Stderr, "vp vault gc: %v\n", rerr)
 				return cli.ExitUser
 			}
+			printLabelChoice(root, source)
 
 			// Dry-run is default-on; --apply turns it off. --dry-run is accepted as
 			// the explicit (default) form, and --dry-run=false is an alias for --apply.

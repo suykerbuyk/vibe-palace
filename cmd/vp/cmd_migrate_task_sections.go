@@ -61,7 +61,7 @@ import (
 // One definition, one gate, and no third copy of the fence scanner.
 
 var migrateTaskSectionsFlags = []cli.FlagDef{
-	{Name: "--vault", Arg: "PATH", Help: "Vault root to scan and repair (default: the configured vault_path)"},
+	{Name: "--vault", Arg: "PATH|LABEL", Help: "Vault root (path or registered label) to scan and repair (default: the configured vault_path)"},
 	{Name: "--project", Short: "-p", Arg: "PROJECT", Help: "Limit to one project (default: every project in the vault)"},
 	{Name: "--apply", Help: "WRITE the promotions. Without this the command only reports."},
 }
@@ -131,7 +131,7 @@ type taskSectionsSummary struct {
 func cmdMigrateTaskSections() *cli.Command {
 	return &cli.Command{
 		Name:     "migrate task-sections",
-		Synopsis: "vp migrate task-sections [--vault PATH] [--project P] [--apply]",
+		Synopsis: "vp migrate task-sections [--vault PATH|LABEL] [--project P] [--apply]",
 		Description: "Promote the \"### \" H3 headings of an ARCHIVED task file to \"## \" H2, so a file " +
 			"with no addressable section becomes one storage.ValidateWholeTaskFile accepts and " +
 			"`amend` can reach.\n\n" +

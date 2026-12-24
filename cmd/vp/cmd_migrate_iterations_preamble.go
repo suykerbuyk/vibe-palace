@@ -31,7 +31,7 @@ import (
 // choice protects.
 
 var migrateIterationsPreambleFlags = []cli.FlagDef{
-	{Name: "--vault", Arg: "PATH", Help: "Vault root to scan and repair (default: the configured vault_path)"},
+	{Name: "--vault", Arg: "PATH|LABEL", Help: "Vault root (path or registered label) to scan and repair (default: the configured vault_path)"},
 	{Name: "--apply", Help: "WRITE the repairs. Without this the command only reports."},
 }
 
@@ -40,7 +40,7 @@ var migrateIterationsPreambleFlags = []cli.FlagDef{
 func cmdMigrateIterationsPreamble() *cli.Command {
 	return &cli.Command{
 		Name:     "migrate iterations-preamble",
-		Synopsis: "vp migrate iterations-preamble [--vault PATH] [--apply]",
+		Synopsis: "vp migrate iterations-preamble [--vault PATH|LABEL] [--apply]",
 		Description: "Replace the FALSE \"newest first\" HTML comment at the top of an iterations.md " +
 			"with an accurate one. The writer appends every narrative at the END of the file, so the " +
 			"order is oldest first; the comment is not stale but backwards, and a reader who trusts " +

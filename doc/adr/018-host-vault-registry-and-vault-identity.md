@@ -226,6 +226,9 @@ before any mutating run.
 plus `vp vault list`. The selector closes the incident where `vp index rebuild --vault-root <copy>` silently
 hit the live vault (`vault-root-flag-and-env-do-not-redirect-vault-selection`).
 *Delivered by:* `cross-vault-ids-resolve-through-the-registry` (R7), R8.
+*Amendment (R8).* A `--vault` value that is a bare slug is a label if registered, else a directory of that
+name. Both, naming different trees, is refused, as is neither; anything else is a path. A label is id-checked
+even for a read; `config bind --vault`, which stores its value, keeps its own rule.
 
 **12. Label-valued bindings arrive at a floor: the first release that resolves labels, in a pinned order.**
 The floor is the first release that resolves labels; its release number is fixed when the epic's releases

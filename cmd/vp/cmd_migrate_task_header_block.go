@@ -75,7 +75,7 @@ import (
 // pre-restamp bytes, and the on-disk run is three lines, not two.
 
 var migrateTaskHeaderBlockFlags = []cli.FlagDef{
-	{Name: "--vault", Arg: "PATH", Help: "Vault root to scan and repair (default: the configured vault_path)"},
+	{Name: "--vault", Arg: "PATH|LABEL", Help: "Vault root (path or registered label) to scan and repair (default: the configured vault_path)"},
 	{Name: "--project", Short: "-p", Arg: "PROJECT", Help: "Limit to one project (default: every project in the vault)"},
 	{Name: "--apply", Help: "WRITE the constructed header blocks. Without this the command only reports."},
 }
@@ -150,7 +150,7 @@ type taskHeaderBlockSummary struct {
 func cmdMigrateTaskHeaderBlock() *cli.Command {
 	return &cli.Command{
 		Name:     "migrate task-header-block",
-		Synopsis: "vp migrate task-header-block [--vault PATH] [--project P] [--apply]",
+		Synopsis: "vp migrate task-header-block [--vault PATH|LABEL] [--project P] [--apply]",
 		Description: "CONSTRUCT the header field run of an ARCHIVED task file that predates the " +
 			"header format and carries none — no \"**Status:**\" line and no \"**Priority:**\" line " +
 			"anywhere outside code fences.\n\n" +

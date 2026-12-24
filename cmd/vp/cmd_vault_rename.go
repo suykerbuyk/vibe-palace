@@ -31,7 +31,7 @@ func cmdVaultRename() *cli.Command {
 	var c *cli.Command
 	c = &cli.Command{
 		Name:     "vault rename",
-		Synopsis: "vp vault rename <old> <new> [--vault <path>] [--dry-run] [--expect <digest>] [--json]",
+		Synopsis: "vp vault rename <old> <new> [--vault <path|label>] [--dry-run] [--expect <digest>] [--json]",
 		Description: "Rename a project from one slug to another INSIDE this vault: move its footprint " +
 			"(Projects/<old>/ -> Projects/<new>/ and palace/<old>/ -> palace/<new>/), rewrite every stored " +
 			"identifier, write a renamed departure record for the old slug, make ONE commit with Vp-Rename-* " +

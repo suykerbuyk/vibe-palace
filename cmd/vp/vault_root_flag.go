@@ -22,18 +22,37 @@ import (
 // at their only producer; this is a constant at its only producer, here.
 const vaultFlagSource = "flag:--vault"
 
+// vaultLabelSource is the source, less the label, when the --vault value was a
+// registered label.
+const vaultLabelSource = vaultFlagSource + "#label:"
+
+// fromVaultFlag reports whether --vault named the root, by path or by label.
+func fromVaultFlag(source string) bool {
+	return source == vaultFlagSource || strings.HasPrefix(source, vaultLabelSource)
+}
+
+// printLabelChoice says which path a label chose, for the commands that do not
+// otherwise print their vault. A path the operator typed needs no echo.
+func printLabelChoice(root, source string) {
+	if strings.HasPrefix(source, vaultLabelSource) {
+		fmt.Fprintf(os.Stderr, "vault_path = %s\nvault_path source = %s\n", root, source)
+	}
+}
+
 // vaultRootFlag is the --vault flag the vault git family (pull, push, sync,
 // commit, tidy, status) shares. The migrate family keeps its own definitions:
 // their help text describes a migration's scan, not a git operation.
 var vaultRootFlag = cli.FlagDef{
 	Name: "--vault",
-	Arg:  "PATH",
-	Help: "Act on the vault at PATH (the top level of its own git repository) instead of the configured vault_path",
+	Arg:  "PATH|LABEL",
+	Help: "Act on the vault at PATH, or registered as LABEL (the top level of its own git repository), instead of the configured vault_path",
 }
 
 // resolveVaultRootFlag returns the root a command will operate on and the
-// source that bound it: the --vault value when given (tilde-expanded and made
-// absolute, source vaultFlagSource), otherwise whatever fallback resolves. The
+// source that bound it: the --vault value when given (a path, tilde-expanded and
+// made absolute, source vaultFlagSource; or a registered label, its entry's path,
+// source vaultLabelSource+label; storage.SelectVaultByLabel says which),
+// otherwise whatever fallback resolves. The
 // fallback is for an OMITTED flag only: a given but blank value is refused, so
 // an empty shell variable cannot send a command to the configured vault.
 //
@@ -55,7 +74,13 @@ func resolveVaultRootFlag(fv *cli.FlagValues, readOnly bool, fallback func() (ro
 	if strings.TrimSpace(value) == "" {
 		return "", "", fmt.Errorf("--vault is blank: name a vault, or omit the flag")
 	}
-	abs, err := expandAndAbsPath(value)
+	abs, byLabel, err := storage.SelectVaultByLabel(value)
+	source = vaultFlagSource
+	if byLabel {
+		source = vaultLabelSource + value
+	} else if err == nil {
+		abs, err = expandAndAbsPath(value)
+	}
 	if err != nil {
 		return "", "", fmt.Errorf("vault %s: %w", value, err)
 	}
@@ -64,7 +89,7 @@ func resolveVaultRootFlag(fv *cli.FlagValues, readOnly bool, fallback func() (ro
 			return "", "", err
 		}
 	}
-	return abs, vaultFlagSource, nil
+	return abs, source, nil
 }
 
 // resolveMigrationVaultRoot returns the vault root a migration will operate on:
@@ -76,16 +101,19 @@ func resolveVaultRootFlag(fv *cli.FlagValues, readOnly bool, fallback func() (ro
 // to prove "heading-only diff" on real data, and a command that can only ever
 // address the live vault cannot be rehearsed at all.
 func resolveMigrationVaultRoot(fv *cli.FlagValues) (string, error) {
-	root, _, err := resolveVaultRootFlag(fv, false, func() (string, string, error) {
+	root, source, err := resolveVaultRootFlag(fv, false, func() (string, string, error) {
 		vault, err := openProjectVault()
 		if err != nil {
 			return "", "", fmt.Errorf("open vault: %w", err)
 		}
 		if vault.Root == "" {
-			return "", "", fmt.Errorf("no vault configured; pass --vault PATH")
+			return "", "", fmt.Errorf("no vault configured; pass --vault PATH|LABEL")
 		}
 		return vault.Root, "", nil
 	})
+	if err == nil {
+		printLabelChoice(root, source)
+	}
 	return root, err
 }
 
@@ -117,7 +145,7 @@ func resolveMigrationVaultRoot(fv *cli.FlagValues) (string, error) {
 func vaultRootFor(cmd *cli.Command, fv *cli.FlagValues, verb string, readOnly bool) (string, int) {
 	cmdName := "vp " + cmd.Name
 	root, source, err := resolveVaultRootFlag(fv, readOnly, vaultRootWithSource)
-	if err == nil && source == vaultFlagSource {
+	if err == nil && fromVaultFlag(source) {
 		err = refuseUnlessOwnGitRepo(root)
 	}
 	if err != nil {
@@ -126,7 +154,7 @@ func vaultRootFor(cmd *cli.Command, fv *cli.FlagValues, verb string, readOnly bo
 	}
 	fmt.Fprintf(os.Stderr, "vault_path = %s\n", root)
 	fmt.Fprintf(os.Stderr, "vault_path source = %s\n", source)
-	if cmd.MutatesVault && source == vaultFlagSource {
+	if cmd.MutatesVault && fromVaultFlag(source) {
 		if code := enforceSurfaceOnRoot(root); code != cli.ExitOK {
 			return "", code
 		}
@@ -183,7 +211,7 @@ func vaultRootForBinding(cmd *cli.Command, fv *cli.FlagValues, verb string, guar
 	// write into the enclosing repo), while status's M1 carve-out is specifically
 	// about a RESOLVED (cwd/binding/global) vault deliberately nested — that read
 	// is bounded and allowed.
-	if guardOwnRepo || source == vaultFlagSource {
+	if guardOwnRepo || fromVaultFlag(source) {
 		if err := refuseUnlessOwnGitRepo(root); err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", cmdName, err)
 			return "", cli.ExitUser
@@ -192,8 +220,12 @@ func vaultRootForBinding(cmd *cli.Command, fv *cli.FlagValues, verb string, guar
 	fmt.Fprintf(os.Stderr, "vault_path = %s\n", root)
 	fmt.Fprintf(os.Stderr, "vault_path source = %s\n", source)
 	if !strings.HasPrefix(source, "global:") {
-		fmt.Fprintf(os.Stderr, "note: resolved this project's own vault from the working directory (source %s); "+
-			"the MCP vp_vault_* tools still act on the server's startup-bound vault, not this one\n", source)
+		how := "resolved this project's own vault from the working directory"
+		if fromVaultFlag(source) {
+			how = "--vault chose this vault"
+		}
+		fmt.Fprintf(os.Stderr, "note: %s (source %s); "+
+			"the MCP vp_vault_* tools still act on the server's startup-bound vault, not this one\n", how, source)
 	}
 	if cmd.MutatesVault {
 		if code := enforceSurfaceOnRoot(root); code != cli.ExitOK {

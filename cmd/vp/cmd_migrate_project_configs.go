@@ -50,14 +50,14 @@ import (
 )
 
 var migrateProjectConfigsFlags = []cli.FlagDef{
-	{Name: "--vault", Arg: "PATH", Help: "Vault root to scan and retire from (default: the configured vault_path)"},
+	{Name: "--vault", Arg: "PATH|LABEL", Help: "Vault root (path or registered label) to scan and retire from (default: the configured vault_path)"},
 	{Name: "--apply", Help: "DELETE the tracked per-project configs and commit the removal. Without this the command only reports."},
 }
 
 func cmdMigrateProjectConfigs() *cli.Command {
 	return &cli.Command{
 		Name:     "migrate project-configs",
-		Synopsis: "vp migrate project-configs [--vault PATH] [--apply]",
+		Synopsis: "vp migrate project-configs [--vault PATH|LABEL] [--apply]",
 		Description: "The one-time retirement of the per-project vault configs (Projects/<slug>/config.toml), " +
 			"which vp no longer reads.\n\n" +
 			"The bare command reports and deletes nothing: for every file, the palace.scoring block to carry " +

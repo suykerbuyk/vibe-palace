@@ -100,7 +100,7 @@ import (
 var taskHeaderDirs = []string{"", "done", "cancelled"}
 
 var migrateTaskHeaderFlags = []cli.FlagDef{
-	{Name: "--vault", Arg: "PATH", Help: "Vault root to scan and repair (default: the configured vault_path)"},
+	{Name: "--vault", Arg: "PATH|LABEL", Help: "Vault root (path or registered label) to scan and repair (default: the configured vault_path)"},
 	{Name: "--project", Short: "-p", Arg: "PROJECT", Help: "Limit to one project (default: every project in the vault)"},
 	{Name: "--apply", Help: "WRITE the repair. Without this the command only reports."},
 }
@@ -108,7 +108,7 @@ var migrateTaskHeaderFlags = []cli.FlagDef{
 func cmdMigrateTaskHeader() *cli.Command {
 	return &cli.Command{
 		Name:     "migrate task-header",
-		Synopsis: "vp migrate task-header [--vault PATH] [--project P] [--apply]",
+		Synopsis: "vp migrate task-header [--vault PATH|LABEL] [--project P] [--apply]",
 		Description: "Normalize task headers written before the current contract, where the status " +
 			"sits on a BARE un-bolded \"Status:\" line under the title instead of inside the " +
 			"contiguous \"**Field:**\" run.\n\n" +

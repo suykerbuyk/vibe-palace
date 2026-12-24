@@ -32,7 +32,7 @@ func cmdVaultCopy() *cli.Command {
 	var c *cli.Command
 	c = &cli.Command{
 		Name:     "vault copy",
-		Synopsis: "vp vault copy <project>... --from <remote-url> [--at <sha>] [--vault <path>] [--dry-run] [--expect <digest>] [--json]",
+		Synopsis: "vp vault copy <project>... --from <remote-url> [--at <sha>] [--vault <path|label>] [--dry-run] [--expect <digest>] [--json]",
 		Description: "Copy projects from another vault's PUBLISHED git remote into this vault (receiver-run): " +
 			"the source is read only through a private blobless snapshot of its remote, never by host path. " +
 			"The run copies each project's footprint, makes ONE commit with Vp-Copy-* trailers, checks the " +

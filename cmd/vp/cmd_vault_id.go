@@ -43,7 +43,7 @@ func cmdVaultID() *cli.Command {
 	var c *cli.Command
 	c = &cli.Command{
 		Name:     "vault id",
-		Synopsis: "vp vault id [--backfill --name NAME (--dry-run | --expect DIGEST) [--rehearsal]] [--regenerate] [--vault PATH] [--json]",
+		Synopsis: "vp vault id [--backfill --name NAME (--dry-run | --expect DIGEST) [--rehearsal]] [--regenerate] [--vault PATH|LABEL] [--json]",
 		Description: "Show a vault's identity, or give an existing vault one. A vault carries an immutable id (a UUID v4) " +
 			"and a shared name in .vibe-palace/vault.toml (ADR-018); a vault created by `vp vault init` or `vp init` already has both. " +
 			"With no mode flag this prints them (\"id unknown\" for a vault that has none) and writes nothing. " +

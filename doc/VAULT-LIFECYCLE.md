@@ -177,6 +177,14 @@ Only a `git revert` of the delete commit restores a departed project. A
   `vault_path`. With it, they act on the named vault (the top level of its
   own git repository). A blank `--vault` (an empty variable) is refused, never
   read as omitted.
+- **`--vault` takes a path or a registered label** (`vp vault list`). A value
+  with a `/`, a leading `~`, or one that is not a slug is a path. A bare slug
+  that is a label names that vault, and its cached id is checked even for a
+  read; if a different directory of that name is also here, it is refused:
+  give the vault's path, or `./name` for the directory. A bare slug that is
+  neither a label nor a directory is refused. A command given a label prints the
+  path it chose; printed "To run:" lines and lifecycle markers keep paths.
+  `vp config bind --vault` is not covered by this rule (see its section).
 - **`--vault` never writes a registered mirror.** Every command that takes it
   refuses a mirror, dry runs and reports included, and so does `migrate-to` for
   its destination. `vp vault status` (which then does not fetch) and `vp vault

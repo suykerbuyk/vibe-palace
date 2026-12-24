@@ -173,7 +173,7 @@ var archiveDirs = []struct {
 }
 
 var migrateTaskStatusFlags = []cli.FlagDef{
-	{Name: "--vault", Arg: "PATH", Help: "Vault root to scan and repair (default: the configured vault_path)"},
+	{Name: "--vault", Arg: "PATH|LABEL", Help: "Vault root (path or registered label) to scan and repair (default: the configured vault_path)"},
 	{Name: "--project", Short: "-p", Arg: "PROJECT", Help: "Limit to one project (default: every project in the vault)"},
 	{Name: "--apply", Help: "WRITE the repair. Without this the command only reports."},
 }
@@ -181,7 +181,7 @@ var migrateTaskStatusFlags = []cli.FlagDef{
 func cmdMigrateTaskStatus() *cli.Command {
 	return &cli.Command{
 		Name:     "migrate task-status",
-		Synopsis: "vp migrate task-status [--vault PATH] [--project P] [--apply]",
+		Synopsis: "vp migrate task-status [--vault PATH|LABEL] [--project P] [--apply]",
 		Description: "Make every ARCHIVED task's \"**Status:**\" line agree with the directory it sits " +
 			"in: tasks/done/ must say \"done\", tasks/cancelled/ must say \"cancelled\".\n\n" +
 			"PLAN-FIRST: the bare command REPORTS and writes nothing; pass --apply to write.\n\n" +

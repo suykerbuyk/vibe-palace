@@ -32,7 +32,7 @@ import (
 var migrationNow = func() time.Time { return time.Now().UTC() }
 
 var migrateAuthoredOnlyFlags = []cli.FlagDef{
-	{Name: "--vault", Arg: "PATH", Help: "Vault root to migrate (default: the configured vault_path). For rehearsal on a remote-stripped copy."},
+	{Name: "--vault", Arg: "PATH|LABEL", Help: "Vault root (path or registered label) to migrate (default: the configured vault_path). For rehearsal on a remote-stripped copy."},
 	{Name: "--yes", Help: "APPLY the migration: one commit over the whole vault, pushing only the tag. Without this the command only previews."},
 	{Name: "--attest", Arg: "FILE", Help: "Operator attestation file. REQUIRED with --yes; its bytes go verbatim into the commit message."},
 }
@@ -40,7 +40,7 @@ var migrateAuthoredOnlyFlags = []cli.FlagDef{
 func cmdMigrateAuthoredOnly() *cli.Command {
 	return &cli.Command{
 		Name:     "migrate authored-only-palace",
-		Synopsis: "vp migrate authored-only-palace [--vault PATH] [--yes] [--attest FILE]",
+		Synopsis: "vp migrate authored-only-palace [--vault PATH|LABEL] [--yes] [--attest FILE]",
 		Description: "The one-time, revertible migration of a populated vault to the authored-only layout: " +
 			"authored knowledge-graph records stay tracked (stamped origin: authored), every derived drawer, " +
 			"extracted triple and ingested-archives ledger leaves git, and the vault gains the authored_only " +
