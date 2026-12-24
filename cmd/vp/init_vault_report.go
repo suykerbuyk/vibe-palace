@@ -41,8 +41,9 @@ var initVaultReport = func(line string) { fmt.Fprintln(os.Stderr, line) }
 // Two resolutions could disagree (cmd_status.go makes the same point), and a
 // path printed for a vault that was not the one opened is worse than silence.
 //
-// 🔴 Resolution is lazy and MUST first happen after maybeBindProjectVault and
-// maybeWriteLocalOverride: both change what the resolver returns.
+// 🔴 Resolution is lazy and MUST first happen after ensureIdentityMarker,
+// maybeBindProjectVault and maybeWriteLocalOverride: each changes what the
+// resolver returns.
 type projectVault struct {
 	dir     string
 	resolve func(string) (storage.Resolution, error)

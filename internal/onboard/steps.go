@@ -135,6 +135,9 @@ func stepCwdProject(ctx context.Context, req Request) []Outcome {
 	// DetectSignal reports SignalVibeConfig, and the row would then cite the
 	// file this step just created as the evidence for creating it.
 	signal := project.DetectSignal(req.ProjectDir)
+	if req.SignalBeforeMarker != project.SignalNone {
+		signal = req.SignalBeforeMarker
+	}
 
 	cw := reconcile.NewCwdProject(req.ProjectDir, reconcile.CwdProjectSeed{
 		Name:              req.Slug,
@@ -164,7 +167,7 @@ func stepCwdProject(ctx context.Context, req Request) []Outcome {
 	}
 
 	switch {
-	case rep.Created > 0:
+	case rep.Created > 0 || req.SignalBeforeMarker != project.SignalNone:
 		return []Outcome{{
 			Created: true,
 			Status:  Pass,

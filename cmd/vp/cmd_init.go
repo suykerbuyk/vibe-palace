@@ -126,13 +126,24 @@ func cmdInit(info cli.BuildInfo) *cli.Command {
 				return projectCode
 			}
 
+			// The checkout's own identity marker, BEFORE anything resolves a vault.
+			// The marker walk goes upward, so without it the resolver reads an
+			// ancestor's marker, name and override, and a slug this host binds is
+			// not yet visible: the answer then differs from the one every later
+			// command gets.
+			if err := ensureIdentityMarker(&req); err != nil {
+				results = append(results, check.Result{Name: "Project config", Status: check.Fail, Summary: "write identity marker: " + err.Error()})
+				printInitStatus(os.Stdout, info.Version, results)
+				return cli.ExitSystem
+			}
+
 			// Durable per-project vault binding (existing-host --vault-path), BEFORE
 			// onboarding scaffolds. It must precede the scaffold: onboarding writes
 			// the project INTO the vault it resolves, and BindProjectVaults' BindNew
 			// mode refuses a project the default vault already holds — so binding
 			// afterwards would be refused on the copy onboarding just created there.
-			// maybeBindProjectVault writes the identity-only marker first (N2), then
-			// binds, so onboarding below resolves and scaffolds into the bound vault.
+			// The marker written above lets the bind prove the checkout resolves to
+			// the slug, so onboarding below scaffolds into the bound vault.
 			// A bind Fail is a direct non-zero exit here (not exitWorthyFailure,
 			// which only sees onboard.Result.Outcomes), and nothing is scaffolded.
 			if bindRows, owed, ok := maybeBindProjectVault(fv, req); owed {
@@ -144,8 +155,8 @@ func cmdInit(info cli.BuildInfo) *cli.Command {
 			} else if ovRows, ok := maybeWriteLocalOverride(fv, req); !ok {
 				// U5: --vault-path for a tier-1 case (fresh-host, no-git, untracked,
 				// nested, same-as-default) writes the override to the gitignored
-				// .vibe-palace/local.toml, BEFORE onboarding so the lazy openVault()
-				// resolves tier-1 into it. A write failure is a non-zero exit.
+				// .vibe-palace/local.toml, beside the marker and BEFORE the resolution
+				// below, so tier-1 resolves into it. A write failure is a non-zero exit.
 				results = append(results, ovRows...)
 				printInitStatus(os.Stdout, info.Version, results)
 				return cli.ExitSystem
@@ -153,8 +164,8 @@ func cmdInit(info cli.BuildInfo) *cli.Command {
 				results = append(results, ovRows...)
 			}
 
-			// Resolve the project vault ONCE, here: after the bind / override
-			// writes above (they change the answer) and before project
+			// Resolve the project vault ONCE, here: after the marker, bind and
+			// override writes above (each changes the answer) and before project
 			// scaffolding and its commit. Onboarding opens the same resolution,
 			// so the vault named is the vault written. The guarantee is exactly
 			// that: not "before any vault write" (initGlobal creates and commits
@@ -708,9 +719,9 @@ func tier2BindApplies(fv *cli.FlagValues) (x string, apply bool) {
 // maybeBindProjectVault writes the durable tier-2 [project_vaults] binding for an
 // existing-host `vp init --vault-path X` when tier2BindApplies, or reports that
 // none is owed (the tier-1 cwd-marker path handled it). It runs BEFORE
-// onboarding scaffolds, so it writes the identity-only marker itself (N2: the
-// marker must exist for BindProjectVaults' Checkouts proof; onboarding has not
-// written it yet). Returns (rows, owed, ok).
+// onboarding scaffolds, and after ensureIdentityMarker: BindProjectVaults'
+// Checkouts proof reads the checkout's own [project].name. Returns
+// (rows, owed, ok).
 func maybeBindProjectVault(fv *cli.FlagValues, req onboard.Request) (rows []check.Result, owed, ok bool) {
 	x, apply := tier2BindApplies(fv)
 	if !apply {
@@ -731,7 +742,7 @@ func maybeBindProjectVault(fv *cli.FlagValues, req onboard.Request) (rows []chec
 	// with X. BindProjectVaults does not catch this — the tier1/tier2 clash is
 	// only refused later by the resolver (resolve.go:124) — so a silent write
 	// here would leave the project unresolvable.
-	markerPath, markerVP, merr := storage.CwdMarker(req.ProjectDir)
+	_, markerVP, merr := storage.CwdMarker(req.ProjectDir)
 	if merr == nil && markerVP != "" {
 		if expanded, xerr := expandAndAbsPath(markerVP); xerr == nil && !sameVaultRootClean(expanded, x) {
 			return fail("the checkout's .vibe-palace.toml sets vault_path " + expanded + ", which differs from " + x +
@@ -743,15 +754,6 @@ func maybeBindProjectVault(fv *cli.FlagValues, req onboard.Request) (rows []chec
 	// otherwise), so there is nothing to bind against without one.
 	if _, _, gerr := storage.ResolveGlobalVaultPath(); gerr != nil {
 		return fail("host has no default vault_path; `vp config bind` cannot bind until one exists: " + gerr.Error())
-	}
-
-	// Write the identity-only marker now, if onboarding's target does not already
-	// have one, so BindProjectVaults' Checkouts proof (verifyBind) can read its
-	// [project].name. A tracked marker is identity only (rule 2): no vault_path.
-	if markerPath == "" {
-		if _, werr := storage.WriteCwdProjectConfig(req.ProjectDir, req.Slug, req.Domain, req.Tags, ""); werr != nil {
-			return fail("write identity marker: " + werr.Error())
-		}
 	}
 
 	// Write the binding. Checkouts:[projectDir] makes verifyBind prove the bound
@@ -775,6 +777,29 @@ func maybeBindProjectVault(fv *cli.FlagValues, req onboard.Request) (rows []chec
 		Status:  status,
 		Summary: "[project_vaults]." + req.Slug + " = " + rep.Vault,
 	}}, true, true
+}
+
+// ensureIdentityMarker writes req.ProjectDir's identity-only marker when that
+// directory has none, and records the signal the directory showed before the
+// write. It looks at that directory alone, never the upward walk: an ancestor's
+// marker is not this project's. An existing marker is left as it is. Only a
+// marker that does not exist is created; one that cannot be examined, including
+// a symlink to nothing, is an error.
+func ensureIdentityMarker(req *onboard.Request) error {
+	path := filepath.Join(req.ProjectDir, project.ConfigFileName)
+	_, err := os.Stat(path)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return err // nil: the checkout already has its own marker
+	}
+	if _, lerr := os.Lstat(path); lerr == nil {
+		return fmt.Errorf("%s is a symlink to nothing: %w", path, err)
+	}
+	signal := project.DetectSignal(req.ProjectDir)
+	if _, err := storage.WriteCwdProjectConfig(req.ProjectDir, req.Slug, req.Domain, req.Tags, ""); err != nil {
+		return err
+	}
+	req.SignalBeforeMarker = signal
+	return nil
 }
 
 // maybeWriteLocalOverride (U5) writes the tier-1 vault override to the gitignored

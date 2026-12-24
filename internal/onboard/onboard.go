@@ -115,8 +115,14 @@ type Request struct {
 	// and it is first called on the first SideVault step, i.e. AFTER
 	// cwd-project has had its chance to write the .vibe-palace.toml whose
 	// vault_path override the resolution honours. Resolving eagerly would
-	// read the world one write too early.
+	// read the world one write too early. A caller whose opener is already
+	// resolved must therefore have written the marker before resolving.
 	OpenVault func() (*storage.Vault, error)
+
+	// SignalBeforeMarker is set only when the caller created ProjectDir's marker
+	// before Run: the signal the directory showed before that write, so the
+	// cwd-project row can still say it was created, and on what evidence.
+	SignalBeforeMarker project.ProjectSignal
 
 	Slug              string
 	ProjectDir        string

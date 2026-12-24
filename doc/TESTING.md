@@ -1226,6 +1226,16 @@ see the "Fixed, not merely ported" note below.
 | `TestIntegrationE2EInitNonexistentPositional` | A nonexistent positional path aborts ExitUser BEFORE any filesystem write, stderr names `--vault-path` |
 | `TestIntegrationE2EInitNoGitFlag` | `--no-git` creates the vault dir without `.git` |
 
+#### `cmd/vp/init_marker_order_test.go` (the checkout's own marker before resolution, run with `-run 'TestInitResolvesThrough|TestInitProjectConfigRow|TestInitWritesNoMarker|TestInitDryRunWritesNoMarker|TestEnsureIdentityMarker|TestInitStopsWhen'`)
+| Test | What it asserts |
+|------|-----------------|
+| `TestInitResolvesThroughTheCheckoutsOwnMarker` | Under an ancestor's marker (with an override, a binding or a git-vault `--vault-path`) and with a slug bound before any marker exists: the reported vault, the only vault that gains `Projects/<slug>`, and what `storage.ResolveVaultPath` answers after init are the same one; the project gets its own marker, the ancestor's is unchanged, and the row says `created` |
+| `TestInitProjectConfigRowNamesTheSignalFromBeforeTheWrite` | The `created` row names the signal the directory showed before the marker was written |
+| `TestInitWritesNoMarkerWithoutAProjectSignal` | A directory with no project signal gets no marker |
+| `TestInitDryRunWritesNoMarker` | `--dry-run` writes no marker |
+| `TestEnsureIdentityMarkerLeavesAnExistingMarkerByteIdentical` | An existing marker is not rewritten |
+| `TestInitStopsWhenTheMarkerCannotBeWritten` | A stat error, a symlink to nothing or a failed write is a `[FAIL] Project config` row and a non-zero exit before any resolution, binding, override or scaffold |
+
 #### `cmd/vp/init_vault_report_test.go` (vault reporting, run with `-run 'TestInitReports|TestInitVaultReport|TestProjectVault|TestInitDoesNot'`)
 | Test | What it asserts |
 |------|-----------------|
