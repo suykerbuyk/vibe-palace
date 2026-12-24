@@ -156,10 +156,19 @@ Only a `git revert` of the delete commit restores a departed project. A
   cherry-pick, revert, rebase or sequence and on unmerged files, and prints the steps by hand, saving
   uncommitted work first. An old `index.lock`, or a merge young enough to be a running `vp` pull, is `info`. It changes nothing.
 - **While it is unfinished, `vp` makes no commit there.** `vault commit`, `tidy`, `sync`, `copy`, `delete`,
-  `rename`, `vault id --backfill`, template reset, the mirror prune of `config sync` and the migrations refuse
-  in one line that names the state, before they change anything. A step that had already written its files
-  (`init`, a scaffold, a task write, a memory harvest) says they are written but not committed. `--abort`
-  discards changes to tracked files: copy them out first.
+  `rename`, `vault id --backfill`, template reset, the mirror prune of `config sync`,
+  `migrate authored-only-palace` and `migrate project-configs --apply` refuse in one line that names the state,
+  before they change anything. (The rest of a `config sync` still runs, and what it writes is not committed.)
+  `vp_manage_task` refuses before it writes anything, and a memory harvest is deferred whole. `init` and a
+  project scaffold do write their files, and say that they are written but not committed. `--abort` discards
+  changes to tracked files: copy them out first.
+- **The other migrations do not check.** `vp migrate vibevault`, `mempalace`, `kg-filenames`,
+  `iteration-headings`, `iterations-preamble`, `task-preamble`, `task-status`, `task-header`,
+  `task-header-block`, `task-header-shape`, `task-header-spacing`, `task-sections` and `task-board-fields`
+  run in such a vault and can write into it. Some refuse a dirty tree, which is not the same check: a rebase
+  stopped for editing can have a clean tree. **Before any of them, run `vp check --check vault-git-state` and
+  proceed only on `pass`, or on `skip`** (no vault, git disabled, or the vault is not its own git repository);
+  **on `info`, wait or clear it and check again.**
 - **They refuse a URL that may carry a credential**, before any write: a password, http(s) userinfo or a
   query string. `copy`, `delete` and `init` record the URL in published history or a tracked file. A plain
   ssh username is fine (`john@host:path`), so a token used as the whole username is **not** detected. The
@@ -185,10 +194,11 @@ Only a `git revert` of the delete commit restores a departed project. A
   neither a label nor a directory is refused. A command given a label prints the
   path it chose; printed "To run:" lines and lifecycle markers keep paths.
   `vp config bind --vault` is not covered by this rule (see its section).
-- **`--vault` never writes a registered mirror.** Every command that takes it
-  refuses a mirror, dry runs and reports included, and so does `migrate-to` for
-  its destination. `vp vault status` (which then does not fetch) and `vp vault
-  id` without `--backfill` or `--regenerate` still read it. A registered path
+- **`--vault` never writes a registered mirror.** Write-capable commands that
+  take `--vault` refuse a registered mirror, dry runs and reports included, and so
+  does `migrate-to` for its destination; `vp vault status` (which then does not
+  fetch) and read-only `vp vault id` (without `--backfill` or `--regenerate`)
+  may inspect it. A registered path
   that now holds another vault id, and an invalid registry, are refused the same
   way. A path the registry does not name, such as a rehearsal copy, is not
   checked. `vp vault status` also does not fetch when the registry cannot be
@@ -783,14 +793,16 @@ path has one of those, so no existing value changes meaning. Paths still resolve
 ```bash
 vp config bind proj-a --vault team --floor-confirmed      # write a label
 vp config convert-bindings --floor-confirmed --checkout ~/code/proj-a --dry-run
-vp config revert-labels --checkout ~/code/proj-a --checkouts-complete
+vp config revert-labels --checkouts-complete --checkout ~/code/proj-a
 ```
 
 - **The floor.** A binary that predates label resolution refuses a label in
   `[project_vaults]`. Install v12.2.2 (the floor) or later on every host that
   shares the config and restart every harness first. v12.2.1 and older refuse a
-  label binding and capture nothing for that project; run
-  `vp config revert-labels` before any downgrade below 12.2.2. vp cannot see
+  label binding and capture nothing for that project. Before downgrading below
+  12.2.2, successfully run `vp config revert-labels --checkouts-complete`, adding
+  a repeated `--checkout <DIR>` for every checkout on this host whose `local.toml`
+  has a `vault` selector; do not downgrade if the command refuses. vp cannot see
   other hosts, so `--floor-confirmed` is your attestation; the converting host
   also passes a local preflight (its binary is at or past the floor, no stale
   `vp mcp`, the registry derives).
@@ -802,10 +814,11 @@ vp config revert-labels --checkout ~/code/proj-a --checkouts-complete
   restores the files. Each written file's `.bak` holds its pre-run contents.
 - **Revert** restores absolute paths, resolving to the same vault using the
   registry's current spelling (not necessarily the original text). vp cannot
-  enumerate checkouts: pass every one with `--checkout` and
-  `--checkouts-complete`, or the report says the scope is partial.
+  enumerate checkouts: pass `--checkouts-complete`, without which it refuses,
+  and a `--checkout <DIR>` for every checkout whose `local.toml` has a `vault`
+  selector. An unlisted selector is not reverted.
 - **Before `vp vault unregister`** of a vault that bindings name by label, run
-  `revert-labels` first, then list every checkout with `vp vault unregister --checkout`. Unregister checks only
+  `revert-labels` in that form first, then list every checkout with `vp vault unregister --checkout`. Unregister checks only
   the checkouts you list; an omitted checkout's selector is not seen and fails closed once the entry is gone.
 - Neither command runs from a hook or the MCP server; MCP `vp_config_bind`
   refuses a label.
