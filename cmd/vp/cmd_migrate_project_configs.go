@@ -82,14 +82,8 @@ func cmdMigrateProjectConfigs() *cli.Command {
 				fmt.Fprintf(os.Stderr, "vp migrate project-configs: %v\n", err)
 				return cli.ExitUser
 			}
-			root, err := resolveMigrationVaultRoot(fv)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp migrate project-configs: %v\n", err)
-				return cli.ExitUser
-			}
-			// preRun's surfaceGate checked only the CONFIGURED vault; this is
-			// the root this run will actually write, however it was resolved.
-			if code := enforceSurfaceOnRoot(root); code != cli.ExitOK {
+			root, code := openMigrationVault("migrate project-configs", fv, fv.Bool("--apply"))
+			if code != cli.ExitOK {
 				return code
 			}
 			return runProjectConfigRetirement(root, fv.Bool("--apply"), os.Stdout, os.Stderr)

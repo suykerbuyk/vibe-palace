@@ -26,9 +26,11 @@ import (
 
 func cmdMigrate() *cli.Command {
 	return &cli.Command{
-		Name:        "migrate",
-		Synopsis:    "vp migrate <command> [flags]",
-		Description: "Import data into vibe-palace from external sources, and run in-place vault data migrations.",
+		Name:     "migrate",
+		Synopsis: "vp migrate <command> [flags]",
+		Description: "Import data into vibe-palace from external sources, and run in-place vault data migrations. " +
+			"A subcommand refuses to write into a vault with an unfinished git operation or unmerged files; " +
+			"a dry run there warns. authored-only-palace refuses its dry run too.",
 	}
 }
 
@@ -129,6 +131,12 @@ func cmdMigrateVibeVault() *cli.Command {
 			// write from a source that cannot supply one, and before the
 			// embedder, so a typo in --vault-path costs nothing.
 			if code := checkMigrateSource(resolvedSource, vaultPath != ""); code != cli.ExitOK {
+				return code
+			}
+
+			// Before the confirmation, so an operator is never asked to approve a
+			// write that is then refused.
+			if code := gateMigration("migrate vibevault", dest.Root, !dryRun); code != cli.ExitOK {
 				return code
 			}
 
@@ -337,6 +345,10 @@ func cmdMigrateMemPalace() *cli.Command {
 			if !exists {
 				fmt.Fprintf(os.Stderr, "vp migrate mempalace: project %q is not in the vault; import into an existing project\n", project)
 				return cli.ExitUser
+			}
+
+			if code := gateMigration("migrate mempalace", dest.Root, !dryRun); code != cli.ExitOK {
+				return code
 			}
 
 			// Only a real run with something to embed needs the model. A dry

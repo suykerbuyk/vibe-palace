@@ -60,6 +60,10 @@ func cmdMigrateKGFilenames() *cli.Command {
 				return cli.ExitUser
 			}
 
+			if code := gateMigration("migrate kg-filenames", vault.Root, apply); code != cli.ExitOK {
+				return code
+			}
+
 			if !apply {
 				m, err := runKGFilenamePlan(vault)
 				if err != nil {

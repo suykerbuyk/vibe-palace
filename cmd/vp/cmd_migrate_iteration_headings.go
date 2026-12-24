@@ -78,14 +78,8 @@ func cmdMigrateIterationHeadings() *cli.Command {
 				fmt.Fprintf(os.Stderr, "vp migrate iteration-headings: %v\n", err)
 				return cli.ExitUser
 			}
-			root, err := resolveMigrationVaultRoot(fv)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp migrate iteration-headings: %v\n", err)
-				return cli.ExitUser
-			}
-			// preRun's surfaceGate checked only the CONFIGURED vault; this is
-			// the root this run will actually write, however it was resolved.
-			if code := enforceSurfaceOnRoot(root); code != cli.ExitOK {
+			root, code := openMigrationVault("migrate iteration-headings", fv, fv.Bool("--apply"))
+			if code != cli.ExitOK {
 				return code
 			}
 			if _, err := runIterationHeadingMigration(root, fv.Bool("--apply"), os.Stderr); err != nil {

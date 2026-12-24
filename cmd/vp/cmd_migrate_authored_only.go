@@ -65,12 +65,8 @@ func cmdMigrateAuthoredOnly() *cli.Command {
 				fmt.Fprintf(os.Stderr, "vp migrate authored-only-palace: %v\n", err)
 				return cli.ExitUser
 			}
-			root, err := resolveMigrationVaultRoot(fv)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "vp migrate authored-only-palace: %v\n", err)
-				return cli.ExitUser
-			}
-			if code := enforceSurfaceOnRoot(root); code != cli.ExitOK {
+			root, code := openMigrationVault("migrate authored-only-palace", fv, fv.Bool("--yes"))
+			if code != cli.ExitOK {
 				return code
 			}
 			return runAuthoredOnlyMigration(root, fv.Bool("--yes"), fv.Get("--attest"), migrationNow().UTC(), os.Stdout, os.Stderr)

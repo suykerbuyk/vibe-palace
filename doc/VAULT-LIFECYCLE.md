@@ -156,19 +156,21 @@ Only a `git revert` of the delete commit restores a departed project. A
   cherry-pick, revert, rebase or sequence and on unmerged files, and prints the steps by hand, saving
   uncommitted work first. An old `index.lock`, or a merge young enough to be a running `vp` pull, is `info`. It changes nothing.
 - **While it is unfinished, `vp` makes no commit there.** `vault commit`, `tidy`, `sync`, `copy`, `delete`,
-  `rename`, `vault id --backfill`, template reset, the mirror prune of `config sync`,
-  `migrate authored-only-palace` and `migrate project-configs --apply` refuse in one line that names the state,
-  before they change anything. (The rest of a `config sync` still runs, and what it writes is not committed.)
-  `vp_manage_task` refuses before it writes anything, and a memory harvest is deferred whole. `init` and a
-  project scaffold do write their files, and say that they are written but not committed. `--abort` discards
-  changes to tracked files: copy them out first.
-- **The other migrations do not check.** `vp migrate vibevault`, `mempalace`, `kg-filenames`,
-  `iteration-headings`, `iterations-preamble`, `task-preamble`, `task-status`, `task-header`,
-  `task-header-block`, `task-header-shape`, `task-header-spacing`, `task-sections` and `task-board-fields`
-  run in such a vault and can write into it. Some refuse a dirty tree, which is not the same check: a rebase
-  stopped for editing can have a clean tree. **Before any of them, run `vp check --check vault-git-state` and
-  proceed only on `pass`, or on `skip`** (no vault, git disabled, or the vault is not its own git repository);
-  **on `info`, wait or clear it and check again.**
+  `rename`, `vault id --backfill`, template reset, the mirror prune of `config sync` and every `vp migrate`
+  subcommand that writes refuse in one line that names the state, before they change anything. (The rest of a
+  `config sync` still runs, and what it writes is not committed.) `vp_manage_task` refuses before it writes
+  anything, and a memory harvest is deferred whole. `init` and a project scaffold do write their files, and say
+  that they are written but not committed. `--abort` discards changes to tracked files: copy them out first.
+- **Migrations.** The check is made on the vault the run would write: the one `--vault` names, the one
+  `migrate mempalace --project` routes to, or the configured one. `mempalace` is refused too, although it writes
+  only ignored, host-local files. A refused write leaves vault content, the index and the refs as they were;
+  empty lock files may appear under the ignored `.vp-locks/`. A dry run still runs, and warns that the write run
+  would be refused; the check behind that warning takes no lock. `authored-only-palace` is the exception: after
+  the warning its own check takes the vault lock, can leave such lock files, and refuses the dry run.
+  `kg-census` writes nothing and does not check. **With `git_enabled = false`, or in a vault that is not its own git repository,
+  the check passes**, and a migration that runs there writes. A dry run gives no warning where git cannot be
+  inspected (git missing, a broken repository, an unreadable `git_enabled`); the write run refuses there. An
+  operation started after the check is not seen.
 - **They refuse a URL that may carry a credential**, before any write: a password, http(s) userinfo or a
   query string. `copy`, `delete` and `init` record the URL in published history or a tracked file. A plain
   ssh username is fine (`john@host:path`), so a token used as the whole username is **not** detected. The

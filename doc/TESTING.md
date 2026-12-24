@@ -1168,6 +1168,15 @@ behind them.
   the board-reporting schema (active `pending` renamed to `planning`,
   `CreateTime`/`ModTime` backfilled from git history, the per-file
   `DataFormat` marker stamped).
+- `cmd/vp/cmd_migrate_unfinished_test.go`: every writing `vp migrate`
+  subcommand, one table, in a healthy vault and stopped mid-rebase (clean
+  tree), mid-revert and mid-merge. A writing run is refused with the gate's own
+  wording and leaves vault content, index and refs unchanged (lock files may
+  appear); a dry run warns and creates nothing, except `authored-only-palace`,
+  which then refuses it by its own guard and may leave lock files under
+  `.vp-locks/`. Also the written vault against a healthy
+  configured one, and `TestEveryMigrateSubcommandHasAnUnfinishedVaultRow`,
+  which fails for a registered subcommand with no row.
 
 ### `internal/storage/`, `internal/capture/`, `internal/tools/` — Host-Identity Session IDs
 

@@ -146,12 +146,14 @@ func RefuseWriteToUnfinishedVault(vaultPath, verb, outcome string) error {
 	return probeUnfinished(vaultPath, verb, outcome)
 }
 
-// DeferForUnfinishedVault is the harvest's gate, run in a SessionEnd hook: one
-// probe and never the root lock, so the gate cannot make a hook wait. A vp
-// merge running at that instant only postpones the harvest. It passes whatever
-// it cannot inspect (git disabled or its setting unreadable, no repository, a
-// nested, broken or unavailable one): the harvest itself keeps the originals
-// there.
+// DeferForUnfinishedVault is one probe that never takes the root lock, so it
+// creates nothing and cannot make its caller wait. Its callers are the memory
+// harvest, run in a SessionEnd hook, where a vp merge running at that instant
+// only postpones the harvest, and a migration's dry run, which only warns. It
+// passes whatever it cannot inspect (git disabled or its setting unreadable, no
+// repository, a nested, broken or unavailable one): the harvest itself keeps the
+// originals there, and a migration's writing run refuses what it cannot
+// inspect.
 func DeferForUnfinishedVault(vaultPath, verb, outcome string) error {
 	if RefuseIfGitDisabled(vaultPath, verb) != nil {
 		return nil

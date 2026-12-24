@@ -1496,3 +1496,25 @@ of the six states, and writes the same one line the two gates above write.
    init (skipped).
 5. **Not covered.** An operation started between a probe and its commit is not seen, and a commit on a
    detached HEAD with no operation is still made.
+
+## Amendment 2026-12-24 — a migration probes before it writes
+
+**Status:** Accepted.
+
+The committer amendment above names two migrations. The others rewrote files in an unfinished vault and left
+only the commit refused, so an `--abort` could discard the migration and its writes could mix with a conflict
+resolution. Every `vp migrate` subcommand that writes is now gated (`cmd/vp/migrate_gate.go`).
+
+1. **One gate, on the written root.** `gateMigration` is given the root the run will write. A migration that
+   takes `--vault` gets its root from `openMigrationVault`, which calls it; `kg-filenames`, `vibevault` and
+   `mempalace` resolve their vault differently and call it themselves. A table test walks the command registry,
+   so a new subcommand without a row fails.
+2. **A writing run** runs `RefuseWriteToUnfinishedVault` before its first change and exits 1. Vault content,
+   the index and the refs are as they were; the guard's lock can leave empty files under the ignored
+   `.vp-locks/`.
+3. **A dry run** is warned by `DeferForUnfinishedVault`: this probe takes no lock, so it creates no lock file
+   and waits for nothing. It passes what it cannot inspect, and a running vp merge can be warned about.
+4. **The storage guards stay.** The authored-only migration and the config retirement keep their own guard in
+   front of their commits, which is why `authored-only-palace` still refuses its dry run: after the warning, its
+   own guard takes the vault lock, can leave empty lock files under `.vp-locks/`, and refuses.
+5. **Passes.** Git disabled by the operator, no repository and a nested vault, as for the task gate.
