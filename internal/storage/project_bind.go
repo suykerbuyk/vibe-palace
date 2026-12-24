@@ -228,6 +228,10 @@ func BindProjectVaults(req BindVaultsRequest) (BindReport, error) {
 		}
 	}
 	rep.Vault = target
+	// Before any other check of the target, so a mirror is refused as a mirror.
+	if err := verifyAgainstRegistry(st, target); err != nil {
+		return rep, fmt.Errorf("refusing to bind %s: %w", bindSubject(req.Slugs), err)
+	}
 	if format, ferr := surface.ReadFormat(target); ferr != nil {
 		return refuseAll("%s is not a readable vault: %v", target, ferr)
 	} else if format != surface.RequiredDataFormat {

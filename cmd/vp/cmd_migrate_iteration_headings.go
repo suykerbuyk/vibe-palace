@@ -78,7 +78,7 @@ func cmdMigrateIterationHeadings() *cli.Command {
 				fmt.Fprintf(os.Stderr, "vp migrate iteration-headings: %v\n", err)
 				return cli.ExitUser
 			}
-			root, err := resolveMigrationVaultRoot(fv.Get("--vault"))
+			root, err := resolveMigrationVaultRoot(fv)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "vp migrate iteration-headings: %v\n", err)
 				return cli.ExitUser

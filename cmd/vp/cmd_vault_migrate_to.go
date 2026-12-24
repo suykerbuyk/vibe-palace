@@ -98,7 +98,7 @@ func runVaultMigrateTo(c *cli.Command, args []string, out, errOut io.Writer) int
 		fmt.Fprintf(errOut, "%s: --copy and --delete cannot be combined; run --copy, review the delete plan, then run --delete\n", name)
 		return cli.ExitUser
 	}
-	if len(fv.Args()) != 1 {
+	if len(fv.Args()) != 1 || strings.TrimSpace(fv.Args()[0]) == "" {
 		fmt.Fprintf(errOut, "%s: name exactly one destination vault\n", name)
 		return cli.ExitUser
 	}
@@ -181,6 +181,11 @@ func resolveMigrateContext(name string, fv *cli.FlagValues, destArg string, out,
 		return nil, false, cli.ExitUser
 	} else if format != surface.RequiredDataFormat {
 		fmt.Fprintf(errOut, "%s: %s is at data format %d; this binary requires %d\n", name, dest, format, surface.RequiredDataFormat)
+		return nil, false, cli.ExitUser
+	}
+
+	if err := storage.CheckVaultWrite(dest); err != nil {
+		fmt.Fprintf(errOut, "%s: destination: %v\n", name, err)
 		return nil, false, cli.ExitUser
 	}
 

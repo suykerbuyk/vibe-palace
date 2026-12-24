@@ -64,7 +64,7 @@ func runVaultRename(c *cli.Command, args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "vp vault rename: name exactly the old and new slugs: vp vault rename <old> <new>")
 		return cli.ExitUser
 	}
-	root, code := vaultRootFor(c, fv.Get("--vault"), "rename")
+	root, code := vaultRootFor(c, fv, "rename", false)
 	if code != cli.ExitOK {
 		return code
 	}

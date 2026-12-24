@@ -123,7 +123,8 @@ func verifyAgainstRegistry(st hostState, root string) error {
 		}
 		if e.Mirror {
 			return registryRejected(st, "%s is registered as the mirror %q, and a mirror is never a routing, write, default or binding target. "+
-				"Refusing to resolve it; use its primary, or unregister the mirror", root, e.Label)
+				"A mirror is a second copy of a vault (the same id): vp reads it with `vp vault status` and `vp vault id`, and never writes it. %s",
+				root, e.Label, mirrorRemedy(st, e, root))
 		}
 		if e.ID == "" {
 			return nil
@@ -151,6 +152,56 @@ func verifyAgainstRegistry(st hostState, root string) error {
 	return nil
 }
 
+// mirrorRemedy names the vault to use instead of the mirror at root, and how to
+// bring the mirror level, which vp itself will not do.
+func mirrorRemedy(st hostState, mirror RegistryConfigEntry, root string) string {
+	unregister := "`vp vault unregister " + mirror.Label + "`"
+	for _, p := range st.Registry {
+		pr, err := bindingTargetPath(p.Path)
+		if err != nil || p.Mirror || p.ID != mirror.ID {
+			continue
+		}
+		return fmt.Sprintf("Use its primary %q at %s, or %s. To bring the mirror level, run git yourself: git -C %s pull --ff-only %s",
+			p.Label, pr, unregister, shellQuote(root), shellQuote(pr))
+	}
+	return "Use its primary, or " + unregister
+}
+
+// RegisteredMirror reports whether root is a path the registry marks as a
+// mirror. An error means the registry cannot say: the caller must not treat that
+// as "not a mirror" and write. It is for read commands; a writer calls
+// CheckVaultWrite.
+func RegisteredMirror(root string) (bool, error) {
+	st, err := registryOnlyState()
+	if err != nil {
+		return false, err
+	}
+	if err := checkRegistryInvariant(st); err != nil {
+		return false, err
+	}
+	for _, e := range st.Registry {
+		if er, err := bindingTargetPath(e.Path); err == nil && e.Mirror && sameVaultRoot(er, root) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// CheckVaultWrite refuses a write to the vault a caller NAMED when the host
+// registry says it must not be written: the registry is unreadable or invalid,
+// or root is a registered mirror or holds another id than its entry caches. A
+// path no entry names, such as a rehearsal copy, passes.
+func CheckVaultWrite(root string) error {
+	st, err := registryOnlyState()
+	if err != nil {
+		return err
+	}
+	if err := checkRegistryInvariant(st); err != nil {
+		return err
+	}
+	return verifyAgainstRegistry(st, root)
+}
+
 // OpenVaultAtRoot opens the vault whose top-level directory is root, the one a
 // caller NAMED. It never walks up, and it consults neither the working directory,
 // a project binding nor the default vault, so it cannot open a different vault.
@@ -169,14 +220,7 @@ func OpenVaultAtRoot(root string) (*Vault, error) {
 	if format == 0 {
 		return nil, fmt.Errorf("%s is not a vault: it has no .vibe-palace/vault.toml naming a data format (name the vault's own top-level directory)", root)
 	}
-	st, err := registryOnlyState()
-	if err != nil {
-		return nil, err
-	}
-	if err := checkRegistryInvariant(st); err != nil {
-		return nil, err
-	}
-	if err := verifyAgainstRegistry(st, root); err != nil {
+	if err := CheckVaultWrite(root); err != nil {
 		return nil, err
 	}
 	return NewVault(root), nil

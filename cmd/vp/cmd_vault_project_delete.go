@@ -66,7 +66,7 @@ func runVaultProjectDelete(c *cli.Command, args []string, out, errOut io.Writer)
 		fmt.Fprintf(errOut, "%s: name at least one project\n", name)
 		return cli.ExitUser
 	}
-	root, code := vaultRootFor(c, fv.Get("--vault"), "delete a project")
+	root, code := vaultRootFor(c, fv, "delete a project", false)
 	if code != cli.ExitOK {
 		return code
 	}

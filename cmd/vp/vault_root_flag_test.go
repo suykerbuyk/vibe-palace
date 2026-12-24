@@ -63,7 +63,7 @@ func TestResolveVaultRootFlag(t *testing.T) {
 		return "/configured", "global:/cfg/config.toml", nil
 	}
 
-	root, source, err := resolveVaultRootFlag("~/copy", fallback)
+	root, source, err := resolveVaultRootFlag(vaultFlagValues(t, "--vault", "~/copy"), false, fallback)
 	if err != nil {
 		t.Fatalf("resolveVaultRootFlag(~/copy): %v", err)
 	}
@@ -77,12 +77,12 @@ func TestResolveVaultRootFlag(t *testing.T) {
 		t.Error("fallback consulted although --vault was given")
 	}
 
-	root, source, err = resolveVaultRootFlag("  ", fallback)
+	root, source, err = resolveVaultRootFlag(vaultFlagValues(t), false, fallback)
 	if err != nil {
-		t.Fatalf("resolveVaultRootFlag(blank): %v", err)
+		t.Fatalf("resolveVaultRootFlag(omitted): %v", err)
 	}
 	if root != "/configured" || source != "global:/cfg/config.toml" {
-		t.Errorf("blank flag = (%q, %q), want the fallback's (/configured, global:/cfg/config.toml)", root, source)
+		t.Errorf("omitted flag = (%q, %q), want the fallback's (/configured, global:/cfg/config.toml)", root, source)
 	}
 }
 

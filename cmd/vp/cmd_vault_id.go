@@ -81,7 +81,7 @@ func cmdVaultID() *cli.Command {
 				fmt.Fprintln(os.Stderr, "vp vault id: --name, --expect, --dry-run and --rehearsal belong to --backfill")
 				return cli.ExitUser
 			}
-			root, code := vaultRootFor(c, fv.Get("--vault"), "id")
+			root, code := vaultRootFor(c, fv, "id", !backfill && !regen)
 			if code != cli.ExitOK {
 				return code
 			}

@@ -33,20 +33,38 @@ var vaultRootFlag = cli.FlagDef{
 
 // resolveVaultRootFlag returns the root a command will operate on and the
 // source that bound it: the --vault value when given (tilde-expanded and made
-// absolute, source vaultFlagSource), otherwise whatever fallback resolves.
+// absolute, source vaultFlagSource), otherwise whatever fallback resolves. The
+// fallback is for an OMITTED flag only: a given but blank value is refused, so
+// an empty shell variable cannot send a command to the configured vault.
+//
+// A named root is checked against the host registry (storage.CheckVaultWrite):
+// a registered mirror, a registered path holding another vault id and an
+// invalid registry are refused, in every mode of a writing command, dry runs and
+// reports included. readOnly skips the check, and only `vault status` and a
+// bare `vault id` pass it: they are how such a vault is looked at. The fallback
+// roots are checked by resolution itself.
 //
 // The fallback is the caller's, deliberately: the migrate family falls back to
 // the cwd-aware project vault, the vault git family to the GLOBAL vault only.
 // Unifying them would change one family's binding to match the other's.
-func resolveVaultRootFlag(flagValue string, fallback func() (root, source string, err error)) (root, source string, err error) {
-	if strings.TrimSpace(flagValue) != "" {
-		abs, err := expandAndAbsPath(flagValue)
-		if err != nil {
-			return "", "", fmt.Errorf("vault %s: %w", flagValue, err)
-		}
-		return abs, vaultFlagSource, nil
+func resolveVaultRootFlag(fv *cli.FlagValues, readOnly bool, fallback func() (root, source string, err error)) (root, source string, err error) {
+	if !fv.IsSet("--vault") {
+		return fallback()
 	}
-	return fallback()
+	value := fv.Get("--vault")
+	if strings.TrimSpace(value) == "" {
+		return "", "", fmt.Errorf("--vault is blank: name a vault, or omit the flag")
+	}
+	abs, err := expandAndAbsPath(value)
+	if err != nil {
+		return "", "", fmt.Errorf("vault %s: %w", value, err)
+	}
+	if !readOnly {
+		if err := storage.CheckVaultWrite(abs); err != nil {
+			return "", "", err
+		}
+	}
+	return abs, vaultFlagSource, nil
 }
 
 // resolveMigrationVaultRoot returns the vault root a migration will operate on:
@@ -57,8 +75,8 @@ func resolveVaultRootFlag(flagValue string, fallback func() (root, source string
 // archives before it is pointed at the real ones. That rehearsal is the only way
 // to prove "heading-only diff" on real data, and a command that can only ever
 // address the live vault cannot be rehearsed at all.
-func resolveMigrationVaultRoot(flagValue string) (string, error) {
-	root, _, err := resolveVaultRootFlag(flagValue, func() (string, string, error) {
+func resolveMigrationVaultRoot(fv *cli.FlagValues) (string, error) {
+	root, _, err := resolveVaultRootFlag(fv, false, func() (string, string, error) {
 		vault, err := openProjectVault()
 		if err != nil {
 			return "", "", fmt.Errorf("open vault: %w", err)
@@ -96,9 +114,9 @@ func resolveMigrationVaultRoot(flagValue string) (string, error) {
 //
 // git_enabled is still read from the HOST config whichever vault is named:
 // it is host policy on whether vp runs git at all, not a property of a vault.
-func vaultRootFor(cmd *cli.Command, flagValue, verb string) (string, int) {
+func vaultRootFor(cmd *cli.Command, fv *cli.FlagValues, verb string, readOnly bool) (string, int) {
 	cmdName := "vp " + cmd.Name
-	root, source, err := resolveVaultRootFlag(flagValue, vaultRootWithSource)
+	root, source, err := resolveVaultRootFlag(fv, readOnly, vaultRootWithSource)
 	if err == nil && source == vaultFlagSource {
 		err = refuseUnlessOwnGitRepo(root)
 	}
@@ -151,9 +169,10 @@ func vaultRootFor(cmd *cli.Command, flagValue, verb string) (string, int) {
 // tidy): pull/push/sync are registered unwrapped on purpose (transport, not
 // authorship) and the newer .surface stamps that raise a vault's version arrive
 // BY pull, so gating pull on the stamp would lock a host out of ever reaching it.
-func vaultRootForBinding(cmd *cli.Command, flagValue, verb string, guardOwnRepo bool) (string, int) {
+func vaultRootForBinding(cmd *cli.Command, fv *cli.FlagValues, verb string, guardOwnRepo bool) (string, int) {
 	cmdName := "vp " + cmd.Name
-	root, source, err := resolveVaultRootFlag(flagValue, vaultBindingRootWithSource)
+	// guardOwnRepo is false for `vault status` alone, the one read in this family.
+	root, source, err := resolveVaultRootFlag(fv, !guardOwnRepo, vaultBindingRootWithSource)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", cmdName, err)
 		return "", cli.ExitUser

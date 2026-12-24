@@ -182,7 +182,7 @@ func cmdMigrateTaskHeaderBlock() *cli.Command {
 				fmt.Fprintf(os.Stderr, "vp migrate task-header-block: %v\n", err)
 				return cli.ExitUser
 			}
-			root, err := resolveMigrationVaultRoot(fv.Get("--vault"))
+			root, err := resolveMigrationVaultRoot(fv)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "vp migrate task-header-block: %v\n", err)
 				return cli.ExitUser

@@ -217,7 +217,7 @@ func cmdMigrateTaskStatus() *cli.Command {
 				fmt.Fprintf(os.Stderr, "vp migrate task-status: %v\n", err)
 				return cli.ExitUser
 			}
-			root, err := resolveMigrationVaultRoot(fv.Get("--vault"))
+			root, err := resolveMigrationVaultRoot(fv)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "vp migrate task-status: %v\n", err)
 				return cli.ExitUser

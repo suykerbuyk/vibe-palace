@@ -96,6 +96,10 @@ func cmdIndexRebuild() *cli.Command {
 				fmt.Fprintf(os.Stderr, "vp index rebuild: %v\n", terr)
 				return cli.ExitUser
 			}
+			if fv.IsSet("--vault-root") && strings.TrimSpace(fv.Get("--vault-root")) == "" {
+				fmt.Fprintln(os.Stderr, "vp index rebuild: --vault-root is blank: name a vault, or omit the flag")
+				return cli.ExitUser
+			}
 			return runIndexRebuild(context.Background(), indexRebuildArgs{
 				vaultRoot:       fv.Get("--vault-root"),
 				project:         project,

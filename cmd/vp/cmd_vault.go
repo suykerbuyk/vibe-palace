@@ -59,7 +59,7 @@ func cmdVaultPull() *cli.Command {
 				return cli.ExitUser
 			}
 			// git_enabled refuses here, before the dry-run split and ListRemotes.
-			root, code := vaultRootForBinding(c, fv.Get("--vault"), "pull", true)
+			root, code := vaultRootForBinding(c, fv, "pull", true)
 			if code != cli.ExitOK {
 				return code
 			}
@@ -99,7 +99,7 @@ func cmdVaultPush() *cli.Command {
 				return cli.ExitUser
 			}
 			// git_enabled refuses here, before the dry-run split and ListRemotes.
-			root, code := vaultRootForBinding(c, fv.Get("--vault"), "push", true)
+			root, code := vaultRootForBinding(c, fv, "push", true)
 			if code != cli.ExitOK {
 				return code
 			}
@@ -144,7 +144,7 @@ func cmdVaultSync() *cli.Command {
 				return cli.ExitUser
 			}
 			// git_enabled refuses here, before the dry-run split and ListRemotes.
-			root, code := vaultRootForBinding(c, fv.Get("--vault"), "sync", true)
+			root, code := vaultRootForBinding(c, fv, "sync", true)
 			if code != cli.ExitOK {
 				return code
 			}
@@ -290,7 +290,7 @@ func cmdVaultCommit() *cli.Command {
 				return cli.ExitUser
 			}
 			// git_enabled refuses here, before the dry-run split and ListRemotes.
-			root, code := vaultRootForBinding(c, fv.Get("--vault"), "commit", true)
+			root, code := vaultRootForBinding(c, fv, "commit", true)
 			if code != cli.ExitOK {
 				return code
 			}
@@ -432,7 +432,7 @@ func cmdVaultTidy() *cli.Command {
 				return cli.ExitUser
 			}
 			// git_enabled refuses here, before the dry-run split and ListRemotes.
-			root, code := vaultRootForBinding(c, fv.Get("--vault"), "tidy", true)
+			root, code := vaultRootForBinding(c, fv, "tidy", true)
 			if code != cli.ExitOK {
 				return code
 			}
@@ -615,11 +615,21 @@ func cmdVaultStatus() *cli.Command {
 				return cli.ExitUser
 			}
 			// git_enabled refuses here, before the dry-run split and ListRemotes.
-			root, code := vaultRootForBinding(c, fv.Get("--vault"), "report vault status", false)
+			root, code := vaultRootForBinding(c, fv, "report vault status", false)
 			if code != cli.ExitOK {
 				return code
 			}
 			fetch := !fv.Bool("--no-fetch")
+			if fetch {
+				switch mirror, err := storage.RegisteredMirror(root); {
+				case err != nil:
+					fetch = false
+					fmt.Fprintf(os.Stderr, "note: the host registry cannot say whether this vault is a mirror, so it was not fetched; counts are cached: %v\n", err)
+				case mirror:
+					fetch = false
+					fmt.Fprintln(os.Stderr, "note: this vault is a registered mirror, so it was not fetched (a fetch writes into it); counts are cached")
+				}
+			}
 
 			report, err := storage.BuildStatusReport(root, fetch)
 			if err != nil {

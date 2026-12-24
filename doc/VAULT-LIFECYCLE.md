@@ -175,7 +175,18 @@ Only a `git revert` of the delete commit restores a departed project. A
   working directory does not matter. Without `--vault <path>`, `copy`,
   `delete`, `vault pull`, `vault sync` and `vault status` act on the global
   `vault_path`. With it, they act on the named vault (the top level of its
-  own git repository).
+  own git repository). A blank `--vault` (an empty variable) is refused, never
+  read as omitted.
+- **`--vault` never writes a registered mirror.** Every command that takes it
+  refuses a mirror, dry runs and reports included, and so does `migrate-to` for
+  its destination. `vp vault status` (which then does not fetch) and `vp vault
+  id` without `--backfill` or `--regenerate` still read it. A registered path
+  that now holds another vault id, and an invalid registry, are refused the same
+  way. A path the registry does not name, such as a rehearsal copy, is not
+  checked. `vp vault status` also does not fetch when the registry cannot be
+  read well enough to say whether the vault is a mirror. To level a mirror, run git in it yourself: `git -C <mirror> pull
+  --ff-only <primary path>`. This check runs first, so `vp vault id --backfill
+  --vault` over such a path prints it on stderr and no plan, `--json` included.
 - **Network git never prompts.** vp runs `fetch`, `push`, `pull`, `clone` and `ls-remote` under ssh
   `BatchMode=yes` with keepalives (`ServerAliveInterval=15`, `ServerAliveCountMax=4`,
   `ConnectTimeout=20`); a value you already set in `GIT_SSH_COMMAND` or `core.sshCommand` wins on the

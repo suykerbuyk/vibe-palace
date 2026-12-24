@@ -166,7 +166,7 @@ func cmdMigrateTaskSections() *cli.Command {
 				fmt.Fprintf(os.Stderr, "vp migrate task-sections: %v\n", err)
 				return cli.ExitUser
 			}
-			root, err := resolveMigrationVaultRoot(fv.Get("--vault"))
+			root, err := resolveMigrationVaultRoot(fv)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "vp migrate task-sections: %v\n", err)
 				return cli.ExitUser

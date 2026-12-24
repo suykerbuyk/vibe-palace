@@ -64,7 +64,7 @@ func runVaultCopy(c *cli.Command, args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "vp vault copy: --from is required")
 		return cli.ExitUser
 	}
-	root, code := vaultRootFor(c, fv.Get("--vault"), "copy")
+	root, code := vaultRootFor(c, fv, "copy", false)
 	if code != cli.ExitOK {
 		return code
 	}

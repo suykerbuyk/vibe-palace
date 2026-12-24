@@ -68,6 +68,10 @@ func runConfigBind(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "vp config bind: name at least one project slug")
 		return cli.ExitUser
 	}
+	if fv.IsSet("--vault") && strings.TrimSpace(fv.Get("--vault")) == "" {
+		fmt.Fprintln(errOut, "vp config bind: --vault is blank: name a vault, or omit the flag")
+		return cli.ExitUser
+	}
 	if fv.Bool("--renamed") {
 		return runConfigBindRenamed(fv, out, errOut)
 	}

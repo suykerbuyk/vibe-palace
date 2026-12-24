@@ -90,7 +90,7 @@ func cmdArchiveDedupe() *cli.Command {
 					adapters = append(adapters, name)
 				}
 			}
-			root, err := resolveMigrationVaultRoot(fv.Get("--vault"))
+			root, err := resolveMigrationVaultRoot(fv)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "vp archive dedupe: %v\n", err)
 				return cli.ExitUser

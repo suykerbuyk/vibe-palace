@@ -67,7 +67,9 @@ func TestVaultIDBackfill_RefusesOverACachedRegistryID(t *testing.T) {
 	assertUntouched("dry run")
 
 	code, out, errOut = dispatchReal(t, "vault", "id", "--backfill", "--name", "personal", "--dry-run", "--json", "--vault", h.root)
-	if code != cli.ExitUser || !strings.Contains(out, "refusals") || !strings.Contains(out, h.id) {
+	// The registry check on --vault refuses before a plan exists, so there is no
+	// JSON document; the refusal is on stderr.
+	if code != cli.ExitUser || out != "" || !strings.Contains(errOut, h.id) {
 		t.Fatalf("dry run --json: exit %d\n%s\n%s", code, out, errOut)
 	}
 	assertUntouched("dry run --json")

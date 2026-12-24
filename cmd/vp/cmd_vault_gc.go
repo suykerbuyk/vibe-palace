@@ -66,7 +66,7 @@ func cmdVaultGC() *cli.Command {
 			// Resolve the vault the cwd-aware way (an explicit --vault overrides and
 			// must name the top level of its own repo, so a subfolder cannot redirect
 			// the sweep). No git_enabled gate: gc runs no git.
-			root, source, rerr := resolveVaultRootFlag(fv.Get("--vault"), vaultBindingRootWithSource)
+			root, source, rerr := resolveVaultRootFlag(fv, false, vaultBindingRootWithSource)
 			if rerr == nil && source == vaultFlagSource {
 				rerr = refuseUnlessOwnGitRepo(root)
 			}
