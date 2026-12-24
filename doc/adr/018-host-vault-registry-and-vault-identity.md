@@ -253,8 +253,8 @@ write).
   local preflight compares the running release against the floor with the exported `check.AtOrPastFloor`
   (below the floor, an unparseable release and a malformed floor all refuse), requires `stale-mcp` to pass
   (or skip with a warning), and requires the registry to derive. The floor constant `LabelFloorRelease` lives
-  in one file, `internal/storage/label_floor.go`, and stays empty until the epic's releases are sequenced; an
-  empty floor refuses as unset. The `vault_path` mirror is not retired by conversion.
+  in one file, `internal/storage/label_floor.go`; an empty floor refuses as unset (see the 2026-12-24
+  amendment). The `vault_path` mirror is not retired by conversion.
 - `vp config bind --vault <label>` writes a label under the same preflight; a path still resolves and is
   reported by `vp check` as the info finding `path-valued-bindings`. MCP `vp_config_bind` refuses a label and
   points at the CLI.
@@ -263,6 +263,13 @@ write).
   where a file still holds the bytes we wrote. Each written file's `.bak` holds the pre-transaction bytes; the
   previous `.bak` generation is lost, as with `vp config bind`.
 - Neither command runs from a hook, from MCP or from any session-capture path.
+
+*Amendment, 2026-12-24.*
+- The floor is **12.2.2**, set in `LabelFloorRelease`. v12.2.1 refuses a label in `[project_vaults]` and ignores
+  `local.toml`'s `vault`; v12.2.2 resolves both. The empty-floor refusal stays for an unset constant. Setting the
+  number converts nothing: each host's operator still attests and converts.
+- `config bind --renamed` moves an existing value, label or path, to the new slug without the preflight; it never
+  turns a path into a label.
 
 **13. Rollback is two-stage, and the second stage is a reverse migration over a complete inventory.**
 Before any label conversion: delete the `[vaults]` table. Nothing else depended on it; the id is harmless to

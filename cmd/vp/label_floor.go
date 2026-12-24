@@ -14,8 +14,8 @@ import (
 )
 
 // labelFloorRelease is the floor the preflight compares against: a var, not the
-// storage constant itself, so a test can set one (the constant is empty until the
-// epic's releases are sequenced, and an empty floor refuses).
+// storage constant itself, so a test can set another one, including an unset floor,
+// which refuses.
 var labelFloorRelease = storage.LabelFloorRelease
 
 // labelFloorStaleMCP is the stale-`vp mcp` scan behind a seam, for the same reason.
@@ -67,7 +67,7 @@ func labelFloorPreflight(confirmed bool, warn io.Writer) error {
 
 func floorLabel(floor string) string {
 	if floor == "" {
-		return "(not yet set: the floor release is fixed when the epic's releases are sequenced)"
+		return "(unset: a release-engineering defect)"
 	}
 	return floor
 }

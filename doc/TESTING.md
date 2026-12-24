@@ -1062,6 +1062,7 @@ binding that no longer matches what the vault holds.
 | `TestAnOmittedLocalSelectorFailsClosedAndUnregisterDoesNotSeeIt` | The documented unregister residual |
 | `TestHookLabelRefusalsCaptureNothing_Claude` / `TestCodexSessionEndLabelRefusalsCaptureNothing` | A bad label captures nothing on both hook paths |
 | `TestLabelFloorPreflightRefusals` / `TestConfigBindLabelNeedsTheAttestationAndAPathDoesNot` | The floor attestation and preflight |
+| `TestLabelWritersRefuseAnUnsetFloor` / `TestLabelWritersAtTheShippedFloor` | Both label writers refuse an unset floor; at the shipped floor they refuse unattested or older builds and write otherwise |
 | `TestLabelFloorReleaseHasOneHome` / `TestLabelMigrationsAreNeverReachableFromAHookOrMCP` (`label_floor_test.go`) | Source pins: the floor is spelled in one file; no hook, codex or MCP code reaches the migrations |
 
 ### Vault lifecycle and departure tests

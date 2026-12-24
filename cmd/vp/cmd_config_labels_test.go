@@ -157,39 +157,88 @@ func TestConvertAndRevertCommandsEndToEnd(t *testing.T) {
 	}
 }
 
-// With the REAL floor (empty until the epic's releases are sequenced, no floorEnv
-// override) both label writers refuse even with --floor-confirmed, and write nothing.
-func TestLabelWritersRefuseWhileTheRealFloorIsUnset(t *testing.T) {
-	if storage.LabelFloorRelease != "" || labelFloorRelease != "" {
-		t.Skip("the floor has been set; this pins the unset state")
-	}
-	e := newRegHookEnv(t)
-	co := filepath.Join(e.tmp, "qa")
-	local := filepath.Join(co, ".vibe-palace", "local.toml")
+// labelWriterFixture is a host with a path binding, a checkout with a path selector and
+// a second registered vault. run invokes each label writer and checks files.
+func labelWriterFixture(t *testing.T) (e *regHookEnv, co, local string) {
+	t.Helper()
+	e = newRegHookEnv(t)
+	co = filepath.Join(e.tmp, "qa")
+	local = filepath.Join(co, ".vibe-palace", "local.toml")
 	writeTestFile(t, filepath.Join(co, ".vibe-palace.toml"), "[project]\nname = \"qa\"\n")
 	writeTestFile(t, local, "vault_path = \""+e.other+"\"\n")
 	writeTestFile(t, e.cfg, e.registry(e.personal)+"[project_vaults]\nqa = \""+e.other+"\"\n")
+	return e, co, local
+}
+
+// labelWritersRefuse runs both label writers and requires each to refuse with want,
+// leaving the host config and the checkout's local.toml byte-identical.
+func labelWritersRefuse(t *testing.T, confirmed bool, want string) {
+	t.Helper()
+	e, co, local := labelWriterFixture(t)
 	cfgPre, _ := os.ReadFile(e.cfg)
 	localPre, _ := os.ReadFile(local)
-
+	conv := []string{"--checkout", co}
+	bind := []string{"qz", "--vault", "other", "--new"}
+	if confirmed {
+		conv, bind = append(conv, "--floor-confirmed"), append(bind, "--floor-confirmed")
+	}
 	for name, run := range map[string]func(out, errb *bytes.Buffer) int{
-		"convert-bindings": func(out, errb *bytes.Buffer) int {
-			return runConfigConvertBindings([]string{"--floor-confirmed", "--checkout", co}, out, errb)
-		},
-		"bind --vault <label>": func(out, errb *bytes.Buffer) int {
-			return runConfigBind([]string{"qz", "--vault", "other", "--new", "--floor-confirmed"}, out, errb)
-		},
+		"convert-bindings":     func(out, errb *bytes.Buffer) int { return runConfigConvertBindings(conv, out, errb) },
+		"bind --vault <label>": func(out, errb *bytes.Buffer) int { return runConfigBind(bind, out, errb) },
 	} {
 		var out, errb bytes.Buffer
-		code := run(&out, &errb)
-		if code == cli.ExitOK || !strings.Contains(errb.String(), "unset or malformed") {
-			t.Errorf("%s: code %d, stderr %q, want a refusal naming an unset floor", name, code, errb.String())
+		if code := run(&out, &errb); code != cli.ExitUser || !strings.Contains(errb.String(), want) {
+			t.Errorf("%s: code %d, stderr %q, want a refusal containing %q", name, code, errb.String(), want)
 		}
 		if now, _ := os.ReadFile(e.cfg); !bytes.Equal(now, cfgPre) {
 			t.Errorf("%s changed the host config:\n%s", name, now)
 		}
 		if now, _ := os.ReadFile(local); !bytes.Equal(now, localPre) {
 			t.Errorf("%s changed local.toml:\n%s", name, now)
+		}
+	}
+}
+
+// An unset floor still refuses both writers, attested or not. The constant is set, so
+// the unset state is reached through the seam.
+func TestLabelWritersRefuseAnUnsetFloor(t *testing.T) {
+	floorEnv(t)
+	labelFloorRelease = ""
+	labelWritersRefuse(t, true, "unset or malformed")
+	labelWritersRefuse(t, false, "(unset: a release-engineering defect)")
+}
+
+// The floor the binary SHIPS with, not a test's: it refuses without the attestation and
+// below 12.2.2, and at 12.2.2 both writers write a label.
+func TestLabelWritersAtTheShippedFloor(t *testing.T) {
+	shipped := labelFloorRelease // before floorEnv replaces it
+	floorEnv(t)
+	labelFloorRelease = shipped
+
+	check.BuildVersion = "12.2.2"
+	labelWritersRefuse(t, false, "resolves labels (12.2.2) REFUSES a label binding")
+	check.BuildVersion = "12.2.1"
+	labelWritersRefuse(t, true, "older than the label floor 12.2.2")
+
+	check.BuildVersion = "12.2.2"
+	e, co, local := labelWriterFixture(t)
+	var out, errb bytes.Buffer
+	if code := runConfigConvertBindings([]string{"--floor-confirmed", "--checkout", co}, &out, &errb); code != cli.ExitOK {
+		t.Fatalf("convert: %d %q", code, errb.String())
+	}
+	if code := runConfigBind([]string{"qz", "--vault", "other", "--new", "--floor-confirmed"}, &out, &errb); code != cli.ExitOK {
+		t.Fatalf("bind: %d %q", code, errb.String())
+	}
+	cfg, _ := os.ReadFile(e.cfg)
+	for _, want := range []string{"qa = \"other\"", "qz = \"other\""} {
+		if !strings.Contains(string(cfg), want) {
+			t.Errorf("host config lacks %s:\n%s", want, cfg)
+		}
+	}
+	got, _ := os.ReadFile(local)
+	for _, want := range []string{"vault_path = \"" + e.other + "\"", "vault = \"other\""} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("local.toml lacks %s:\n%s", want, got)
 		}
 	}
 }

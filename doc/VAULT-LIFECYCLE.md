@@ -787,10 +787,13 @@ vp config revert-labels --checkout ~/code/proj-a --checkouts-complete
 ```
 
 - **The floor.** A binary that predates label resolution refuses a label in
-  `[project_vaults]`. Install the first label-resolving release on every host and
-  restart every harness first. vp cannot see other hosts, so `--floor-confirmed`
-  is your attestation; the converting host also passes a local preflight (its
-  binary is at or past the floor, no stale `vp mcp`, the registry derives).
+  `[project_vaults]`. Install v12.2.2 (the floor) or later on every host that
+  shares the config and restart every harness first. v12.2.1 and older refuse a
+  label binding and capture nothing for that project; run
+  `vp config revert-labels` before any downgrade below 12.2.2. vp cannot see
+  other hosts, so `--floor-confirmed` is your attestation; the converting host
+  also passes a local preflight (its binary is at or past the floor, no stale
+  `vp mcp`, the registry derives).
 - **`local.toml` carries both keys** after conversion: `vault_path` for older
   binaries and `vault = "<label>"` for new ones. They must name the same vault;
   a disagreement refuses.

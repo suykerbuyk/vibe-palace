@@ -4,8 +4,8 @@
 package storage
 
 // LabelFloorRelease is the first release that resolves labels (ADR-018 Decision 12):
-// a MAJOR.MINOR.PATCH string. It is set when the epic's releases are sequenced (R6's
-// own surface bump may ship first and take the next number), so it is EMPTY until then
-// and the commands that need it refuse with "unset floor" rather than guess. It is
-// spelled in this one place; a sourceaudit pin keeps it that way.
-const LabelFloorRelease = ""
+// a MAJOR.MINOR.PATCH string. v12.2.2 is the first tag that reads a label in
+// [project_vaults] and the `vault` key of local.toml; v12.2.1 refuses the former and
+// ignores the latter. It does not move with later releases. It is spelled in this one
+// place; a sourceaudit pin keeps it that way.
+const LabelFloorRelease = "12.2.2"
